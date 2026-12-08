@@ -3,7 +3,6 @@ package com.campus.network.di
 import android.content.Context
 import com.campus.network.BuildConfig
 import com.campus.network.CampusApplication
-import com.campus.network.core.data.CampusEventsRepository
 import com.campus.network.core.data.CampusInboxNotifier
 import com.campus.network.core.data.FlashMeetRepository
 import com.campus.network.core.data.LiveLocationRepository
@@ -40,11 +39,6 @@ object AppModule {
     @Singleton
     fun provideStudentProfileRepository(@ApplicationContext context: Context): StudentProfileRepository =
         (context.applicationContext as CampusApplication).container.studentProfileRepository
-
-    @Provides
-    @Singleton
-    fun provideCampusEventsRepository(@ApplicationContext context: Context): CampusEventsRepository =
-        (context.applicationContext as CampusApplication).container.campusEventsRepository
 
     @Provides
     @Singleton

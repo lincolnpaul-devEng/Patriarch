@@ -51,10 +51,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 
 @Composable
 fun StorageManagerScreen(
@@ -115,7 +119,8 @@ fun StorageManagerScreen(
             IconButton(
                 onClick = onBackClick,
                 modifier = Modifier
-                    .size(38.dp)
+                    .accessibleTouchTarget()
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(Color.White)
             ) {
@@ -134,12 +139,14 @@ fun StorageManagerScreen(
                     text = "Cloud Storage & Data",
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF0F172A)
+                    color = Color(0xFF0F172A),
+                    modifier = Modifier.accessibleHeading()
                 )
                 Text(
                     text = "Live usage from your Patriarch account",
-                    fontSize = 12.sp,
-                    color = Color(0xFF64748B)
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFF1F1233)
                 )
             }
 
@@ -179,8 +186,8 @@ fun StorageManagerScreen(
                                 )
                                 Text(
                                     text = "Quota: ${String.format("%.1f", quotaGb)} GB (${(percentage * 100).toInt()}%)",
-                                    fontSize = 12.5.sp,
-                                    color = Color(0xFF64748B)
+                                    fontSize = 14.sp,
+                                    color = Color(0xFF334155)
                                 )
                             }
 
@@ -265,7 +272,8 @@ fun StorageManagerScreen(
                     text = "Storage Allocation by Category",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF0F172A)
+                    color = Color(0xFF0F172A),
+                    modifier = Modifier.accessibleHeading()
                 )
             }
 
@@ -294,7 +302,8 @@ fun StorageManagerScreen(
                     text = "Data Sovereignty & Archiving",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF0F172A)
+                    color = Color(0xFF0F172A),
+                    modifier = Modifier.accessibleHeading()
                 )
             }
 
@@ -322,7 +331,7 @@ fun StorageManagerScreen(
                             Text(
                                 text = "Download all course notes, verified badges, and trade receipts as an encrypted .zip bundle.",
                                 fontSize = 12.sp,
-                                color = Color(0xFF64748B),
+                                color = Color(0xFF475569),
                                 lineHeight = 16.sp
                             )
                         }
@@ -331,7 +340,10 @@ fun StorageManagerScreen(
 
                         OutlinedButton(
                             onClick = { onShowFeedback("Preparing encrypted archive download...") },
-                            shape = RoundedCornerShape(10.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .accessibleTouchTarget()
+                                .semantics { contentDescription = "Export complete academic archive" }
                         ) {
                             Icon(imageVector = Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
@@ -372,7 +384,9 @@ private fun StorageCategoryRow(
     sizeText: String
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {},
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -401,8 +415,8 @@ private fun StorageCategoryRow(
                 )
                 Text(
                     text = subtitle,
-                    fontSize = 11.5.sp,
-                    color = Color(0xFF64748B),
+                    fontSize = 12.sp,
+                    color = Color(0xFF475569),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

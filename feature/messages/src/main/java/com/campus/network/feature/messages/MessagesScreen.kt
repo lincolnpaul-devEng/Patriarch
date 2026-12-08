@@ -2,6 +2,8 @@ package com.campus.network.feature.messages
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -15,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
 
 @Composable
 fun MessagesScreen(
@@ -27,6 +30,7 @@ fun MessagesScreen(
     onAddServer: (() -> Unit)? = null
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val reducedMotion = rememberReducedMotionEnabled()
 
     BackHandler(enabled = isActivePage && uiState.currentScreen != MessagesScreenMode.THREADS) {
         when (uiState.currentScreen) {
@@ -50,7 +54,9 @@ fun MessagesScreen(
         AnimatedContent(
             targetState = uiState.currentScreen,
             transitionSpec = {
-                if (targetState == MessagesScreenMode.CHAT && initialState == MessagesScreenMode.THREADS) {
+                if (reducedMotion) {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else if (targetState == MessagesScreenMode.CHAT && initialState == MessagesScreenMode.THREADS) {
                     (slideInHorizontally { width -> width } + fadeIn())
                         .togetherWith(slideOutHorizontally { width -> -width / 3 } + fadeOut())
                 } else if (targetState == MessagesScreenMode.THREADS && initialState == MessagesScreenMode.CHAT) {

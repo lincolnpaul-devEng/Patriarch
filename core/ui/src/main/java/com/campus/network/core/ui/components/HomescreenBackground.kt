@@ -6,84 +6,51 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import com.campus.network.core.ui.accessibility.accessibleFocusIndicator
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import com.campus.network.core.ui.theme.CampusThemeController
 
 val HomescreenPurple = Color(0xFFA969FE)
+val HomescreenPurpleDark = Color(0xFF0E0B1A)
 val HomescreenInk = Color(0xFF0B0612)
 val HomescreenOrange = Color(0xFFFF4D32)
 
 /**
- * Matches the exact outer frame geometry of `FittedScreen` on the Home screen:
- *  - Uniformly matches the scaled `52.dp` corner radius (`52.dp * s` where `s = minOf(maxWidth / 393.dp, maxHeight / 852.dp)`)
- *  - Matches the top/bottom black letterbox inset (`(maxHeight - 852.dp * s) / 2`) so the top and bottom
- *    rounded corners start at the exact same Y-coordinates as the Home screen
- *  - Also draws a solid black outer mask above all child layers (including AndroidView/SurfaceView maps)
- *    so the 4 rounded corners are never covered by hardware surfaces.
+ * Full-bleed edge-to-edge container for screen content (replaces the earlier
+ * hardcoded 52.dp corner mask that clipped the system status bar and bottom navigation corners).
  */
 @Composable
 fun HomescreenRoundedFrame(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Color.Black)
+    Box(
+        modifier = modifier.fillMaxSize()
     ) {
-        val s = minOf(maxWidth / 393.dp, maxHeight / 852.dp)
-        val frameHeight = (852.dp * s).coerceAtMost(maxHeight)
-        val cornerRadius = 52.dp * s
-        val cornerShape = RoundedCornerShape(cornerRadius)
-
-        Box(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .fillMaxWidth()
-                .height(frameHeight)
-                .clip(cornerShape)
-                .drawWithContent {
-                    drawContent()
-                    val rPx = cornerRadius.toPx()
-                    val maskPath = Path().apply {
-                        fillType = PathFillType.EvenOdd
-                        addRect(Rect(Offset.Zero, size))
-                        addRoundRect(
-                            RoundRect(
-                                rect = Rect(Offset.Zero, Size(size.width, size.height)),
-                                cornerRadius = CornerRadius(rPx, rPx)
-                            )
-                        )
-                    }
-                    drawPath(path = maskPath, color = Color.Black)
-                }
-        ) {
-            content()
-        }
+        content()
     }
 }
 
@@ -92,12 +59,14 @@ fun HomescreenBackground(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val isDarkMode by CampusThemeController.isDarkMode.collectAsState()
+    val bgColor = if (isDarkMode) HomescreenPurpleDark else HomescreenPurple
     HomescreenRoundedFrame(modifier = modifier) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(HomescreenPurple)
-                .homescreenDotGrid()
+                .background(bgColor)
+                .homescreenDotGrid(isDarkMode = isDarkMode)
         ) {
             content()
         }
@@ -124,8 +93,12 @@ fun DrawerSheetBackground(
 }
 
 /** Violet dot grid drawn behind content — mirrors the home screen canvas. */
-fun Modifier.homescreenDotGrid(): Modifier = drawBehind {
-    val dotColor = Color(70, 20, 140, (255 * 0.16f).toInt())
+fun Modifier.homescreenDotGrid(isDarkMode: Boolean = false): Modifier = drawBehind {
+    val dotColor = if (isDarkMode) {
+        Color(169, 105, 254, 24)
+    } else {
+        Color(70, 20, 140, (255 * 0.16f).toInt())
+    }
     val step = 14f.dp.toPx()
     val rows = (size.height / step).toInt()
     val cols = (size.width / step).toInt()
@@ -185,30 +158,45 @@ fun ScreenNavIndicatorDots(
     modifier: Modifier = Modifier,
     pageCount: Int = 5
 ) {
+    val tabNames = listOf("Home", "Channels", "Map", "Messages", "Profile")
     Row(
         modifier = modifier
             .statusBarsPadding()
-            .padding(top = 10.dp)
+            .padding(top = 4.dp)
             .fillMaxWidth(),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
         for (i in 0 until pageCount) {
             val isSelected = i == selectedPage
+            val tabName = tabNames.getOrElse(i) { "Tab ${i + 1}" }
             Box(
                 modifier = Modifier
-                    .padding(horizontal = 4.dp)
-                    .size(if (isSelected) 8.dp else 5.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (isSelected) HomescreenInk else HomescreenInk.copy(alpha = 0.22f)
-                    )
+                    .accessibleTouchTarget(minWidth = 48.dp, minHeight = 48.dp)
+                    .accessibleFocusIndicator(shape = CircleShape)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
+                        role = Role.Tab,
+                        onClickLabel = "Switch to $tabName",
                         onClick = { onSelectPage(i) }
                     )
-            )
+                    .semantics {
+                        selected = isSelected
+                        role = Role.Tab
+                        contentDescription = "$tabName tab, ${i + 1} of $pageCount"
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(if (isSelected) 9.dp else 6.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isSelected) HomescreenInk else HomescreenInk.copy(alpha = 0.45f)
+                        )
+                )
+            }
         }
     }
 }

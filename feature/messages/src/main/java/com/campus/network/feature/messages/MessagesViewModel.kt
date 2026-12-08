@@ -1,6 +1,7 @@
 package com.campus.network.feature.messages
 
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import android.util.Log
@@ -20,13 +21,18 @@ import com.campus.network.core.model.OutgoingCallInvite
 import com.campus.network.core.model.PeerTransactionPayload
 import com.campus.network.core.model.SettlementStatus
 import com.campus.network.core.model.StudentProfile
+import com.campus.network.core.model.SyncStatus
 import com.campus.network.core.model.cleanDisplayName
 import com.campus.network.core.model.cleanProfileDisplayName
 import com.campus.network.core.model.firstName
 import com.campus.network.core.model.initials
 import com.campus.network.core.model.isRealProfileDisplayName
 import com.campus.network.core.model.stableUserId
+import com.campus.network.core.network.CloudinaryUploader
+import com.campus.network.core.network.PostgrestHttpException
+import com.campus.network.core.network.RealtimeEventType
 import com.campus.network.core.network.StreamChatEngine
+import com.campus.network.core.network.SupabaseRealtimeClient
 import com.campus.network.core.network.SupabaseSdkClientProvider
 import com.campus.network.core.network.call.CallMediaProvider
 import com.campus.network.core.network.call.CallMediaProviderRegistry
@@ -34,7 +40,9 @@ import com.campus.network.core.ui.notifications.CampusSystemNotificationCenter
 import com.campus.network.feature.messages.audio.CallRingtoneManager
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Order
+import io.github.jan.supabase.postgrest.rpc
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,7 +52,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import org.json.JSONArray
+import org.json.JSONObject
 
 @Serializable
 data class DirectChatMessageRow(
@@ -58,11 +68,22 @@ data class DirectChatMessageRow(
     val image_url: String? = null,
     val gif_url: String? = null,
     val reply_to_text: String? = null,
-    val is_delivered: Boolean = true,
+    val is_delivered: Boolean = false,
     val is_read: Boolean = false,
     val reaction: String? = null,
     val settlement_payload_json: String? = null,
     val created_at: String? = null
+)
+
+@Serializable
+private data class ChannelIdRpcParams(
+    val p_channel_id: String
+)
+
+@Serializable
+private data class ToggleReactionRpcParams(
+    val p_message_id: String,
+    val p_reaction: String? = null
 )
 
 class MessagesViewModel(
@@ -76,13 +97,21 @@ class MessagesViewModel(
     private val inboxNotifier: CampusInboxNotifier = CampusInboxNotifier(supabase = supabase),
     private val dmTypingRepository: DirectChatTypingRepository = DirectChatTypingRepository(supabase = supabase),
     private val serverRepository: ServerRepository? = null,
-    context: Context? = null
+    context: Context? = null,
+    private val realtimeClient: SupabaseRealtimeClient = SupabaseRealtimeClient()
 ) : ViewModel() {
 
     private val appContext: Context? = context?.applicationContext
     private val profileNameResolver = SupabaseProfileNameResolver(supabase)
     private val remoteProfileNames = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val remoteProfileAvatars = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val realtimeJson = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        coerceInputValues = true
+    }
+    @Volatile
+    private var lastDmSyncWatermarkMs: Long = 0L
 
     private val ringtoneManager: CallRingtoneManager? = context?.let {
         CallRingtoneManager(it.applicationContext, viewModelScope)
@@ -228,11 +257,11 @@ class MessagesViewModel(
 
     private fun markLocalMessageSent(channelId: String, messageId: String) {
         viewModelScope.launch {
-            chatMessageDao?.markMessageDelivered(messageId)
+            chatMessageDao?.markMessageSynced(messageId)
         }
         val activeList = threadMessagesMap[channelId] ?: return
         val updated = activeList.map { msg ->
-            if (msg.id == messageId) msg.copy(isPending = false, isDelivered = true) else msg
+            if (msg.id == messageId) msg.copy(isPending = false) else msg
         }
         threadMessagesMap[channelId] = updated
         if (_uiState.value.selectedThread?.id == channelId) {
@@ -317,6 +346,45 @@ class MessagesViewModel(
                     replyText = replyEvent.replyText,
                     timestampLabel = replyEvent.timestampLabel
                 )
+            }
+        }
+
+        // Subscribe to Supabase Realtime WebSocket for low-latency DM, receipt & typing delivery
+        realtimeClient.start(listOf("campus_chat_messages", "campus_dm_typing"))
+        viewModelScope.launch {
+            var wasConnected = false
+            realtimeClient.isConnected.collect { connected ->
+                if (connected && !wasConnected) {
+                    pollIncomingDirectMessages()
+                    _uiState.value.selectedThread?.id?.let { activeId ->
+                        syncRemoteMessagesForChannel(activeId)
+                    }
+                }
+                wasConnected = connected
+            }
+        }
+        viewModelScope.launch {
+            realtimeClient.changes.collect { change ->
+                when (change.table) {
+                    "campus_chat_messages" -> handleRealtimeMessageChange(
+                        eventType = change.eventType,
+                        recordJson = change.recordJson,
+                        oldRecordJson = change.oldRecordJson
+                    )
+                    "campus_dm_typing" -> {
+                        val focusId = _uiState.value.selectedThread?.id
+                        val obj = (change.recordJson ?: change.oldRecordJson)
+                            ?.let { runCatching { JSONObject(it) }.getOrNull() }
+                        val threadId = obj?.optString("thread_id", "")?.trim().orEmpty()
+                        if (threadId.isBlank() || threadId == focusId ||
+                            _uiState.value.threads.any { it.id == threadId }
+                        ) {
+                            refreshDmTypingOnce(
+                                if (_uiState.value.currentScreen == MessagesScreenMode.CHAT) focusId else null
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -535,15 +603,10 @@ class MessagesViewModel(
             val me = resolveCurrentUserId()
             if (me.isNotBlank()) {
                 runCatching {
-                    supabase.from("campus_chat_messages").update(
-                        mapOf("is_read" to true)
-                    ) {
-                        filter {
-                            eq("channel_id", threadId)
-                            neq("sender_id", me)
-                            eq("is_read", false)
-                        }
-                    }
+                    supabase.postgrest.rpc(
+                        "mark_dm_messages_read",
+                        ChannelIdRpcParams(p_channel_id = threadId)
+                    )
                 }
             }
         }
@@ -559,21 +622,68 @@ class MessagesViewModel(
         }
     }
 
+    private suspend fun markChannelDelivered(channelId: String) {
+        if (channelId.isBlank() || resolveCurrentUserId().isBlank()) return
+        runCatching {
+            supabase.postgrest.rpc(
+                "mark_dm_messages_delivered",
+                ChannelIdRpcParams(p_channel_id = channelId)
+            )
+        }
+        chatMessageDao?.markChannelIncomingDelivered(channelId)
+    }
+
     private fun startInboxMessagePoll() {
         inboxPollJob?.cancel()
         inboxPollJob = viewModelScope.launch {
             while (isActive) {
                 pollIncomingDirectMessages()
-                delay(8_000L)
+                // Fallback safety poll: 60s when WebSocket Realtime is connected, 8s when disconnected.
+                delay(if (realtimeClient.isConnected.value) 60_000L else 8_000L)
             }
         }
+    }
+
+    private suspend fun handleRealtimeMessageChange(
+        eventType: RealtimeEventType,
+        recordJson: String?,
+        oldRecordJson: String?
+    ) {
+        if (eventType == RealtimeEventType.DELETE) {
+            val oldObj = oldRecordJson?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return
+            val deletedId = oldObj.optString("id", "").trim()
+            val deletedChannel = oldObj.optString("channel_id", "").trim()
+            if (deletedId.isBlank()) return
+            chatMessageDao?.deleteMessage(deletedId)
+            if (deletedChannel.isNotBlank()) {
+                val updated = (threadMessagesMap[deletedChannel] ?: emptyList()).filterNot { it.id == deletedId }
+                threadMessagesMap[deletedChannel] = updated
+                if (_uiState.value.selectedThread?.id == deletedChannel) {
+                    _uiState.update { it.copy(messages = updated) }
+                }
+            }
+            return
+        }
+        val row = recordJson?.let {
+            runCatching { realtimeJson.decodeFromString(DirectChatMessageRow.serializer(), it) }.getOrNull()
+        } ?: return
+        ingestRemoteDirectMessage(
+            obj = row,
+            isUpdateEvent = eventType == RealtimeEventType.UPDATE
+        )
     }
 
     private suspend fun pollIncomingDirectMessages() {
         val me = resolveCurrentUserId()
         if (me.isBlank()) return
+        val watermark = lastDmSyncWatermarkMs
         val list = runCatching {
             supabase.from("campus_chat_messages").select {
+                if (watermark > 0L) {
+                    filter {
+                        gt("timestamp_epoch_ms", (watermark - 5_000L).coerceAtLeast(0L))
+                    }
+                }
                 order("timestamp_epoch_ms", order = Order.DESCENDING)
                 limit(50)
             }.decodeList<DirectChatMessageRow>()
@@ -582,69 +692,138 @@ class MessagesViewModel(
 
         val senderIds = list.map { it.sender_id }.filter { it.isNotBlank() }
         val profileNames = runCatching { resolveProfileNames(senderIds) }.getOrDefault(emptyMap())
-        val dao = chatMessageDao
-        val activeThreadId = _uiState.value.selectedThread?.id
-        val viewingChat = _uiState.value.currentScreen == MessagesScreenMode.CHAT
+        val channelsNeedingDeliveryAck = mutableSetOf<String>()
 
-        for (obj in list) {
-            val id = obj.id
-            val channelId = obj.channel_id
-            if (id.isBlank() || channelId.isBlank()) continue
-            // Only accept DMs that include this user in the channel id, or already-known threads, or sent by me
-            val isKnownThread = _uiState.value.threads.any { it.id == channelId } ||
-                threadMessagesMap.containsKey(channelId)
-            val isMyDm = channelId.contains(me, ignoreCase = true)
-            val isSenderMe = obj.sender_id.equals(me, ignoreCase = true)
-            if (!isKnownThread && !isMyDm && !isSenderMe) continue
-            if (!seenRemoteMessageIds.add(id)) continue
-
-            val senderId = obj.sender_id
-            val isMine = isSenderMe
-            val senderName = if (isMine) "You" else (
-                profileNames[senderId.lowercase()]?.takeIf(String::isRealProfileDisplayName)
-                    ?: obj.sender_name.takeIf(String::isRealProfileDisplayName)
-                    ?: "Campus Peer"
+        for (obj in list.reversed()) {
+            if (obj.timestamp_epoch_ms > lastDmSyncWatermarkMs) {
+                lastDmSyncWatermarkMs = obj.timestamp_epoch_ms
+            }
+            val deliveredChannel = ingestRemoteDirectMessage(
+                obj = obj,
+                isUpdateEvent = obj.id in seenRemoteMessageIds,
+                preResolvedNames = profileNames,
+                deferDeliveryAck = true
             )
-            val text = obj.text
-            val ts = if (obj.timestamp_epoch_ms > 0L) obj.timestamp_epoch_ms else System.currentTimeMillis()
-            val isReadRemote = obj.is_read
-            val viewingThis = viewingChat && activeThreadId == channelId
-            val entity = ChatMessageEntity(
-                id = id,
-                channelId = channelId,
-                senderId = senderId,
-                senderName = senderName,
-                text = text,
-                timestampEpochMs = ts,
-                isOptimistic = false,
-                imageUrl = obj.image_url?.takeIf { it.isNotBlank() },
-                gifUrl = obj.gif_url?.takeIf { it.isNotBlank() },
-                replyToText = obj.reply_to_text?.takeIf { it.isNotBlank() },
-                isMine = isMine,
-                isDelivered = true,
-                isRead = viewingThis || isReadRemote
-            )
-            dao?.insertMessage(entity)
-
-            if (viewingThis) {
-                markThreadRead(channelId)
-                val current = threadMessagesMap[channelId] ?: emptyList()
-                if (current.none { it.id == id }) {
-                    val updated = current + mapEntityToMessage(entity, me)
-                    threadMessagesMap[channelId] = updated
-                    _uiState.update { it.copy(messages = updated) }
-                }
-            } else if (!isMine && !isReadRemote && senderName.isNotBlank()) {
-                appContext?.let { ctx ->
-                    CampusSystemNotificationCenter.showDirectMessageNotification(
-                        context = ctx,
-                        threadId = channelId,
-                        senderName = senderName,
-                        messageText = text.ifBlank { "Sent you a message" }
-                    )
-                }
+            if (deliveredChannel != null) {
+                channelsNeedingDeliveryAck.add(deliveredChannel)
             }
         }
+        for (channelId in channelsNeedingDeliveryAck) {
+            markChannelDelivered(channelId)
+        }
+    }
+
+    /**
+     * Ingests a remote DM row into Room and in-memory thread state.
+     * @return channelId needing a delivery ACK RPC when [deferDeliveryAck] is true, else null.
+     */
+    private suspend fun ingestRemoteDirectMessage(
+        obj: DirectChatMessageRow,
+        isUpdateEvent: Boolean,
+        preResolvedNames: Map<String, String>? = null,
+        deferDeliveryAck: Boolean = false
+    ): String? {
+        val me = resolveCurrentUserId()
+        if (me.isBlank()) return null
+        val id = obj.id
+        val channelId = obj.channel_id
+        if (id.isBlank() || channelId.isBlank()) return null
+
+        val isKnownThread = _uiState.value.threads.any { it.id == channelId } ||
+            threadMessagesMap.containsKey(channelId)
+        val isMyDm = channelId.contains(me, ignoreCase = true)
+        val isSenderMe = obj.sender_id.equals(me, ignoreCase = true)
+        if (!isKnownThread && !isMyDm && !isSenderMe) return null
+
+        val activeThreadId = _uiState.value.selectedThread?.id
+        val viewingChat = _uiState.value.currentScreen == MessagesScreenMode.CHAT
+        val viewingThis = viewingChat && activeThreadId == channelId
+        val ts = if (obj.timestamp_epoch_ms > 0L) obj.timestamp_epoch_ms else System.currentTimeMillis()
+        if (ts > lastDmSyncWatermarkMs) {
+            lastDmSyncWatermarkMs = ts
+        }
+
+        if (!seenRemoteMessageIds.add(id)) {
+            if (isUpdateEvent) {
+                chatMessageDao?.updateMessageReceipts(id, obj.is_delivered, obj.is_read)
+                val existingList = threadMessagesMap[channelId] ?: return null
+                val updated = existingList.map { msg ->
+                    if (msg.id == id) {
+                        msg.copy(
+                            isPending = false,
+                            isDelivered = obj.is_delivered,
+                            isRead = obj.is_read,
+                            reaction = obj.reaction?.takeIf { it.isNotBlank() }
+                        )
+                    } else msg
+                }
+                threadMessagesMap[channelId] = updated
+                if (_uiState.value.selectedThread?.id == channelId) {
+                    _uiState.update { it.copy(messages = updated) }
+                }
+            }
+            return null
+        }
+
+        val senderId = obj.sender_id
+        val profileNames = preResolvedNames
+            ?: runCatching { resolveProfileNames(listOf(senderId)) }.getOrDefault(emptyMap())
+        val isMine = isSenderMe
+        val senderName = if (isMine) "You" else (
+            profileNames[senderId.lowercase()]?.takeIf(String::isRealProfileDisplayName)
+                ?: obj.sender_name.takeIf(String::isRealProfileDisplayName)
+                ?: "Campus Peer"
+            )
+        val isDeliveredEffective = obj.is_delivered || (!isMine)
+        val isReadEffective = viewingThis || obj.is_read
+        val entity = ChatMessageEntity(
+            id = id,
+            channelId = channelId,
+            senderId = senderId,
+            senderName = senderName,
+            text = obj.text,
+            timestampEpochMs = ts,
+            isOptimistic = false,
+            imageUrl = obj.image_url?.takeIf { it.isNotBlank() },
+            gifUrl = obj.gif_url?.takeIf { it.isNotBlank() },
+            replyToText = obj.reply_to_text?.takeIf { it.isNotBlank() },
+            isMine = isMine,
+            isDelivered = isDeliveredEffective,
+            isRead = isReadEffective
+        )
+        chatMessageDao?.insertMessage(entity)
+
+        val current = threadMessagesMap[channelId] ?: emptyList()
+        val mapped = mapEntityToMessage(entity, me).copy(
+            reaction = obj.reaction?.takeIf { it.isNotBlank() }
+        )
+        if (current.none { it.id == id }) {
+            val updated = (current + mapped).sortedBy { it.timestampEpochMs }
+            threadMessagesMap[channelId] = updated
+            if (viewingThis) {
+                _uiState.update { it.copy(messages = updated) }
+            }
+        }
+
+        if (viewingThis && !isMine) {
+            markThreadRead(channelId)
+            return null
+        }
+        if (!isMine && !obj.is_read && senderName.isNotBlank()) {
+            appContext?.let { ctx ->
+                CampusSystemNotificationCenter.showDirectMessageNotification(
+                    context = ctx,
+                    threadId = channelId,
+                    senderName = senderName,
+                    messageText = obj.text.ifBlank { "Sent you a message" }
+                )
+            }
+        }
+        if (!isMine && !obj.is_delivered) {
+            if (deferDeliveryAck) return channelId
+            markChannelDelivered(channelId)
+        }
+        return null
     }
 
     /** org.json returns the literal "null" for JSON null — never treat that as a real value. */
@@ -806,18 +985,23 @@ class MessagesViewModel(
         replyText: String,
         timestampLabel: String
     ) {
+        val cleanText = replyText.trim()
+        if (cleanText.isBlank()) return
         val currentUserFirstName = _currentProfile.value?.firstName?.ifBlank { "You" } ?: "You"
         val authorId = resolveCurrentUserId()
+        val nowMs = System.currentTimeMillis()
+        val msgId = "msg_inline_${java.util.UUID.randomUUID()}"
         val newMsg = DirectMessageItem(
-            id = "msg_inline_${System.currentTimeMillis()}",
+            id = msgId,
             senderName = currentUserFirstName,
             senderId = authorId,
             isMine = authorId.isNotBlank(),
-            text = replyText,
+            text = cleanText,
             timestamp = timestampLabel,
             isPending = true,
             isDelivered = false,
-            isRead = false
+            isRead = false,
+            timestampEpochMs = nowMs
         )
         val existingList = threadMessagesMap[threadId] ?: emptyList()
         val updatedMessages = existingList + newMsg
@@ -827,7 +1011,7 @@ class MessagesViewModel(
             val updatedThreads = state.threads.map { t ->
                 if (t.id == threadId || t.peerName.equals(peerName, ignoreCase = true)) {
                     t.copy(
-                        lastMessage = "You: $replyText",
+                        lastMessage = "You: $cleanText",
                         lastTimestamp = "Just now",
                         unreadCount = 0
                     )
@@ -840,6 +1024,36 @@ class MessagesViewModel(
                 threads = updatedThreads,
                 messages = if (isViewingThisThread) updatedMessages else state.messages
             )
+        }
+
+        if (authorId.isNotBlank()) {
+            val entity = ChatMessageEntity(
+                id = msgId,
+                channelId = threadId,
+                senderId = authorId,
+                senderName = currentProfileName(),
+                text = cleanText,
+                timestampEpochMs = nowMs,
+                isOptimistic = true,
+                isMine = true,
+                isDelivered = false,
+                isRead = false,
+                syncStatus = SyncStatus.PENDING.name,
+                syncId = java.util.UUID.randomUUID().toString()
+            )
+            viewModelScope.launch {
+                chatMessageDao?.insertMessage(entity)
+                val remoteOk = dispatchMessageToRemote(entity)
+                if (remoteOk) {
+                    val peerId = normalizePeerUserId(threadId, authorId)
+                    inboxNotifier.notifyDirectMessage(
+                        recipientUserId = peerId,
+                        senderUserId = authorId,
+                        threadId = threadId,
+                        messageText = cleanText
+                    )
+                }
+            }
         }
     }
 
@@ -1026,7 +1240,9 @@ class MessagesViewModel(
                     replyToText = newMsg.replyToText,
                     isMine = true,
                     isDelivered = false,
-                    isRead = false
+                    isRead = false,
+                    syncStatus = SyncStatus.PENDING.name,
+                    syncId = java.util.UUID.randomUUID().toString()
                 )
 
                 viewModelScope.launch {
@@ -1035,7 +1251,51 @@ class MessagesViewModel(
                         ?: run {
                             Log.e(TAG, "chatMessageDao missing — cannot persist DM locally")
                         }
-                    val remoteOk = dispatchMessageToRemote(entity)
+
+                    var dispatchEntity = entity
+                    val localUriStr = entity.imageUri
+                    if (entity.imageUrl.isNullOrBlank() &&
+                        !localUriStr.isNullOrBlank() &&
+                        !localUriStr.startsWith("http://", ignoreCase = true) &&
+                        !localUriStr.startsWith("https://", ignoreCase = true)
+                    ) {
+                        val ctx = appContext
+                        val uploadedUrl = if (ctx != null) {
+                            CloudinaryUploader().uploadFromUri(
+                                context = ctx,
+                                uri = Uri.parse(localUriStr),
+                                category = "chat"
+                            ).getOrNull()
+                        } else {
+                            null
+                        }
+                        if (uploadedUrl.isNullOrBlank()) {
+                            chatMessageDao?.updateChatMessageSyncStatus(
+                                entity.id,
+                                SyncStatus.FAILED.name,
+                                entity.syncId
+                            )
+                            appContext?.let { context ->
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Could not upload image attachment. Check your connection.",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            return@launch
+                        }
+                        dispatchEntity = entity.copy(imageUrl = uploadedUrl)
+                        chatMessageDao?.insertMessage(dispatchEntity)
+                        val refreshed = (threadMessagesMap[activeThread.id] ?: emptyList()).map { msg ->
+                            if (msg.id == dispatchEntity.id) msg.copy(imageUrl = uploadedUrl) else msg
+                        }
+                        threadMessagesMap[activeThread.id] = refreshed
+                        if (_uiState.value.selectedThread?.id == activeThread.id) {
+                            _uiState.update { it.copy(messages = refreshed) }
+                        }
+                    }
+
+                    val remoteOk = dispatchMessageToRemote(dispatchEntity)
                     // Stream is supplemental fan-out only — never clears the pending clock by itself.
                     streamChatEngine
                         ?.sendDirectMessage(
@@ -1079,11 +1339,13 @@ class MessagesViewModel(
                 val chosenReaction = if (existingMsg.reaction == event.reaction) null else event.reaction
                 viewModelScope.launch {
                     val remoteResult = runCatching {
-                        supabase.from("campus_chat_messages").update(
-                            mapOf("reaction" to chosenReaction)
-                        ) {
-                            filter { eq("id", event.messageId) }
-                        }
+                        supabase.postgrest.rpc(
+                            "toggle_dm_message_reaction",
+                            ToggleReactionRpcParams(
+                                p_message_id = event.messageId,
+                                p_reaction = chosenReaction
+                            )
+                        )
                     }
                     if (remoteResult.isSuccess) {
                         val updated = (threadMessagesMap[activeThread.id] ?: _uiState.value.messages).map { msg ->
@@ -1436,23 +1698,65 @@ class MessagesViewModel(
 
             is MessagesEvent.SendBroadcast -> {
                 val trimmedText = event.text.trim()
-                if (trimmedText.isNotBlank()) {
-                    event.peerIds.forEach { peerId ->
-                        val broadcastAuthorId = resolveCurrentUserId()
+                val broadcastAuthorId = resolveCurrentUserId()
+                if (trimmedText.isNotBlank() && broadcastAuthorId.isNotBlank()) {
+                    val updatedThreadIds = mutableSetOf<String>()
+                    val nowMs = System.currentTimeMillis()
+                    event.peerIds.forEach { rawPeerOrThreadId ->
+                        val peerUserId = normalizePeerUserId(rawPeerOrThreadId, broadcastAuthorId)
+                        val resolvedThreadId = if (rawPeerOrThreadId.startsWith("dm_") || rawPeerOrThreadId.startsWith("thread_")) {
+                            rawPeerOrThreadId
+                        } else {
+                            resolveDirectThreadId(broadcastAuthorId, peerUserId, rawPeerOrThreadId)
+                        }
+                        updatedThreadIds.add(rawPeerOrThreadId)
+                        updatedThreadIds.add(resolvedThreadId)
+                        val msgId = "msg_${java.util.UUID.randomUUID()}"
                         val newMsg = DirectMessageItem(
-                            id = "msg-${System.currentTimeMillis()}-${peerId.hashCode()}",
+                            id = msgId,
                             senderName = _currentProfile.value?.firstName?.ifBlank { "You" } ?: "You",
                             senderId = broadcastAuthorId,
-                            isMine = broadcastAuthorId.isNotBlank(),
+                            isMine = true,
                             text = trimmedText,
-                            timestamp = "Just now"
+                            timestamp = "Just now",
+                            isPending = true,
+                            isDelivered = false,
+                            isRead = false,
+                            timestampEpochMs = nowMs
                         )
-                        val currentList = threadMessagesMap[peerId] ?: emptyList()
-                        threadMessagesMap[peerId] = currentList + newMsg
+                        val currentList = threadMessagesMap[resolvedThreadId] ?: emptyList()
+                        threadMessagesMap[resolvedThreadId] = currentList + newMsg
+
+                        val entity = ChatMessageEntity(
+                            id = msgId,
+                            channelId = resolvedThreadId,
+                            senderId = broadcastAuthorId,
+                            senderName = currentProfileName(),
+                            text = trimmedText,
+                            timestampEpochMs = nowMs,
+                            isOptimistic = true,
+                            isMine = true,
+                            isDelivered = false,
+                            isRead = false,
+                            syncStatus = SyncStatus.PENDING.name,
+                            syncId = java.util.UUID.randomUUID().toString()
+                        )
+                        viewModelScope.launch {
+                            chatMessageDao?.insertMessage(entity)
+                            val remoteOk = dispatchMessageToRemote(entity)
+                            if (remoteOk && peerUserId.isNotBlank()) {
+                                inboxNotifier.notifyDirectMessage(
+                                    recipientUserId = peerUserId,
+                                    senderUserId = broadcastAuthorId,
+                                    threadId = resolvedThreadId,
+                                    messageText = trimmedText
+                                )
+                            }
+                        }
                     }
 
                     val updatedThreads = _uiState.value.threads.map { thread ->
-                        if (thread.id in event.peerIds) {
+                        if (thread.id in updatedThreadIds || thread.peerUserId in event.peerIds) {
                             thread.copy(
                                 lastMessage = trimmedText,
                                 lastTimestamp = "Just now"
@@ -1833,6 +2137,8 @@ class MessagesViewModel(
             ?: _currentProfile.value?.fullName?.trim()?.takeIf { it.isNotBlank() }
             ?: _currentProfile.value?.firstName?.trim()?.takeIf { it.isNotBlank() }
             ?: "Student"
+        val remoteImageUrl = (entity.imageUrl ?: entity.imageUri)
+            ?.takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
         val row = DirectChatMessageRow(
             id = entity.id,
             channel_id = entity.channelId,
@@ -1841,10 +2147,10 @@ class MessagesViewModel(
             text = entity.text,
             timestamp_epoch_ms = entity.timestampEpochMs,
             is_optimistic = false,
-            image_url = (entity.imageUrl ?: entity.imageUri)?.takeIf { it.isNotBlank() },
+            image_url = remoteImageUrl,
             gif_url = entity.gifUrl?.takeIf { it.isNotBlank() },
             reply_to_text = entity.replyToText?.takeIf { it.isNotBlank() },
-            is_delivered = true,
+            is_delivered = false,
             is_read = false
         )
         val result = runCatching {
@@ -1854,35 +2160,51 @@ class MessagesViewModel(
             markLocalMessageSent(entity.channelId, entity.id)
             return true
         } else {
-            Log.w(TAG, "Failed to upsert direct chat message to Supabase: ${result.exceptionOrNull()?.message}", result.exceptionOrNull())
+            val err = result.exceptionOrNull()
+            if (err is PostgrestHttpException && !err.isTransient) {
+                chatMessageDao?.updateChatMessageSyncStatus(entity.id, SyncStatus.FAILED.name, entity.syncId)
+            }
+            Log.w(TAG, "Failed to upsert direct chat message to Supabase: ${err?.message}", err)
         }
         return false
     }
 
     private suspend fun syncRemoteMessagesForChannel(channelId: String) {
-        val list = runCatching {
+        val rawList = runCatching {
             supabase.from("campus_chat_messages").select {
                 filter {
                     eq("channel_id", channelId)
                 }
-                order("timestamp_epoch_ms", order = Order.ASCENDING)
-                limit(200)
+                order("timestamp_epoch_ms", order = Order.DESCENDING)
+                limit(100)
             }.decodeList<DirectChatMessageRow>()
         }.onFailure {
             Log.w(TAG, "syncRemoteMessagesForChannel fetch error: ${it.message}", it)
         }.getOrNull() ?: return
-        if (list.isEmpty()) return
+        if (rawList.isEmpty()) return
 
+        val list = rawList.reversed()
         val currentUserId = resolveCurrentUserId()
         val senderIds = list.map { it.sender_id }
         val profileNames = runCatching { resolveProfileNames(senderIds) }
             .getOrDefault(emptyMap())
         val entities = mutableListOf<ChatMessageEntity>()
+        val reactionsById = mutableMapOf<String, String?>()
+        var hasIncomingUndelivered = false
+        val viewingThis = _uiState.value.currentScreen == MessagesScreenMode.CHAT &&
+            _uiState.value.selectedThread?.id == channelId
+
         for (obj in list) {
             val senderId = obj.sender_id
             val isMine = currentUserId.isNotBlank() &&
                 senderId.isNotBlank() &&
                 senderId.equals(currentUserId, ignoreCase = true)
+            val ts = if (obj.timestamp_epoch_ms > 0L) obj.timestamp_epoch_ms else System.currentTimeMillis()
+            if (ts > lastDmSyncWatermarkMs) lastDmSyncWatermarkMs = ts
+            seenRemoteMessageIds.add(obj.id)
+            if (!isMine && !obj.is_delivered) hasIncomingUndelivered = true
+            reactionsById[obj.id] = obj.reaction?.takeIf { it.isNotBlank() }
+
             entities.add(
                 ChatMessageEntity(
                     id = obj.id,
@@ -1890,24 +2212,31 @@ class MessagesViewModel(
                     senderId = senderId,
                     senderName = if (isMine) "You" else profileNames[senderId.lowercase()]?.takeIf { it.isNotBlank() } ?: obj.sender_name,
                     text = obj.text,
-                    timestampEpochMs = if (obj.timestamp_epoch_ms > 0L) obj.timestamp_epoch_ms else System.currentTimeMillis(),
+                    timestampEpochMs = ts,
                     isOptimistic = false,
                     imageUrl = obj.image_url?.takeIf { it.isNotBlank() },
                     gifUrl = obj.gif_url?.takeIf { it.isNotBlank() },
                     replyToText = obj.reply_to_text?.takeIf { it.isNotBlank() },
                     isMine = isMine,
-                    isDelivered = obj.is_delivered,
-                    isRead = obj.is_read
+                    isDelivered = obj.is_delivered || !isMine,
+                    isRead = obj.is_read || (viewingThis && !isMine)
                 )
             )
         }
         chatMessageDao?.let { dao ->
             entities.forEach { dao.insertMessage(it) }
         }
-        val mapped = entities.map { e -> mapEntityToMessage(e, currentUserId) }
+        val mapped = entities.map { e ->
+            mapEntityToMessage(e, currentUserId).copy(reaction = reactionsById[e.id])
+        }
         threadMessagesMap[channelId] = mapped
         if (_uiState.value.selectedThread?.id == channelId) {
             _uiState.update { it.copy(messages = mapped) }
+        }
+        if (viewingThis) {
+            markThreadRead(channelId)
+        } else if (hasIncomingUndelivered) {
+            markChannelDelivered(channelId)
         }
     }
 
@@ -2073,59 +2402,63 @@ class MessagesViewModel(
         }
     }
 
+    private suspend fun refreshDmTypingOnce(focusThreadId: String?) {
+        val me = resolveCurrentUserId()
+        val knownThreadIds = _uiState.value.threads.map { it.id }.toSet() +
+            listOfNotNull(focusThreadId, _uiState.value.selectedThread?.id)
+        val remote = if (!focusThreadId.isNullOrBlank()) {
+            dmTypingRepository.fetchTypingForThread(focusThreadId).getOrNull().orEmpty()
+        } else {
+            dmTypingRepository.fetchRecentTyping().getOrNull().orEmpty()
+                .filter { it.threadId in knownThreadIds }
+        }
+        val typingNames = runCatching {
+            resolveProfileNames(remote.map { it.userId })
+        }.getOrDefault(emptyMap())
+        val byThread = remote
+            .filter { !it.userId.equals(me, ignoreCase = true) }
+            .mapNotNull { typer ->
+                typingNames[typer.userId.lowercase()]
+                    ?.let { name -> typer.copy(displayName = name) }
+            }
+            .groupBy { it.threadId }
+            .mapValues { (_, users) -> users.firstOrNull() }
+
+        val updatedThreads = _uiState.value.threads.map { thread ->
+            val typer = byThread[thread.id]
+            thread.copy(
+                typingLabel = typer?.let { formatDmTypingLabel(it.displayName) }
+            )
+        }
+        val focusLabel = focusThreadId
+            ?.let { byThread[it] }
+            ?.let { formatDmTypingLabel(it.displayName) }
+            ?: _uiState.value.selectedThread?.id?.let { selId ->
+                byThread[selId]?.let { formatDmTypingLabel(it.displayName) }
+            }
+
+        _uiState.update { state ->
+            val sel = state.selectedThread
+            state.copy(
+                threads = updatedThreads,
+                selectedThread = sel?.let { s ->
+                    updatedThreads.find { it.id == s.id } ?: s.copy(typingLabel = focusLabel)
+                },
+                activeChatTypingLabel = if (state.currentScreen == MessagesScreenMode.CHAT) {
+                    focusLabel
+                } else {
+                    null
+                }
+            )
+        }
+    }
+
     private fun startDmTypingPresencePoll(focusThreadId: String?) {
         dmTypingPollJob?.cancel()
         dmTypingPollJob = viewModelScope.launch {
             while (isActive) {
-                val me = resolveCurrentUserId()
-                val knownThreadIds = _uiState.value.threads.map { it.id }.toSet() +
-                    listOfNotNull(focusThreadId, _uiState.value.selectedThread?.id)
-                val remote = if (!focusThreadId.isNullOrBlank()) {
-                    dmTypingRepository.fetchTypingForThread(focusThreadId).getOrNull().orEmpty()
-                } else {
-                    dmTypingRepository.fetchRecentTyping().getOrNull().orEmpty()
-                        .filter { it.threadId in knownThreadIds }
-                }
-                val typingNames = runCatching {
-                    resolveProfileNames(remote.map { it.userId })
-                }.getOrDefault(emptyMap())
-                val byThread = remote
-                    .filter { !it.userId.equals(me, ignoreCase = true) }
-                    .mapNotNull { typer ->
-                        typingNames[typer.userId.lowercase()]
-                            ?.let { name -> typer.copy(displayName = name) }
-                    }
-                    .groupBy { it.threadId }
-                    .mapValues { (_, users) -> users.firstOrNull() }
-
-                val updatedThreads = _uiState.value.threads.map { thread ->
-                    val typer = byThread[thread.id]
-                    thread.copy(
-                        typingLabel = typer?.let { formatDmTypingLabel(it.displayName) }
-                    )
-                }
-                val focusLabel = focusThreadId
-                    ?.let { byThread[it] }
-                    ?.let { formatDmTypingLabel(it.displayName) }
-                    ?: _uiState.value.selectedThread?.id?.let { selId ->
-                        byThread[selId]?.let { formatDmTypingLabel(it.displayName) }
-                    }
-
-                _uiState.update { state ->
-                    val sel = state.selectedThread
-                    state.copy(
-                        threads = updatedThreads,
-                        selectedThread = sel?.let { s ->
-                            updatedThreads.find { it.id == s.id } ?: s.copy(typingLabel = focusLabel)
-                        },
-                        activeChatTypingLabel = if (state.currentScreen == MessagesScreenMode.CHAT) {
-                            focusLabel
-                        } else {
-                            null
-                        }
-                    )
-                }
-                delay(1_500L)
+                refreshDmTypingOnce(focusThreadId)
+                delay(if (realtimeClient.isConnected.value) 15_000L else 2_500L)
             }
         }
     }
@@ -2142,6 +2475,7 @@ class MessagesViewModel(
         dmTypingPollJob?.cancel()
         dmTypingHeartbeatJob?.cancel()
         publishDmTyping(false)
+        realtimeClient.stop()
     }
 
     companion object {

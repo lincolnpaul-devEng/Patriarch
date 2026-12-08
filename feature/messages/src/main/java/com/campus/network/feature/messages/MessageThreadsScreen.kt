@@ -29,9 +29,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -70,13 +72,20 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import com.campus.network.core.ui.components.CampusStudentAvatar
 import com.campus.network.core.ui.components.CampusInlineNetworkAlertCard
 import com.campus.network.core.ui.components.MessageThreadRowSkeleton
@@ -185,22 +194,23 @@ fun MessageThreadsScreen(
                                 fontSize = 18.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF1E1F22),
-                                letterSpacing = (-0.3).sp
+                                letterSpacing = (-0.3).sp,
+                                modifier = Modifier.accessibleHeading()
                             )
 
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 // Search toggle button
                                 IconButton(
                                     onClick = { isSearchExpanded = !isSearchExpanded },
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.accessibleTouchTarget()
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Search,
-                                        contentDescription = "Search",
-                                        tint = if (isSearchExpanded) Color(0xFF5865F2) else Color(0xFF1E1F22),
+                                        contentDescription = "Search messages",
+                                        tint = if (isSearchExpanded) Color(0xFF4F46E5) else Color(0xFF1E1F22),
                                         modifier = Modifier.size(22.dp)
                                     )
                                 }
@@ -208,12 +218,12 @@ fun MessageThreadsScreen(
                                 // Find campus friends
                                 IconButton(
                                     onClick = { onEvent(MessagesEvent.OpenFindFriends) },
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.accessibleTouchTarget()
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.PersonAdd,
                                         contentDescription = "Find Friends",
-                                        tint = Color(0xFF5865F2),
+                                        tint = Color(0xFF4F46E5),
                                         modifier = Modifier.size(22.dp)
                                     )
                                 }
@@ -221,7 +231,7 @@ fun MessageThreadsScreen(
                                 // New Chat Button
                                 IconButton(
                                     onClick = { onEvent(MessagesEvent.OpenNewChat) },
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.accessibleTouchTarget()
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Edit,
@@ -235,7 +245,7 @@ fun MessageThreadsScreen(
                                 Box {
                                     IconButton(
                                         onClick = { showMoreOptionsMenu = true },
-                                        modifier = Modifier.size(36.dp)
+                                        modifier = Modifier.accessibleTouchTarget()
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.MoreVert,
@@ -364,32 +374,38 @@ fun MessageThreadsScreen(
                                         value = searchQuery,
                                         onValueChange = { searchQuery = it },
                                         singleLine = true,
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                         textStyle = TextStyle(
                                             fontSize = 14.sp,
                                             fontWeight = FontWeight.Medium,
                                             color = Color(0xFF1E1F22)
                                         ),
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .semantics { contentDescription = "Search conversations" },
                                         decorationBox = { innerTextField ->
                                             if (searchQuery.isEmpty()) {
                                                 Text(
                                                     text = "Find or start a conversation",
                                                     fontSize = 13.5.sp,
-                                                    color = Color(0xFF80848E)
+                                                    color = Color(0xFF475569)
                                                 )
                                             }
                                             innerTextField()
                                         }
                                     )
                                     if (searchQuery.isNotEmpty()) {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = "Clear",
-                                            tint = Color(0xFF5C6470),
-                                            modifier = Modifier
-                                                .size(18.dp)
-                                                .clickable { searchQuery = "" }
-                                        )
+                                        IconButton(
+                                            onClick = { searchQuery = "" },
+                                            modifier = Modifier.accessibleTouchTarget()
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Clear search",
+                                                tint = Color(0xFF475569),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -405,7 +421,7 @@ fun MessageThreadsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 14.dp, vertical = 4.dp)
-                                .height(40.dp)
+                                .defaultMinSize(minHeight = 48.dp)
                         ) {
                             Row(
                                 modifier = Modifier
@@ -601,7 +617,8 @@ private fun MessagePeopleRail(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(56.dp)
+                .accessibleTouchTarget(minHeight = 56.dp)
+                .semantics(mergeDescendants = true) { role = Role.Button }
                 .clickable(onClick = onNavigateToServers),
             contentAlignment = Alignment.Center
         ) {
@@ -614,7 +631,7 @@ private fun MessagePeopleRail(
             ) {
                 Icon(
                     imageVector = Icons.Default.Groups,
-                    contentDescription = "Switch to Servers",
+                    contentDescription = "Switch to Campus Servers",
                     tint = Color.White,
                     modifier = Modifier.size(24.dp)
                 )
@@ -635,6 +652,15 @@ private fun MessagePeopleRail(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .accessibleTouchTarget(minHeight = 56.dp)
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    contentDescription = if (currentUserNote.isNotBlank()) {
+                        "Edit campus status note: $currentUserNote"
+                    } else {
+                        "Add campus status note"
+                    }
+                }
                 .clickable(onClick = onAddNoteClick)
                 .padding(vertical = 3.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -698,9 +724,15 @@ private fun MessagePeopleRail(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             items(activeFriends, key = { it.id }) { friend ->
+                val cleanPeer = humanizeThreadPeerName(friend.peerName).ifBlank { "Friend" }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .accessibleTouchTarget(minHeight = 48.dp)
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Button
+                            contentDescription = "Open chat with $cleanPeer, online"
+                        }
                         .clickable { onSelectFriend(friend.id) },
                     contentAlignment = Alignment.Center
                 ) {
@@ -737,12 +769,14 @@ private fun MessagePeopleRail(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .accessibleTouchTarget(minHeight = 48.dp)
+                        .semantics(mergeDescendants = true) { role = Role.Button }
                         .clickable(onClick = onNewChatClick),
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(Color.White)
                             .border(1.dp, Color(0xFFD1D5DB), CircleShape),
@@ -750,8 +784,8 @@ private fun MessagePeopleRail(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Add,
-                            contentDescription = "New Chat",
-                            tint = Color(0xFF5865F2),
+                            contentDescription = "Start New Direct Chat",
+                            tint = Color(0xFF4F46E5),
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -763,8 +797,13 @@ private fun MessagePeopleRail(
         Box(
             modifier = Modifier
                 .padding(bottom = 8.dp)
-                .size(44.dp)
+                .accessibleTouchTarget()
+                .size(48.dp)
                 .clip(CircleShape)
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    contentDescription = "Open my profile"
+                }
                 .clickable(onClick = onProfileClick),
             contentAlignment = Alignment.Center
         ) {
@@ -799,14 +838,20 @@ private fun ServerFilterTabPill(
     if (isSelected) {
         Surface(
             modifier = modifier
-                .fillMaxHeight()
-                .clickable(onClick = onClick),
+                .accessibleTouchTarget(minHeight = 48.dp)
+                .selectable(
+                    selected = true,
+                    role = Role.Tab,
+                    onClick = onClick
+                ),
             shape = RoundedCornerShape(9.dp),
             color = Color.White,
             shadowElevation = 1.dp
         ) {
             Row(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -823,13 +868,13 @@ private fun ServerFilterTabPill(
                         modifier = Modifier
                             .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFFDA373C))
+                            .background(Color(0xFFDC2626))
                             .padding(horizontal = if (isSingleDigit) 0.dp else 5.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = if (badgeCount > 99) "99+" else "$badgeCount",
-                            fontSize = 10.5.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
                             textAlign = TextAlign.Center
@@ -841,8 +886,13 @@ private fun ServerFilterTabPill(
     } else {
         Box(
             modifier = modifier
-                .fillMaxHeight()
-                .clickable(onClick = onClick),
+                .accessibleTouchTarget(minHeight = 48.dp)
+                .selectable(
+                    selected = false,
+                    role = Role.Tab,
+                    onClick = onClick
+                )
+                .padding(vertical = 10.dp),
             contentAlignment = Alignment.Center
         ) {
             Row(
@@ -853,7 +903,7 @@ private fun ServerFilterTabPill(
                     text = label,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium,
-                    color = Color(0xFF5C6470)
+                    color = Color(0xFF334155)
                 )
                 if (badgeCount > 0) {
                     Spacer(modifier = Modifier.width(5.dp))
@@ -862,13 +912,13 @@ private fun ServerFilterTabPill(
                         modifier = Modifier
                             .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFFDA373C))
+                            .background(Color(0xFFDC2626))
                             .padding(horizontal = if (isSingleDigit) 0.dp else 5.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = if (badgeCount > 99) "99+" else "$badgeCount",
-                            fontSize = 10.5.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
                             textAlign = TextAlign.Center
@@ -891,6 +941,8 @@ private fun ServerMessageThreadRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .accessibleTouchTarget(minHeight = 56.dp)
+            .semantics(mergeDescendants = true) { role = Role.Button }
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -959,9 +1011,9 @@ private fun ServerMessageThreadRow(
                     ) {
                         Text(
                             text = thread.serverBadgeText,
-                            fontSize = 9.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF5865F2)
+                            color = Color(0xFF4338CA)
                         )
                     }
                 }
@@ -974,7 +1026,7 @@ private fun ServerMessageThreadRow(
                     text = thread.typingLabel,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF23A559),
+                    color = Color(0xFF047857),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -982,7 +1034,7 @@ private fun ServerMessageThreadRow(
                 Text(
                     text = thread.lastMessage,
                     fontSize = 13.sp,
-                    color = Color(0xFF5C6470),
+                    color = Color(0xFF475569),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -998,9 +1050,9 @@ private fun ServerMessageThreadRow(
         ) {
             Text(
                 text = thread.lastTimestamp,
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Normal,
-                color = Color(0xFF80848E)
+                color = Color(0xFF475569)
             )
 
             if (thread.unreadCount > 0) {
@@ -1010,13 +1062,13 @@ private fun ServerMessageThreadRow(
                     modifier = Modifier
                         .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFDA373C))
+                        .background(Color(0xFFDC2626))
                         .padding(horizontal = if (isSingleDigit) 0.dp else 5.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = if (thread.unreadCount > 99) "99+" else "${thread.unreadCount}",
-                        fontSize = 11.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         textAlign = TextAlign.Center

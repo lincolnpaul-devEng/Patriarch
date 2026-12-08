@@ -10,7 +10,19 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.expandVertically
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleLiveRegion
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
@@ -352,6 +364,7 @@ fun CampusLiveFeedScreen(
                     onClick = onNavigateBack,
                     modifier = Modifier
                         .align(Alignment.TopStart)
+                        .accessibleTouchTarget()
                         .background(HomescreenInk.copy(alpha = 0.85f), CircleShape)
                 ) {
                     Icon(
@@ -382,16 +395,18 @@ fun CampusLiveFeedScreen(
                         text = "No Live Broadcasts Right Now",
                         color = HomescreenInk,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp
+                        fontSize = 18.sp,
+                        modifier = Modifier.accessibleHeading()
                     )
                     Text(
                         text = "No students are currently broadcasting live on campus. Check back later or go live from the Hub!",
-                        color = HomescreenInk.copy(alpha = 0.7f),
+                        color = HomescreenInk.copy(alpha = 0.78f),
                         fontSize = 14.sp,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
                     Button(
                         onClick = onNavigateBack,
+                        modifier = Modifier.accessibleTouchTarget(minHeight = 48.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color.White,
                             contentColor = HomescreenInk
@@ -636,6 +651,7 @@ private fun SingleLiveFeedPage(
     }
 
     val networkState = rememberCampusNetworkState()
+    val reducedMotion = rememberReducedMotionEnabled()
 
     Box(
         modifier = Modifier
@@ -647,6 +663,14 @@ private fun SingleLiveFeedPage(
                         focusManager.clearFocus()
                         keyboardController?.hide()
                         isEmojiDrawerOpen = false
+                    }
+                )
+            }
+            .semantics {
+                customActions = listOf(
+                    CustomAccessibilityAction("Like live broadcast") {
+                        spawnHeart()
+                        true
                     }
                 )
             }
@@ -706,8 +730,8 @@ private fun SingleLiveFeedPage(
             mediaState.connectionState == LiveMediaConnectionState.CONNECTING
         AnimatedVisibility(
             visible = !networkState.isOnline || isConnectingVideo,
-            enter = fadeIn(tween(200)),
-            exit = fadeOut(tween(350)),
+            enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(200)),
+            exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(350)),
             modifier = Modifier.fillMaxSize()
         ) {
             StreamCogLoaderOverlay(
@@ -757,6 +781,8 @@ private fun SingleLiveFeedPage(
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
                     .padding(top = 64.dp)
+                    .accessibleTouchTarget(minHeight = 48.dp)
+                    .accessibleLiveRegion(assertive = true)
                     .clickable {
                         val uid = activeProfile?.stableUserId().orEmpty()
                         val uname = currentProfileName ?: activeProfile?.fullName.orEmpty()
@@ -766,13 +792,16 @@ private fun SingleLiveFeedPage(
                             }
                         }
                     }
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                    }
             ) {
                 Text(
                     text = "Video reconnecting · Tap to retry",
                     color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                 )
             }
         } else if (isCurrentPage && mediaState.streamId == story.id && mediaState.connectionState == LiveMediaConnectionState.LIVE && !hasRemoteVideo) {
@@ -783,6 +812,7 @@ private fun SingleLiveFeedPage(
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
                     .padding(top = 64.dp)
+                    .accessibleLiveRegion()
             ) {
                 Text(
                     text = if (hasRemoteParticipant) "Host camera off · audio live" else "Waiting for host video…",
@@ -829,8 +859,13 @@ private fun SingleLiveFeedPage(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .weight(1f, fill = false)
+                        .accessibleTouchTarget(minHeight = 48.dp)
                         .clip(RoundedCornerShape(28.dp))
                         .clickable(onClick = onBroadcasterClick)
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Button
+                            contentDescription = "Open profile for ${story.broadcasterName}, @${story.broadcasterHandle}"
+                        }
                 ) {
                     CampusStudentAvatar(
                         avatarUrl = story.broadcasterAvatarUrl,
@@ -917,6 +952,7 @@ private fun SingleLiveFeedPage(
                     IconButton(
                         onClick = onClose,
                         modifier = Modifier
+                            .accessibleTouchTarget()
                             .size(36.dp)
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.45f))
@@ -1010,23 +1046,26 @@ private fun SingleLiveFeedPage(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             // Emoji / GIF Trigger Icon Button (matching Chat Screen behaviour)
-                            Icon(
-                                imageVector = Icons.Default.SentimentSatisfiedAlt,
-                                contentDescription = "Emojis & GIFs",
-                                tint = if (isEmojiDrawerOpen) Color(0xFFFF512F) else Color.White.copy(alpha = 0.85f),
-                                modifier = Modifier
-                                    .size(23.dp)
-                                    .clickable {
-                                        if (!isEmojiDrawerOpen) {
-                                            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                                            imm?.hideSoftInputFromWindow(view.windowToken, 0)
-                                            keyboardController?.hide()
-                                            isEmojiDrawerOpen = true
-                                        } else {
-                                            isEmojiDrawerOpen = false
-                                        }
+                            IconButton(
+                                onClick = {
+                                    if (!isEmojiDrawerOpen) {
+                                        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                                        imm?.hideSoftInputFromWindow(view.windowToken, 0)
+                                        keyboardController?.hide()
+                                        isEmojiDrawerOpen = true
+                                    } else {
+                                        isEmojiDrawerOpen = false
                                     }
-                            )
+                                },
+                                modifier = Modifier.accessibleTouchTarget()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SentimentSatisfiedAlt,
+                                    contentDescription = if (isEmojiDrawerOpen) "Close emojis and GIFs" else "Open emojis and GIFs",
+                                    tint = if (isEmojiDrawerOpen) Color(0xFFFF512F) else Color.White.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(23.dp)
+                                )
+                            }
 
                             Spacer(modifier = Modifier.width(8.dp))
 
@@ -1069,6 +1108,7 @@ private fun SingleLiveFeedPage(
                     IconButton(
                         onClick = { submitComment() },
                         modifier = Modifier
+                            .accessibleTouchTarget()
                             .size(44.dp)
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.20f))
@@ -1086,7 +1126,12 @@ private fun SingleLiveFeedPage(
                         onClick = { spawnHeart() },
                         shape = CircleShape,
                         color = if (isLiked) Color(0xFFDD2476).copy(alpha = 0.45f) else Color.White.copy(alpha = 0.20f),
-                        modifier = Modifier.height(44.dp)
+                        modifier = Modifier
+                            .accessibleTouchTarget(minHeight = 48.dp)
+                            .semantics(mergeDescendants = true) {
+                                role = Role.Button
+                                contentDescription = "Like live broadcast, $liveLikeCount likes"
+                            }
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp),
@@ -1115,8 +1160,8 @@ private fun SingleLiveFeedPage(
             // ==========================================
             AnimatedVisibility(
                 visible = isEmojiDrawerOpen,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
+                enter = if (reducedMotion) EnterTransition.None else expandVertically() + fadeIn(),
+                exit = if (reducedMotion) ExitTransition.None else shrinkVertically() + fadeOut()
             ) {
                 Surface(
                     shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
@@ -1227,9 +1272,14 @@ private fun FloatingHeart(
     particle: HeartParticle,
     onFinished: () -> Unit
 ) {
+    val reducedMotion = rememberReducedMotionEnabled()
     val progress = remember { Animatable(0f) }
 
-    LaunchedEffect(particle.id) {
+    LaunchedEffect(particle.id, reducedMotion) {
+        if (reducedMotion) {
+            onFinished()
+            return@LaunchedEffect
+        }
         progress.animateTo(
             targetValue = 1f,
             animationSpec = tween(durationMillis = 2200, easing = LinearEasing)

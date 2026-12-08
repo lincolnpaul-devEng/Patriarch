@@ -194,7 +194,6 @@ class HubViewModel(
             }
             val priorities = if (personalizationEnabled) prefs.priorities else emptyList()
             val intents = if (personalizationEnabled) prefs.intents else emptyList()
-            val preferredCurrency = prefs.currencyCode.ifBlank { "KES" }
 
             val personalizedItems = searchFilteredItems
                 .map { item ->
@@ -207,12 +206,10 @@ class HubViewModel(
                         ?.ifBlank { item.sellerUserId }
                         ?: item.sellerUserId
                     val canonicalSellerAvatar = sellerProf?.avatarUrl ?: item.sellerAvatarUrl
-                    val updatedCurrency = if (preferredCurrency != "KES" && item.currency == "KES") preferredCurrency else item.currency
                     item.copy(
                         sellerName = canonicalSellerName,
                         sellerUserId = canonicalSellerId,
-                        sellerAvatarUrl = canonicalSellerAvatar,
-                        currency = updatedCurrency
+                        sellerAvatarUrl = canonicalSellerAvatar
                     )
                 }
                 .sortedWith(
@@ -228,13 +225,6 @@ class HubViewModel(
                 )
 
             val personalizedGigs = searchFilteredGigs
-                .map { gig ->
-                    if (preferredCurrency != "KES" && gig.currency == "KES") {
-                        gig.copy(currency = preferredCurrency)
-                    } else {
-                        gig
-                    }
-                }
                 .sortedByDescending { gig ->
                     val tagLower = gig.tag.lowercase()
                     favCats.any { fav -> tagLower.contains(fav) || fav.contains(tagLower) }

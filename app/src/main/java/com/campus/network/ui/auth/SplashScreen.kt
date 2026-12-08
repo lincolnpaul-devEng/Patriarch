@@ -28,10 +28,13 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.campus.network.R
+import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
 import com.campus.network.core.ui.theme.BrandBluePrimary
 import kotlinx.coroutines.delay
 
@@ -46,8 +49,9 @@ fun SplashScreen(
     onSplashComplete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val scale = remember { Animatable(0.88f) }
-    val alpha = remember { Animatable(0f) }
+    val reducedMotion = rememberReducedMotionEnabled()
+    val scale = remember { Animatable(if (reducedMotion) 1f else 0.88f) }
+    val alpha = remember { Animatable(if (reducedMotion) 1f else 0f) }
     var hasCompleted by remember { mutableStateOf(false) }
 
     fun completeOnce() {
@@ -57,29 +61,30 @@ fun SplashScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        alpha.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing)
-        )
-        scale.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing)
-        )
-        delay(1400)
-        completeOnce()
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) {
+            alpha.snapTo(1f)
+            scale.snapTo(1f)
+            delay(400)
+            completeOnce()
+        } else {
+            alpha.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing)
+            )
+            scale.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing)
+            )
+            delay(1400)
+            completeOnce()
+        }
     }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(BrandSplashBlue)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
-                completeOnce()
-            },
+            .background(BrandSplashBlue),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -89,23 +94,22 @@ fun SplashScreen(
                 .scale(scale.value)
                 .alpha(alpha.value)
         ) {
-            // Replaced 100 logo with our transparent iridescent drop logo
             Image(
                 painter = painterResource(R.drawable.ic_logo_transparent),
-                contentDescription = "Patriarch Logo",
+                contentDescription = "Patriarch logo",
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.size(112.dp)
             )
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Replaced American with Patriarch
             Text(
                 text = "Patriarch",
                 color = Color.White,
                 fontSize = 32.sp,
                 fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.5).sp
+                letterSpacing = (-0.5).sp,
+                modifier = Modifier.semantics { heading() }
             )
         }
     }

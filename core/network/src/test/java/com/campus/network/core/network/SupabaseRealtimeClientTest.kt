@@ -1,6 +1,7 @@
 package com.campus.network.core.network
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -113,5 +114,35 @@ class SupabaseRealtimeClientTest {
 
         val heartbeatFrame = """{"topic":"phoenix","event":"phx_reply","payload":{"status":"ok"},"ref":"2"}"""
         assertNull(parseSupabaseRealtimeFrame(heartbeatFrame))
+    }
+
+    @Test
+    fun isObfuscatedDuplicateSignupResponse_detectsEmptyIdentities() {
+        val duplicateRoot = """{"id":"usr-1","email":"a@b.edu","identities":[]}"""
+        assertTrue(isObfuscatedDuplicateSignupResponse(duplicateRoot))
+
+        val duplicateWrapped = """{"user":{"id":"usr-1","email":"a@b.edu","identities":[]}}"""
+        assertTrue(isObfuscatedDuplicateSignupResponse(duplicateWrapped))
+
+        val freshSignup = """{"user":{"id":"usr-2","email":"a@b.edu","identities":[{"id":"id-1"}]}}"""
+        assertFalse(isObfuscatedDuplicateSignupResponse(freshSignup))
+
+        assertFalse(isObfuscatedDuplicateSignupResponse("not valid json"))
+    }
+
+    @Test
+    fun getFriendlyErrorMessage_mapsDuplicateEmailErrorsConsistently() {
+        assertEquals(
+            "An account with this email already exists. Please log in instead.",
+            SupabaseGoogleAuthClient.getFriendlyErrorMessage(
+                IllegalStateException("ERROR: duplicate key value violates unique constraint (23505)")
+            )
+        )
+        assertEquals(
+            "An account with this email already exists. Please log in instead.",
+            SupabaseGoogleAuthClient.getFriendlyErrorMessage(
+                IllegalStateException("User already registered")
+            )
+        )
     }
 }

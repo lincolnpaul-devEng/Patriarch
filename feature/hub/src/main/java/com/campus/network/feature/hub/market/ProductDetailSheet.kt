@@ -63,6 +63,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.ImeAction
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
@@ -126,16 +137,19 @@ fun ProductDetailSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
+                .accessiblePane("Item details")
                 .verticalScroll(rememberScrollState())
                 .drawerDotGrid()
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 30.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                DText(text = "ITEM DETAILS", size = 24f, color = HomescreenInk, modifier = Modifier.weight(1f))
+                DText(text = "ITEM DETAILS", size = 24f, color = HomescreenInk, modifier = Modifier.weight(1f).accessibleHeading())
                 IconButton(
                     onClick = onDismiss,
                     modifier = Modifier
+                        .accessibleTouchTarget()
                         .size(38.dp)
                         .clip(CircleShape)
                         .background(Color.White)
@@ -305,6 +319,8 @@ fun SafeTradeBuyerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
+                .accessiblePane("Safe Trade escrow")
                 .verticalScroll(rememberScrollState())
                 .drawerDotGrid()
                 .padding(horizontal = 18.dp)
@@ -312,7 +328,7 @@ fun SafeTradeBuyerSheet(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    DText(text = "SAFE TRADE", size = 24f, color = HomescreenInk)
+                    DText(text = "SAFE TRADE", size = 24f, color = HomescreenInk, modifier = Modifier.accessibleHeading())
                     Text(
                         when (stage) {
                             BuyerStage.CONFIRM -> "Lock ${item.currency} ${item.price.toLong()} in escrow"
@@ -320,13 +336,14 @@ fun SafeTradeBuyerSheet(
                             BuyerStage.RELEASE -> "Meet, then scan the seller's code"
                             BuyerStage.DONE -> "Handover complete"
                         },
-                        color = HomescreenInk.copy(alpha = 0.7f),
+                        color = HomescreenInk.copy(alpha = 0.78f),
                         fontSize = 12.sp
                     )
                 }
                 IconButton(
                     onClick = onDismiss,
                     modifier = Modifier
+                        .accessibleTouchTarget()
                         .size(38.dp)
                         .clip(CircleShape)
                         .background(Color.White)
@@ -346,7 +363,14 @@ fun SafeTradeBuyerSheet(
                             }
                             IconButton(
                                 onClick = { if (quantity > 1) quantity-- },
-                                modifier = Modifier.size(34.dp).clip(CircleShape).background(HomescreenInk)
+                                modifier = Modifier
+                                    .accessibleTouchTarget()
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(HomescreenInk)
+                                    .semantics(mergeDescendants = true) {
+                                        contentDescription = "Decrease quantity"
+                                    }
                             ) { Text("−", color = Color.White, fontWeight = FontWeight.Bold) }
                             Text(
                                 quantity.toString(),
@@ -355,7 +379,14 @@ fun SafeTradeBuyerSheet(
                             )
                             IconButton(
                                 onClick = { if (quantity < 20) quantity++ },
-                                modifier = Modifier.size(34.dp).clip(CircleShape).background(HomescreenInk)
+                                modifier = Modifier
+                                    .accessibleTouchTarget()
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(HomescreenInk)
+                                    .semantics(mergeDescendants = true) {
+                                        contentDescription = "Increase quantity"
+                                    }
                             ) { Text("+", color = Color.White, fontWeight = FontWeight.Bold) }
                         }
                         Spacer(Modifier.height(10.dp))
@@ -523,9 +554,14 @@ private fun ReleaseStageContent(
             Box(
                 modifier = Modifier
                     .weight(1f)
+                    .accessibleTouchTarget(minHeight = 48.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(if (scannerTab == index) HomescreenOrange else Color.Transparent)
-                    .clickable { scannerTab = index }
+                    .selectable(
+                        selected = scannerTab == index,
+                        role = Role.Tab,
+                        onClick = { scannerTab = index }
+                    )
                     .padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -616,8 +652,12 @@ private fun ReleaseStageContent(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(14.dp)
+                        .accessibleTouchTarget()
                         .size(40.dp)
                         .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                        .semantics {
+                            stateDescription = if (isTorchEnabled) "On" else "Off"
+                        }
                 ) {
                     Icon(
                         imageVector = if (isTorchEnabled) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
@@ -713,6 +753,7 @@ private fun BuyTextField(
             value = value,
             onValueChange = onValueChange,
             singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
             shape = RoundedCornerShape(12.dp),
             colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = HomescreenInk,
@@ -724,7 +765,7 @@ private fun BuyTextField(
             modifier = Modifier.fillMaxWidth()
         )
         supportingText?.let {
-            Text(it, color = HomescreenInk.copy(alpha = 0.55f), fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
+            Text(it, color = HomescreenInk.copy(alpha = 0.72f), fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
         }
     }
 }

@@ -45,12 +45,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.campus.network.core.data.RendezvousRepository
 import com.campus.network.core.model.StudentProfile
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 
 data class RendezvousSpot(
     val id: String,
@@ -118,7 +124,8 @@ fun RendezvousPointsScreen(
             IconButton(
                 onClick = onBackClick,
                 modifier = Modifier
-                    .size(38.dp)
+                    .accessibleTouchTarget()
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(Color.White)
             ) {
@@ -137,12 +144,14 @@ fun RendezvousPointsScreen(
                     text = "Campus Rendezvous Points",
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF0F172A)
+                    color = Color(0xFF0F172A),
+                    modifier = Modifier.accessibleHeading()
                 )
                 Text(
                     text = "Designated Safe Exchange & Pickup Zones",
-                    fontSize = 12.sp,
-                    color = Color(0xFF64748B)
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFF1F1233)
                 )
             }
         }
@@ -189,9 +198,9 @@ fun RendezvousPointsScreen(
                             )
                             Text(
                                 text = "All peer handovers and physical trades should occur at authorized CCTV-monitored campus spots for 100% protection.",
-                                fontSize = 11.5.sp,
-                                color = Color(0xFF3B82F6),
-                                lineHeight = 16.sp
+                                fontSize = 12.5.sp,
+                                color = Color(0xFF1E40AF),
+                                lineHeight = 17.sp
                             )
                         }
                     }
@@ -222,7 +231,7 @@ fun RendezvousPointsScreen(
                             Text(
                                 text = "Add your campus residence in Profile details or check back once your campus registers official SafeTrade exchange spots.",
                                 fontSize = 12.5.sp,
-                                color = Color(0xFF64748B),
+                                color = Color(0xFF475569),
                                 lineHeight = 17.sp
                             )
                         }
@@ -286,9 +295,9 @@ fun RendezvousPointsScreen(
                                 ) {
                                     Text(
                                         text = "Active Choice",
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF16A34A),
+                                        color = Color(0xFF047857),
                                         maxLines = 1
                                     )
                                 }
@@ -315,15 +324,15 @@ fun RendezvousPointsScreen(
                                 Icon(
                                     imageVector = Icons.Default.Videocam,
                                     contentDescription = null,
-                                    tint = Color(0xFF16A34A),
+                                    tint = Color(0xFF047857),
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Spacer(modifier = Modifier.width(5.dp))
                                 Text(
                                     text = spot.securityLevel,
-                                    fontSize = 11.5.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = Color(0xFF16A34A)
+                                    color = Color(0xFF047857)
                                 )
                             }
 
@@ -333,11 +342,19 @@ fun RendezvousPointsScreen(
                                 },
                                 shape = RoundedCornerShape(8.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isSelected) Color(0xFF007AFF) else Color(0xFFF1F5F9),
+                                    containerColor = if (isSelected) Color(0xFF005EC4) else Color(0xFFF1F5F9),
                                     contentColor = if (isSelected) Color.White else Color(0xFF0F172A)
                                 ),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier.height(34.dp)
+                                modifier = Modifier
+                                    .accessibleTouchTarget()
+                                    .semantics {
+                                        contentDescription = if (isSelected) {
+                                            "Selected ${spot.name}"
+                                        } else {
+                                            "Select ${spot.name}"
+                                        }
+                                    }
                             ) {
                                 Text(
                                     text = if (isSelected) "Selected" else "Select Spot",

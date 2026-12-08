@@ -51,11 +51,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
 import com.campus.network.core.ui.theme.BrandBlueAction
 import com.campus.network.core.ui.theme.BrandBlueMid
 import com.campus.network.core.ui.theme.BrandBluePrimary
@@ -75,6 +88,7 @@ fun NewChatScreen(
     var searchQuery by remember { mutableStateOf("") }
     var isMultiSelectMode by remember { mutableStateOf(false) }
     val selectedPeerIds = remember { mutableStateListOf<String>() }
+    val reducedMotion = rememberReducedMotionEnabled()
 
     val filteredContacts = threads.filter {
         searchQuery.isBlank() ||
@@ -88,6 +102,7 @@ fun NewChatScreen(
             .background(HomescreenPurple).homescreenDotGrid()
             .statusBarsPadding()
             .navigationBarsPadding()
+            .imePadding()
     ) {
         Column(
             modifier = Modifier.fillMaxSize()
@@ -105,9 +120,11 @@ fun NewChatScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .accessibleTouchTarget()
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(Color(0xFFF2F3F5))
+                            .semantics(mergeDescendants = true) { role = Role.Button }
                             .clickable(onClick = onBack),
                         contentAlignment = Alignment.Center
                     ) {
@@ -126,12 +143,13 @@ fun NewChatScreen(
                             text = if (isMultiSelectMode) "New Group" else "Select Contact",
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF1E1F22)
+                            color = Color(0xFF1E1F22),
+                            modifier = Modifier.accessibleHeading()
                         )
                         Text(
                             text = if (isMultiSelectMode) "${selectedPeerIds.size} selected" else "${threads.size} contacts on campus",
                             fontSize = 12.sp,
-                            color = Color(0xFF5C6470)
+                            color = Color(0xFF475569)
                         )
                     }
                 }
@@ -139,19 +157,22 @@ fun NewChatScreen(
                 // Multi-select toggle pill
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = if (isMultiSelectMode) Color(0xFF5865F2) else Color(0xFFF2F3F5),
-                    border = BorderStroke(1.dp, if (isMultiSelectMode) Color(0xFF5865F2) else Color(0xFFE3E5E8)),
-                    modifier = Modifier.clickable {
-                        isMultiSelectMode = !isMultiSelectMode
-                        if (!isMultiSelectMode) selectedPeerIds.clear()
-                    }
+                    color = if (isMultiSelectMode) Color(0xFF4F46E5) else Color(0xFFF2F3F5),
+                    border = BorderStroke(1.dp, if (isMultiSelectMode) Color(0xFF4F46E5) else Color(0xFFE3E5E8)),
+                    modifier = Modifier
+                        .accessibleTouchTarget(minHeight = 48.dp)
+                        .semantics(mergeDescendants = true) { role = Role.Button }
+                        .clickable {
+                            isMultiSelectMode = !isMultiSelectMode
+                            if (!isMultiSelectMode) selectedPeerIds.clear()
+                        }
                 ) {
                     Text(
                         text = if (isMultiSelectMode) "Single" else "Select Multiple",
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = if (isMultiSelectMode) Color.White else Color(0xFF1E1F22),
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
                     )
                 }
             }
@@ -176,8 +197,8 @@ fun NewChatScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Search,
-                        contentDescription = "Search",
-                        tint = Color(0xFF5C6470),
+                        contentDescription = null,
+                        tint = Color(0xFF475569),
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(10.dp))
@@ -186,18 +207,21 @@ fun NewChatScreen(
                             Text(
                                 text = "Search by name or @handle...",
                                 fontSize = 13.5.sp,
-                                color = Color(0xFF80848E)
+                                color = Color(0xFF475569)
                             )
                         }
                         BasicTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             textStyle = TextStyle(
                                 fontSize = 13.5.sp,
                                 color = Color(0xFF1E1F22)
                             ),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics { contentDescription = "Search contacts by name or handle" }
                         )
                     }
                 }
@@ -210,6 +234,8 @@ fun NewChatScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .accessibleTouchTarget(minHeight = 56.dp)
+                        .semantics(mergeDescendants = true) { role = Role.Button }
                         .clickable { isMultiSelectMode = true }
                         .padding(horizontal = 20.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -218,12 +244,12 @@ fun NewChatScreen(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF5865F2)),
+                            .background(Color(0xFF4F46E5)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.GroupAdd,
-                            contentDescription = "New Group",
+                            contentDescription = null,
                             tint = Color.White,
                             modifier = Modifier.size(22.dp)
                         )
@@ -240,6 +266,8 @@ fun NewChatScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .accessibleTouchTarget(minHeight = 56.dp)
+                        .semantics(mergeDescendants = true) { role = Role.Button }
                         .clickable { onBack() }
                         .padding(horizontal = 20.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -253,8 +281,8 @@ fun NewChatScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.School,
-                            contentDescription = "Academic Channel",
-                            tint = Color(0xFF5865F2),
+                            contentDescription = null,
+                            tint = Color(0xFF4F46E5),
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -271,10 +299,12 @@ fun NewChatScreen(
 
                 Text(
                     text = "CAMPUS CONTACTS",
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF80848E),
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+                    color = Color(0xFF334155),
+                    modifier = Modifier
+                        .padding(horizontal = 20.dp, vertical = 6.dp)
+                        .accessibleHeading()
                 )
             }
 
@@ -286,18 +316,29 @@ fun NewChatScreen(
             ) {
                 items(filteredContacts, key = { it.id }) { contact ->
                     val isSelected = contact.id in selectedPeerIds
+                    val rowSelectionModifier = if (isMultiSelectMode) {
+                        Modifier.toggleable(
+                            value = isSelected,
+                            role = Role.Checkbox,
+                            onValueChange = { checked ->
+                                if (checked) {
+                                    if (!selectedPeerIds.contains(contact.id)) selectedPeerIds.add(contact.id)
+                                } else {
+                                    selectedPeerIds.remove(contact.id)
+                                }
+                            }
+                        )
+                    } else {
+                        Modifier
+                            .semantics(mergeDescendants = true) { role = Role.Button }
+                            .clickable { onSelectPeer(contact.id) }
+                    }
 
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
-                                if (isMultiSelectMode) {
-                                    if (isSelected) selectedPeerIds.remove(contact.id)
-                                    else selectedPeerIds.add(contact.id)
-                                } else {
-                                    onSelectPeer(contact.id)
-                                }
-                            }
+                            .accessibleTouchTarget(minHeight = 56.dp)
+                            .then(rowSelectionModifier)
                             .padding(horizontal = 20.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -374,8 +415,8 @@ fun NewChatScreen(
         // Floating Action Button when multiple contacts selected
         AnimatedVisibility(
             visible = isMultiSelectMode && selectedPeerIds.isNotEmpty(),
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = if (reducedMotion) EnterTransition.None else fadeIn(),
+            exit = if (reducedMotion) ExitTransition.None else fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(20.dp)

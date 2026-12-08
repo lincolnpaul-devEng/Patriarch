@@ -27,6 +27,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -69,10 +71,17 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import com.campus.network.feature.messages.CallUiState
 import com.campus.network.feature.messages.MessagesEvent
 import com.campus.network.feature.messages.audio.VoiceFilterPreset
@@ -86,7 +95,7 @@ private val BrandAccent = Color(0xFF007AFF)
 private val ActiveGradientStart = Color(0xFFFF512F)
 private val ActiveGradientEnd = Color(0xFFDD2476)
 private val TextWhite = Color(0xFFFFFFFF)
-private val TextMuted = Color(0xFF94A3B8)
+private val TextMuted = Color(0xFFCBD5E1)
 
 /**
  * In-Call More Options Sheet triggered when the user taps '...' on Audio or Video call.
@@ -119,6 +128,7 @@ fun InCallMoreOptionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .accessiblePane("Call Controls and Tools")
                 .padding(horizontal = 20.dp)
                 .navigationBarsPadding()
                 .padding(bottom = 24.dp)
@@ -129,12 +139,13 @@ fun InCallMoreOptionsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Call Controls & Tools",
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
-                        color = TextWhite
+                        color = TextWhite,
+                        modifier = Modifier.accessibleHeading()
                     )
                     Text(
                         text = "Real-time stream features for ${callState.peerName}",
@@ -146,13 +157,14 @@ fun InCallMoreOptionsSheet(
                 IconButton(
                     onClick = onDismiss,
                     modifier = Modifier
-                        .size(32.dp)
+                        .accessibleTouchTarget()
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(SheetCardBg)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = "Close",
+                        contentDescription = "Close call controls",
                         tint = TextWhite,
                         modifier = Modifier.size(18.dp)
                     )
@@ -168,6 +180,7 @@ fun InCallMoreOptionsSheet(
                 border = BorderStroke(1.dp, SheetCardBorder),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .semantics(mergeDescendants = true) { role = Role.Button }
                     .clickable(onClick = {
                         onDismiss()
                         onOpenVoiceFilter()
@@ -429,6 +442,7 @@ fun VoiceMorphSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .accessiblePane("Voice Filter")
                 .padding(horizontal = 20.dp)
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
@@ -440,7 +454,10 @@ fun VoiceMorphSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
                     Box(
                         modifier = Modifier
                             .size(36.dp)
@@ -467,7 +484,8 @@ fun VoiceMorphSheet(
                             text = "Voice Filter",
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
-                            color = TextWhite
+                            color = TextWhite,
+                            modifier = Modifier.accessibleHeading()
                         )
                         Text(
                             text = "Real-Time Vocal Morphing & Formant Engine",
@@ -480,13 +498,14 @@ fun VoiceMorphSheet(
                 IconButton(
                     onClick = onDismiss,
                     modifier = Modifier
-                        .size(32.dp)
+                        .accessibleTouchTarget()
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(SheetCardBg)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = "Close",
+                        contentDescription = "Close voice filter sheet",
                         tint = TextWhite,
                         modifier = Modifier.size(18.dp)
                     )
@@ -729,6 +748,7 @@ fun VoiceMorphSheet(
                             onEvent(MessagesEvent.UpdateCustomPitchAndFormant(currentPitch, currentFormant))
                         },
                         valueRange = -12f..12f,
+                        modifier = Modifier.semantics { contentDescription = "Fine-Tune Pitch semitones" },
                         colors = SliderDefaults.colors(
                             thumbColor = BrandAccent,
                             activeTrackColor = BrandAccent,
@@ -775,6 +795,7 @@ fun VoiceMorphSheet(
                             onEvent(MessagesEvent.UpdateCustomPitchAndFormant(currentPitch, currentFormant))
                         },
                         valueRange = 0.70f..1.40f,
+                        modifier = Modifier.semantics { contentDescription = "Formant resonance multiplier" },
                         colors = SliderDefaults.colors(
                             thumbColor = Color(0xFF38BDF8),
                             activeTrackColor = Color(0xFF38BDF8),
@@ -794,7 +815,15 @@ fun VoiceMorphSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .accessibleTouchTarget(minHeight = 52.dp)
+                        .toggleable(
+                            value = callState.isSelfMonitoring,
+                            role = Role.Switch,
+                            onValueChange = { onEvent(MessagesEvent.ToggleSelfMonitoring(context)) }
+                        )
+                        .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
@@ -808,8 +837,8 @@ fun VoiceMorphSheet(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Headphones,
-                            contentDescription = "Loopback",
-                            tint = if (callState.isSelfMonitoring) Color(0xFFFF8DA1) else TextMuted,
+                            contentDescription = null,
+                            tint = if (callState.isSelfMonitoring) Color(0xFFFFB3C1) else TextMuted,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -825,18 +854,18 @@ fun VoiceMorphSheet(
                         )
                         Text(
                             text = "Use headphones to avoid acoustic feedback echo",
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             color = TextMuted
                         )
                     }
 
                     Switch(
                         checked = callState.isSelfMonitoring,
-                        onCheckedChange = { onEvent(MessagesEvent.ToggleSelfMonitoring(context)) },
+                        onCheckedChange = null,
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
                             checkedTrackColor = ActiveGradientEnd,
-                            uncheckedThumbColor = Color(0xFF64748B),
+                            uncheckedThumbColor = Color(0xFF94A3B8),
                             uncheckedTrackColor = Color(0xFF334155)
                         )
                     )
@@ -857,7 +886,9 @@ fun VoiceMorphSheet(
                     border = BorderStroke(1.dp, SheetCardBorder),
                     modifier = Modifier
                         .weight(1f)
+                        .accessibleTouchTarget(minHeight = 48.dp)
                         .height(48.dp)
+                        .semantics(mergeDescendants = true) { role = Role.Button }
                         .clickable {
                             onEvent(MessagesEvent.SetVoiceFilter(VoiceFilterPreset.NATURAL))
                             currentPitch = 0f
@@ -871,7 +902,7 @@ fun VoiceMorphSheet(
                     ) {
                         Icon(
                             imageVector = Icons.Default.RestartAlt,
-                            contentDescription = "Reset",
+                            contentDescription = null,
                             tint = TextMuted,
                             modifier = Modifier.size(18.dp)
                         )
@@ -891,7 +922,9 @@ fun VoiceMorphSheet(
                     color = Color.Transparent,
                     modifier = Modifier
                         .weight(1f)
+                        .accessibleTouchTarget(minHeight = 48.dp)
                         .height(48.dp)
+                        .semantics(mergeDescendants = true) { role = Role.Button }
                         .clickable(onClick = onDismiss)
                 ) {
                     Box(
@@ -932,7 +965,13 @@ private fun VoicePresetCard(
             if (isSelected) 1.5.dp else 1.dp,
             if (isSelected) ActiveGradientStart else SheetCardBorder
         ),
-        modifier = modifier.clickable(onClick = onClick)
+        modifier = modifier
+            .accessibleTouchTarget(minHeight = 52.dp)
+            .selectable(
+                selected = isSelected,
+                role = Role.RadioButton,
+                onClick = onClick
+            )
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -947,7 +986,7 @@ private fun VoicePresetCard(
             ) {
                 Icon(
                     imageVector = getPresetIcon(preset),
-                    contentDescription = preset.title,
+                    contentDescription = null,
                     tint = Color.White,
                     modifier = Modifier.size(18.dp)
                 )
@@ -960,12 +999,12 @@ private fun VoicePresetCard(
                     text = preset.title,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (isSelected) Color(0xFFFF8DA1) else TextWhite,
+                    color = if (isSelected) Color(0xFFFFB3C1) else TextWhite,
                     maxLines = 1
                 )
                 Text(
                     text = preset.subtitle,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     color = TextMuted,
                     maxLines = 1
                 )

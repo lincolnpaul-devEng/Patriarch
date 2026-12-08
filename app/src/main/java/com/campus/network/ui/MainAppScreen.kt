@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -19,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -40,20 +42,23 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.campus.network.AppContainer
+import com.campus.network.core.ui.accessibility.accessibleFocusIndicator
+import com.campus.network.core.ui.accessibility.accessibleLiveRegion
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import com.campus.network.core.model.LiveStream
 import com.campus.network.core.network.StreamChatEngine
 import com.campus.network.feature.channels.ChannelsViewModel
-import com.campus.network.feature.channels.model.ChannelViewMode
 import com.campus.network.feature.messages.CampusTelecomCallManager
-import com.campus.network.feature.messages.MessagesScreenMode
 import com.campus.network.feature.messages.MessagesViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.campus.network.core.ui.components.CampusOfflineTopBanner
 import com.campus.network.core.ui.components.rememberCampusNetworkState
-import com.campus.network.ui.navigation.CampusBottomNavBar
 import com.campus.network.ui.navigation.CampusNavHost
 import com.campus.network.ui.navigation.Screen
 import kotlinx.coroutines.delay
@@ -123,6 +128,21 @@ fun MainAppScreen(
 
     androidx.compose.runtime.LaunchedEffect(activeUserId, activeEmail) {
         if (activeUserId.isNotBlank()) {
+            com.campus.network.core.ui.components.MoodCheckIn.setActiveUser(context, activeUserId)
+            container.moodCheckInRepository.syncRecentMoods(activeUserId).onSuccess { entries ->
+                val snapshots = entries.map { e ->
+                    com.campus.network.core.ui.components.MoodSnapshot(
+                        score = e.score,
+                        label = e.label,
+                        timestampEpochMs = e.createdAtEpochMs
+                    )
+                }
+                com.campus.network.core.ui.components.MoodCheckIn.hydrateFromRemote(
+                    context = context,
+                    userId = activeUserId,
+                    snapshots = snapshots
+                )
+            }
             com.campus.network.core.ui.notifications.CampusSystemNotificationCenter.setActiveUserId(context, activeUserId)
             com.campus.network.notifications.CampusNotificationPollManager.setRecipientUserId(
                 context,
@@ -147,6 +167,9 @@ fun MainAppScreen(
                 currentUserIdProvider = { activeUserId },
                 friendIdsProvider = { mapViewModel.uiState.value.friends.map { it.id }.toSet() }
             )
+        } else {
+            com.campus.network.core.ui.components.MoodCheckIn.clearActiveUser()
+            container.moodCheckInRepository.clearSession()
         }
     }
 
@@ -164,21 +187,6 @@ fun MainAppScreen(
             incomingLiveAlert = null
         }
     }
-
-    val pendingFriendsCount by remember(activeUserId) {
-        if (activeUserId.isNotBlank()) {
-            serverRepository.getPendingReceivedFriendRequestsCount(activeUserId)
-        } else {
-            kotlinx.coroutines.flow.flowOf(0)
-        }
-    }.collectAsStateWithLifecycle(initialValue = 0)
-
-    val channelsUiState by channelsViewModel.uiState.collectAsStateWithLifecycle()
-    val messagesUiState by messagesViewModel.uiState.collectAsStateWithLifecycle()
-    val channelsTabUnread = channelsUiState.activeUserUnreadCount
-    val messagesTabUnread = messagesUiState.threads.sumOf { it.unreadCount } + pendingFriendsCount
-
-    var isScreenHidingBottomBar by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
 
     // Route taps on Android System Notifications directly to the target screen
     androidx.compose.runtime.LaunchedEffect(navController) {
@@ -271,27 +279,16 @@ fun MainAppScreen(
         }
     }
 
-    // Following standard messaging app practice (WhatsApp, iMessage, Telegram, patriarch):
-    // The bottom tab navigation bar is hidden on messages screens, channel chats, and whenever
-    // any drawer sheet is open so the user gets full immersion.
-    // Keep bottom tabs visible on Servers hub + Messages threads so unread badges stay discoverable.
-    // Hide only during immersive channel chat / deep message screens (same as WhatsApp / Discord).
-    val bottomTabRoutes = remember {
-        setOf("tab_map", "tab_channels", "tab_messages", "tab_profile")
-    }
-    val isChannelImmersion = currentRoute == "tab_channels" && channelsUiState.viewMode != ChannelViewMode.CHANNELS_HUB
-    val isMessagesImmersion = currentRoute == "tab_messages" &&
-        messagesUiState.currentScreen != MessagesScreenMode.THREADS
-    val isBottomBarVisible = (currentRoute in bottomTabRoutes) &&
-        !isChannelImmersion &&
-        !isMessagesImmersion &&
-        !isScreenHidingBottomBar
-
     Scaffold(
         modifier = Modifier.fillMaxSize(),
-        containerColor = Color.Black
-    ) { _ ->
-        com.campus.network.core.ui.components.HomescreenRoundedFrame(modifier = Modifier.fillMaxSize()) {
+        containerColor = Color.Black,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0)
+    ) { innerPadding ->
+        com.campus.network.core.ui.components.HomescreenRoundedFrame(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
             CampusNavHost(
                 navController = navController,
                 container = container,
@@ -299,7 +296,6 @@ fun MainAppScreen(
                 messagesViewModel = messagesViewModel,
                 channelsViewModel = channelsViewModel,
                 mapViewModel = mapViewModel,
-                onToggleBottomBar = { /* bottom nav removed */ },
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -329,10 +325,11 @@ fun MainAppScreen(
                 Surface(
                     shape = CircleShape,
                     color = Color(0xEC16161C),
-                    shadowElevation = 8.dp
+                    shadowElevation = 8.dp,
+                    modifier = Modifier.accessibleLiveRegion(assertive = false)
                 ) {
                     Row(
-                        modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                        modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -345,43 +342,76 @@ fun MainAppScreen(
                         Text(
                             text = "LIVE · $hostLabel: ${alert.title}",
                             color = Color.White,
-                            fontSize = 12.5.sp,
+                            fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
-                        Text(
-                            text = "Watch",
-                            color = Color(0xFF111111),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
+                        Box(
                             modifier = Modifier
+                                .accessibleTouchTarget(minHeight = 48.dp)
+                                .accessibleFocusIndicator(focusedColor = Color.White, shape = CircleShape)
                                 .clip(CircleShape)
                                 .background(Color(0xFFE6F23C))
-                                .clickable {
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = "Watch live stream from $hostLabel"
+                                ) {
                                     incomingLiveAlert = null
                                     navController.navigate(Screen.LiveFeed.createRoute(alert.id)) {
                                         launchSingleTop = true
                                     }
                                 }
-                                .padding(horizontal = 12.dp, vertical = 5.dp)
-                        )
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Dismiss live alert",
-                            tint = Color.White.copy(alpha = 0.7f),
+                                .semantics {
+                                    contentDescription = "Watch live stream from $hostLabel"
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Watch",
+                                color = Color(0xFF0B0612),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        IconButton(
+                            onClick = { incomingLiveAlert = null },
                             modifier = Modifier
-                                .size(18.dp)
-                                .clickable { incomingLiveAlert = null }
-                        )
+                                .accessibleTouchTarget()
+                                .accessibleFocusIndicator(focusedColor = Color.White, shape = CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Dismiss live broadcast alert",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
 
             // Global Mood Tracker Mascot Overlay ("What's your vibe today?")
+            val messagesUiState by messagesViewModel.uiState.collectAsStateWithLifecycle()
+            val currentBaseRoute = currentRoute?.substringBefore("?")?.substringBefore("/")
+            val canPresentMoodPrompt = activeUserId.isNotBlank() &&
+                !isInLiveBroadcastOrFeed &&
+                messagesUiState.callState == null &&
+                currentBaseRoute != Screen.Splash.route &&
+                currentBaseRoute != Screen.Onboarding.route &&
+                currentBaseRoute != Screen.OnboardingTransition.route &&
+                currentBaseRoute != Screen.OnboardingSurvey.route &&
+                currentBaseRoute != Screen.Auth.route &&
+                currentBaseRoute != Screen.Verify.route
             com.campus.network.core.ui.components.MoodCheckInOverlay(
-                canPresent = !isInLiveBroadcastOrFeed
+                canPresent = canPresentMoodPrompt,
+                onSaveMood = { source, score, label ->
+                    container.moodCheckInRepository
+                        .recordMood(activeUserId, source.name, score, label)
+                        .map { }
+                }
             )
         }
     }

@@ -19,6 +19,19 @@ data class AuthenticatedSessionUser(
     val requiresEmailConfirmation: Boolean = false
 )
 
+/**
+ * GoTrue returns HTTP 200 with an empty `identities` array when email enumeration protection
+ * masks an already-registered signup attempt instead of returning 422.
+ */
+internal fun isObfuscatedDuplicateSignupResponse(body: String): Boolean {
+    return runCatching {
+        val root = JSONObject(body)
+        val userObj = root.optJSONObject("user") ?: root
+        val identities = userObj.optJSONArray("identities") ?: return@runCatching false
+        identities.length() == 0
+    }.getOrDefault(false)
+}
+
 class SupabaseGoogleAuthClient(
     context: Context,
     private val supabaseClient: SupabaseSdkClientProvider = SupabaseSdkClientProvider(),
@@ -135,24 +148,33 @@ class SupabaseGoogleAuthClient(
         password: String
     ): Result<AuthenticatedSessionUser> = withContext(ioDispatcher) {
         runCatching {
+            val cleanEmail = email.trim().lowercase()
             val payload = JSONObject().apply {
-                put("email", email.trim())
+                put("email", cleanEmail)
                 put("password", password)
                 put("data", JSONObject().apply {
                     put("full_name", fullName.trim())
                 })
             }.toString()
             val response = invokeSupabaseRest("POST", "auth/v1/signup", payload)
-            val user = parseAuthResponse(response, email.trim(), fullName.trim(), null)
+            if (isObfuscatedDuplicateSignupResponse(response)) {
+                throw IllegalStateException("User already registered")
+            }
+            val user = parseAuthResponse(response, cleanEmail, fullName.trim(), null)
             saveSession(response, user)
             user
         }
     }
 
-    suspend fun sendOtp(email: String, fullName: String? = null): Result<Boolean> = withContext(ioDispatcher) {
+    suspend fun sendOtp(
+        email: String,
+        fullName: String? = null,
+        createUser: Boolean = false
+    ): Result<Boolean> = withContext(ioDispatcher) {
         runCatching {
             val payload = JSONObject().apply {
-                put("email", email.trim())
+                put("email", email.trim().lowercase())
+                put("create_user", createUser)
                 if (!fullName.isNullOrBlank()) {
                     put("data", JSONObject().apply { put("full_name", fullName.trim()) })
                 }
@@ -168,13 +190,14 @@ class SupabaseGoogleAuthClient(
         type: String = "signup"
     ): Result<AuthenticatedSessionUser> = withContext(ioDispatcher) {
         runCatching {
+            val cleanEmail = email.trim().lowercase()
             val payload = JSONObject().apply {
-                put("email", email.trim())
+                put("email", cleanEmail)
                 put("token", token.trim())
                 put("type", type)
             }.toString()
             val response = invokeSupabaseRest("POST", "auth/v1/verify", payload)
-            val user = parseAuthResponse(response, email.trim(), null, null)
+            val user = parseAuthResponse(response, cleanEmail, null, null)
             saveSession(response, user)
             user
         }
@@ -184,7 +207,7 @@ class SupabaseGoogleAuthClient(
         email: String,
         type: String = "signup",
         fullName: String? = null
-    ): Result<Boolean> = sendOtp(email = email, fullName = fullName)
+    ): Result<Boolean> = sendOtp(email = email, fullName = fullName, createUser = false)
 
     fun getSavedSession(): AuthenticatedSessionUser? {
         val s = SupabaseSessionStore.session() ?: return null
@@ -315,8 +338,12 @@ class SupabaseGoogleAuthClient(
             if (message.contains("Invalid login credentials", ignoreCase = true)) {
                 return "Incorrect email or password. Please try again."
             }
-            if (message.contains("User already registered", ignoreCase = true)) {
-                return "An account with this email already exists."
+            if (message.contains("User already registered", ignoreCase = true) ||
+                message.contains("duplicate key", ignoreCase = true) ||
+                message.contains("23505") ||
+                message.contains("already exists", ignoreCase = true)
+            ) {
+                return "An account with this email already exists. Please log in instead."
             }
             if (message.contains("Password should be at least", ignoreCase = true)) {
                 return "Your password is too short. Please use at least 6 characters."

@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -37,6 +38,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -56,7 +58,6 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
@@ -64,10 +65,10 @@ import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.StarOutline
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Sync
@@ -75,6 +76,7 @@ import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -115,6 +117,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -127,6 +133,10 @@ import com.campus.network.core.model.AccountStorageUsage
 import com.campus.network.core.model.ConsistencyQuest
 import com.campus.network.core.model.StudentProfile
 import com.campus.network.core.model.isRealProfileDisplayName
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleLiveRegion
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -134,14 +144,14 @@ import kotlinx.coroutines.launch
 private val DarkCardBg = Color(0xFF0A1F36)
 private val DarkCardBorder = Color(0xFF163252)
 private val GoldAccent = Color(0xFFEAB308)
-private val GoldAccentDark = Color(0xFFD97706)
+private val GoldAccentDark = Color(0xFF92400E)
 private val TextWhite = Color(0xFFFFFFFF)
-private val TextGreyMuted = Color(0xFF94A3B8)
-private val SectionRed = Color(0xFFEF4444)
+private val TextGreyMuted = Color(0xFFCBD5E1)
+private val SectionRed = Color(0xFFDC2626)
 private val PillPinkBg = Color(0xFFFEE2E2)
 private val PillPinkText = Color(0xFFDC2626)
 private val PillGreyBg = Color(0xFFF1F5F9)
-private val PillGreyText = Color(0xFF64748B)
+private val PillGreyText = Color(0xFF334155)
 private val CardBorderLight = Color(0xFFE2E8F0)
 private val ActionCircleBg = Color(0xFFF1F5F9)
 
@@ -163,6 +173,7 @@ fun ProfileScreen(
     onBackClick: () -> Unit = {},
     onSignOut: () -> Unit = {},
     onRetrySync: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     escrowOrdersLoader: suspend () -> List<com.campus.network.core.model.EscrowOrder> = { emptyList() },
     isActivePage: Boolean = true,
     modifier: Modifier = Modifier
@@ -176,9 +187,6 @@ fun ProfileScreen(
     var showStatusNoteDialog by remember { mutableStateOf(false) }
     var showEditProfileDialog by remember { mutableStateOf(false) }
     var showMultiProfileSheet by remember { mutableStateOf(false) }
-    var showLogOutDialog by remember { mutableStateOf(false) }
-    var showDeleteAccountDialog by remember { mutableStateOf(false) }
-    var showUpgradeStorageDialog by remember { mutableStateOf(false) }
 
     var activeSubScreen by remember { mutableStateOf(ProfileSubScreen.NONE) }
 
@@ -207,37 +215,6 @@ fun ProfileScreen(
     }
 
     when (activeSubScreen) {
-        ProfileSubScreen.SAVED_BOOKMARKS -> {
-            SavedBookmarksScreen(
-                initialItems = emptyList(),
-                onBackClick = { activeSubScreen = ProfileSubScreen.NONE },
-                onOpenItem = { item ->
-                    scope.launch {
-                        snackbarHostState.showSnackbar("Opening: ${item.title}")
-                    }
-                }
-            )
-            return
-        }
-        ProfileSubScreen.CAMPUS_WALLET -> {
-            CampusWalletScreen(
-                profile = profile,
-                onDeposit = { amount ->
-                    viewModel.onEvent(ProfileEvent.DepositWallet(amount))
-                },
-                onWithdraw = { amount ->
-                    viewModel.onEvent(ProfileEvent.WithdrawWallet(amount))
-                },
-                onReleaseVault = { amount ->
-                    viewModel.onEvent(ProfileEvent.ReleaseVault(amount))
-                },
-                onBackClick = { activeSubScreen = ProfileSubScreen.NONE },
-                onShowFeedback = { msg ->
-                    scope.launch { snackbarHostState.showSnackbar(msg) }
-                }
-            )
-            return
-        }
         ProfileSubScreen.ACTIVITY_LEDGER -> {
             ActivityLedgerScreen(
                 onBackClick = { activeSubScreen = ProfileSubScreen.NONE },
@@ -257,38 +234,6 @@ fun ProfileScreen(
             )
             return
         }
-        ProfileSubScreen.PEER_TRADES -> {
-            PeerTradesScreen(
-                initialOrders = emptyList(),
-                onBackClick = { activeSubScreen = ProfileSubScreen.NONE },
-                onShowFeedback = { msg ->
-                    scope.launch { snackbarHostState.showSnackbar(msg) }
-                }
-            )
-            return
-        }
-        ProfileSubScreen.STORAGE_MANAGER -> {
-            Box(modifier = Modifier.fillMaxSize()) {
-                StorageManagerScreen(
-                    storage = uiState.storage,
-                    isLoading = uiState.isStorageLoading,
-                    onBackClick = { activeSubScreen = ProfileSubScreen.NONE },
-                    onRefresh = { viewModel.onEvent(ProfileEvent.RefreshStorage) },
-                    onClearCache = { viewModel.onEvent(ProfileEvent.ClearCache) },
-                    onUpgradeStorage = { viewModel.onEvent(ProfileEvent.UpgradeStorage) },
-                    onShowFeedback = { msg ->
-                        scope.launch { snackbarHostState.showSnackbar(msg) }
-                    }
-                )
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                )
-            }
-            return
-        }
         ProfileSubScreen.ACADEMIC_PORTFOLIO -> {
             AcademicPortfolioScreen(
                 studentName = profile?.fullName?.takeIf(String::isRealProfileDisplayName).orEmpty(),
@@ -297,19 +242,6 @@ fun ProfileScreen(
                 academicYear = profile?.academicYear ?: "",
                 badges = profile?.verifiedSkillBadges ?: emptyList(),
                 onBackClick = { activeSubScreen = ProfileSubScreen.NONE },
-                onShowFeedback = { msg ->
-                    scope.launch { snackbarHostState.showSnackbar(msg) }
-                }
-            )
-            return
-        }
-        ProfileSubScreen.RENDEZVOUS_POINTS -> {
-            RendezvousPointsScreen(
-                profile = profile,
-                onBackClick = { activeSubScreen = ProfileSubScreen.NONE },
-                onSelectSpot = { spotName ->
-                    viewModel.onEvent(ProfileEvent.SelectRendezvousPoint(spotName))
-                },
                 onShowFeedback = { msg ->
                     scope.launch { snackbarHostState.showSnackbar(msg) }
                 }
@@ -345,7 +277,7 @@ fun ProfileScreen(
                 ) {
                     IconButton(
                         onClick = onBackClick,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.accessibleTouchTarget()
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -360,24 +292,30 @@ fun ProfileScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         // Multi-Profile Switcher Button
+                        val personaLabel = profile?.personaRole ?: "Undergraduate Student"
                         Row(
                             modifier = Modifier
+                                .accessibleTouchTarget(minHeight = 48.dp)
                                 .clip(RoundedCornerShape(20.dp))
                                 .background(Color.White)
                                 .border(1.dp, CardBorderLight, RoundedCornerShape(20.dp))
+                                .semantics(mergeDescendants = true) {
+                                    role = Role.Button
+                                    contentDescription = "Switch campus persona, current: $personaLabel"
+                                }
                                 .clickable { showMultiProfileSheet = true }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = Icons.Default.SwapHoriz,
                                 contentDescription = null,
-                                tint = Color(0xFF007AFF),
+                                tint = Color(0xFF005EC4),
                                 modifier = Modifier.size(17.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = profile?.personaRole ?: "Undergraduate Student",
+                                text = personaLabel,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF0F172A),
@@ -386,20 +324,21 @@ fun ProfileScreen(
                             )
                         }
 
-                        // Quick Sign Out Button in Header
-                        Box(
+                        // Settings Gear Button in Header
+                        IconButton(
+                            onClick = onOpenSettings,
                             modifier = Modifier
-                                .size(34.dp)
+                                .accessibleTouchTarget()
+                                .size(48.dp)
                                 .clip(CircleShape)
-                                .background(Color(0xFFFEE2E2))
-                                .clickable { showLogOutDialog = true },
-                            contentAlignment = Alignment.Center
+                                .background(Color.White)
+                                .border(1.dp, CardBorderLight, CircleShape)
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Logout,
-                                contentDescription = "Sign Out",
-                                tint = Color(0xFFDC2626),
-                                modifier = Modifier.size(17.dp)
+                                imageVector = Icons.Outlined.Settings,
+                                contentDescription = "Settings",
+                                tint = Color(0xFF0F172A),
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
@@ -437,31 +376,7 @@ fun ProfileScreen(
             }
 
             // -------------------------------------------------------------
-            // 3. Quick Action Cards (Favourites & Money)
-            // -------------------------------------------------------------
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    QuickActionTile(
-                        title = "Favourites",
-                        icon = Icons.Default.FavoriteBorder,
-                        onClick = { activeSubScreen = ProfileSubScreen.SAVED_BOOKMARKS },
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    QuickActionTile(
-                        title = "Money",
-                        icon = Icons.Default.Payments,
-                        onClick = { activeSubScreen = ProfileSubScreen.CAMPUS_WALLET },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            // -------------------------------------------------------------
-            // 4. Action List Items (App update, Edit profile, Multi-Account, Trust Score)
+            // 3. Action List Items (Edit profile, Portfolio, Multi-Account, Trust Score)
             // -------------------------------------------------------------
             item {
                 Card(
@@ -474,8 +389,8 @@ fun ProfileScreen(
                     Column {
                         val completenessScore = calculateProfileCompleteness(profile)
                         val (completenessBg, completenessTextColor) = when {
-                            completenessScore >= 80 -> Pair(Color(0xFFDCFCE7), Color(0xFF16A34A))
-                            completenessScore >= 40 -> Pair(Color(0xFFFEF3C7), Color(0xFFD97706))
+                            completenessScore >= 80 -> Pair(Color(0xFFDCFCE7), Color(0xFF047857))
+                            completenessScore >= 40 -> Pair(Color(0xFFFEF3C7), Color(0xFF92400E))
                             else -> Pair(PillPinkBg, PillPinkText)
                         }
 
@@ -532,168 +447,6 @@ fun ProfileScreen(
                             badgeTextColor = PillGreyText,
                             onClick = { activeSubScreen = ProfileSubScreen.TRUST_SCORE }
                         )
-                    }
-                }
-            }
-
-            // -------------------------------------------------------------
-            // 5. Dedicated User Storage & Cloud Database Quota (1 GB Quota)
-            // -------------------------------------------------------------
-            item {
-                ProfileStorageCard(
-                    usedBytes = uiState.storage.usedBytes,
-                    quotaBytes = uiState.storage.quotaBytes.takeIf { it > 0L }
-                        ?: AccountStorageUsage.DEFAULT_QUOTA_BYTES,
-                    isLoading = uiState.isStorageLoading,
-                    onClearCache = { viewModel.onEvent(ProfileEvent.ClearCache) },
-                    onUpgradeStorage = { activeSubScreen = ProfileSubScreen.STORAGE_MANAGER }
-                )
-            }
-
-            // -------------------------------------------------------------
-            // 6. Notification & Privacy Controls
-            // -------------------------------------------------------------
-            item {
-                SectionHeader(title = "Notification Preferences", color = Color(0xFF007AFF))
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color.White),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.5.dp),
-                    border = BorderStroke(1.dp, CardBorderLight),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
-                        ToggleRow(
-                            icon = Icons.Default.Notifications,
-                            title = "Direct Messages & Mentions",
-                            checked = profile?.notificationsEnabled ?: true,
-                            onCheckedChange = { checked ->
-                                if (profile != null) {
-                                    viewModel.onEvent(
-                                        ProfileEvent.UpdateNotifications(
-                                            notificationsEnabled = checked,
-                                            escrowAlertsEnabled = profile.escrowAlertsEnabled,
-                                            questRemindersEnabled = profile.questRemindersEnabled
-                                        )
-                                    )
-                                }
-                            }
-                        )
-
-                        HorizontalDivider(thickness = 0.8.dp, color = Color(0xFFF1F3F6))
-
-                        ToggleRow(
-                            icon = Icons.Default.Payments,
-                            title = "SafeTrade Payment Alerts",
-                            checked = profile?.escrowAlertsEnabled ?: true,
-                            onCheckedChange = { checked ->
-                                if (profile != null) {
-                                    viewModel.onEvent(
-                                        ProfileEvent.UpdateNotifications(
-                                            notificationsEnabled = profile.notificationsEnabled,
-                                            escrowAlertsEnabled = checked,
-                                            questRemindersEnabled = profile.questRemindersEnabled
-                                        )
-                                    )
-                                }
-                            }
-                        )
-
-                        HorizontalDivider(thickness = 0.8.dp, color = Color(0xFFF1F3F6))
-
-                        ToggleRow(
-                            icon = Icons.Default.Timer,
-                            title = "Campus Quest & Streak Reminders",
-                            checked = profile?.questRemindersEnabled ?: true,
-                            onCheckedChange = { checked ->
-                                if (profile != null) {
-                                    viewModel.onEvent(
-                                        ProfileEvent.UpdateNotifications(
-                                            notificationsEnabled = profile.notificationsEnabled,
-                                            escrowAlertsEnabled = profile.escrowAlertsEnabled,
-                                            questRemindersEnabled = checked
-                                        )
-                                    )
-                                }
-                            }
-                        )
-                    }
-                }
-            }
-
-            item {
-                SectionHeader(title = "Privacy & Trust Settings", color = GoldAccent)
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color.White),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.5.dp),
-                    border = BorderStroke(1.dp, CardBorderLight),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
-                        ToggleRow(
-                            icon = Icons.Default.Security,
-                            title = "Show Public Trust Score",
-                            checked = profile?.isTrustScorePublic ?: true,
-                            onCheckedChange = { checked ->
-                                if (profile != null) {
-                                    viewModel.onEvent(
-                                        ProfileEvent.UpdatePrivacy(
-                                            isTrustScorePublic = checked,
-                                            isOnlineStatusVisible = profile.isOnlineStatusVisible,
-                                            activityLedgerVisibility = profile.activityLedgerVisibility
-                                        )
-                                    )
-                                }
-                            }
-                        )
-
-                        HorizontalDivider(thickness = 0.8.dp, color = Color(0xFFF1F3F6))
-
-                        ToggleRow(
-                            icon = Icons.Default.Visibility,
-                            title = "Share In-Campus Active Status",
-                            checked = profile?.isOnlineStatusVisible ?: true,
-                            onCheckedChange = { checked ->
-                                if (profile != null) {
-                                    viewModel.onEvent(
-                                        ProfileEvent.UpdatePrivacy(
-                                            isTrustScorePublic = profile.isTrustScorePublic,
-                                            isOnlineStatusVisible = checked,
-                                            activityLedgerVisibility = profile.activityLedgerVisibility
-                                        )
-                                    )
-                                }
-                            }
-                        )
-                    }
-                }
-            }
-
-            // -------------------------------------------------------------
-            // 7. Grouped Section: "Campus Commerce & SafeTrades"
-            // -------------------------------------------------------------
-            item {
-                SectionHeader(title = "Campus Commerce & SafeTrades", color = Color(0xFF007AFF))
-            }
-
-            item {
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color.White),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.5.dp),
-                    border = BorderStroke(1.dp, CardBorderLight),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column {
-                        ActionListRow(
-                            icon = Icons.Default.ShoppingBag,
-                            title = "SafeTrades & Orders",
-                            badgeText = "0 Active",
-                            badgeBg = PillPinkBg,
-                            badgeTextColor = PillPinkText,
-                            onClick = { activeSubScreen = ProfileSubScreen.PEER_TRADES }
-                        )
 
                         HorizontalDivider(
                             modifier = Modifier.padding(start = 58.dp),
@@ -702,34 +455,19 @@ fun ProfileScreen(
                         )
 
                         ActionListRow(
-                            icon = Icons.Default.FavoriteBorder,
-                            title = "Saved Listings & Watchlist",
-                            badgeText = "${profile?.savedListingIds?.size ?: 0} Saved",
+                            icon = Icons.Default.ReceiptLong,
+                            title = "Activity & Order Ledger",
+                            badgeText = "Orders",
                             badgeBg = PillGreyBg,
                             badgeTextColor = PillGreyText,
-                            onClick = { activeSubScreen = ProfileSubScreen.SAVED_BOOKMARKS }
-                        )
-
-                        HorizontalDivider(
-                            modifier = Modifier.padding(start = 58.dp),
-                            thickness = 0.8.dp,
-                            color = Color(0xFFF1F3F6)
-                        )
-
-                        ActionListRow(
-                            icon = Icons.Default.Home,
-                            title = "Campus Rendezvous Points",
-                            badgeText = profile?.preferredRendezvousPoint?.ifBlank { null } ?: profile?.campusResidence?.ifBlank { null } ?: "Set location",
-                            badgeBg = PillGreyBg,
-                            badgeTextColor = PillGreyText,
-                            onClick = { activeSubScreen = ProfileSubScreen.RENDEZVOUS_POINTS }
+                            onClick = { activeSubScreen = ProfileSubScreen.ACTIVITY_LEDGER }
                         )
                     }
                 }
             }
 
             // -------------------------------------------------------------
-            // 8. Section: "Private Quest Deck"
+            // 4. Section: "Private Quest Deck"
             // -------------------------------------------------------------
             if (profile != null && profile.privateQuestDeck.isNotEmpty()) {
                 item {
@@ -761,44 +499,6 @@ fun ProfileScreen(
                                 }
                             }
                         }
-                    }
-                }
-            }
-
-            // -------------------------------------------------------------
-            // 9. Account Lifecycle & Security (industry-standard fluid buttons)
-            // -------------------------------------------------------------
-            item {
-                SectionHeader(title = "Account Lifecycle & Security", color = SectionRed)
-                Column(
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Button(
-                        onClick = { showLogOutDialog = true },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFFDC2626),
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 10.dp)
-                    ) {
-                        Text("Sign Out", color = Color.White, fontWeight = FontWeight.Medium)
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Button(
-                        onClick = { showDeleteAccountDialog = true },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = SectionRed,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 10.dp)
-                    ) {
-                        Text("Delete Account", color = Color.White, fontWeight = FontWeight.Medium)
                     }
                 }
             }
@@ -872,223 +572,124 @@ fun ProfileScreen(
         )
     }
 
-    // 4. Log Out Confirmation Dialog
-    if (showLogOutDialog) {
-        AlertDialog(
-            onDismissRequest = { showLogOutDialog = false },
-            title = {
-                Text("Sign Out?", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-            },
-            text = {
-                Text(
-                    "You will need to sign in again to access your account.",
-                    fontSize = 14.sp,
-                    color = Color(0xFF64748B)
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showLogOutDialog = false
-                        onSignOut()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFDC2626),
-                        contentColor = Color.White
-                    )
-                ) {
-                    Text("Sign Out", color = Color.White, fontWeight = FontWeight.Medium)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showLogOutDialog = false }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-
-    // 5. Delete Account Dialog (Production GDPR Double-Confirmed)
-    if (showDeleteAccountDialog && profile != null) {
-        DeleteAccountDialog(
-            studentId = profile.studentId,
-            onDismiss = { showDeleteAccountDialog = false },
-            onConfirmDelete = { reason ->
-                viewModel.onEvent(ProfileEvent.DeleteAccount(reason))
-                showDeleteAccountDialog = false
-            }
-        )
-    }
-
     if (uiState.isDeletingAccount) {
-        val animatedProgress by animateFloatAsState(
-            targetValue = uiState.deletionProgress.coerceIn(0f, 1f),
-            animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
-            label = "accountDeletionProgress"
+        AccountDeletionProgressDialog(
+            progress = uiState.deletionProgress,
+            stageText = uiState.deletionStageText
         )
-        val percent = (animatedProgress * 100).toInt()
+    }
+}
 
-        Dialog(
-            onDismissRequest = { /* non-dismissible */ },
-            properties = DialogProperties(
-                dismissOnBackPress = false,
-                dismissOnClickOutside = false,
-                usePlatformDefaultWidth = false
-            )
+@Composable
+internal fun AccountDeletionProgressDialog(
+    progress: Float,
+    stageText: String
+) {
+    val animatedProgress by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
+        label = "accountDeletionProgress"
+    )
+    val percent = (animatedProgress * 100).toInt()
+
+    Dialog(
+        onDismissRequest = { /* non-dismissible */ },
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xE6050B14)),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
+            Card(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xE6050B14)),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth(0.90f)
+                    .padding(horizontal = 16.dp),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+                border = BorderStroke(1.dp, Color(0xFF1E293B))
             ) {
-                Card(
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth(0.90f)
-                        .padding(horizontal = 16.dp),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
-                    border = BorderStroke(1.dp, Color(0xFF1E293B))
+                        .fillMaxWidth()
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Column(
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFEF4444).copy(alpha = 0.12f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteForever,
+                            contentDescription = null,
+                            tint = Color(0xFFEF4444),
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Text(
+                        text = "Deleting Account",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        color = Color.White,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Text(
+                        text = stageText.ifBlank { "Purging account data permanently..." },
+                        fontSize = 14.sp,
+                        color = Color(0xFFCBD5E1),
+                        textAlign = TextAlign.Center,
+                        lineHeight = 20.sp,
+                        modifier = Modifier.height(42.dp)
+                    )
+
+                    Spacer(modifier = Modifier.height(20.dp))
+
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color(0xFF1E293B))
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(52.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFEF4444).copy(alpha = 0.12f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.DeleteForever,
-                                contentDescription = null,
-                                tint = Color(0xFFEF4444),
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(16.dp))
-
-                        Text(
-                            text = "Deleting Account",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp,
-                            color = Color.White,
-                            textAlign = TextAlign.Center
-                        )
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        Text(
-                            text = uiState.deletionStageText.ifBlank { "Purging account data permanently..." },
-                            fontSize = 13.sp,
-                            color = Color(0xFF94A3B8),
-                            textAlign = TextAlign.Center,
-                            lineHeight = 18.sp,
-                            modifier = Modifier.height(38.dp)
-                        )
-
-                        Spacer(modifier = Modifier.height(20.dp))
-
-                        // Progress Bar matching the reference progress line design
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
+                                .fillMaxWidth(fraction = animatedProgress.coerceIn(0.01f, 1f))
+                                .fillMaxHeight()
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(Color(0xFF1E293B))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(fraction = animatedProgress.coerceIn(0.01f, 1f))
-                                    .fillMaxHeight()
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(Color(0xFF3B82F6))
-                            )
-                        }
+                                .background(Color(0xFF3B82F6))
+                        )
+                    }
 
-                        Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            Text(
-                                text = "$percent%",
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        Text(
+                            text = "$percent%",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
         }
-    }
-
-    // 6. Upgrade Storage Dialog
-    if (showUpgradeStorageDialog) {
-        AlertDialog(
-            onDismissRequest = { showUpgradeStorageDialog = false },
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.CloudUpload, contentDescription = null, tint = Color(0xFF007AFF))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Expand Dedicated Cloud Storage", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Every verified student receives 1 GB of free cloud database storage. Need more space for video assignments and research datasets?",
-                        fontSize = 13.5.sp,
-                        color = Color(0xFF475569)
-                    )
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFF8FAFC)),
-                        border = BorderStroke(1.dp, CardBorderLight),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Text("+1 GB Student Storage Tier", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text("High-availability peer CDN backup", fontSize = 12.sp, color = Color(0xFF64748B))
-                            }
-                            Text("Free (Campus Merit)", fontWeight = FontWeight.ExtraBold, color = Color(0xFF16A34A), fontSize = 13.sp)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.onEvent(ProfileEvent.UpgradeStorage)
-                        showUpgradeStorageDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF007AFF),
-                        contentColor = Color.White
-                    )
-                ) {
-                    Text("Claim +1 GB Upgrade", color = Color.White)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showUpgradeStorageDialog = false }) {
-                    Text("Cancel")
-                }
-            }
-        )
     }
 }
 
@@ -1200,10 +801,12 @@ private fun LuxuryGoldProfileCard(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .size(24.dp)
+                                .accessibleTouchTarget(minWidth = 48.dp, minHeight = 48.dp)
+                                .size(28.dp)
                                 .clip(CircleShape)
                                 .background(Color(0xFF0F172A))
                                 .border(1.dp, GoldAccent, CircleShape)
+                                .semantics { role = Role.Button }
                                 .clickable(onClick = onEditClick),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1211,7 +814,7 @@ private fun LuxuryGoldProfileCard(
                                 imageVector = Icons.Default.Edit,
                                 contentDescription = "Edit Profile",
                                 tint = GoldAccent,
-                                modifier = Modifier.size(12.dp)
+                                modifier = Modifier.size(14.dp)
                             )
                         }
                     }
@@ -1226,7 +829,8 @@ private fun LuxuryGoldProfileCard(
                             fontWeight = FontWeight.ExtraBold,
                             color = TextWhite,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.accessibleHeading()
                         )
 
                         Spacer(modifier = Modifier.height(2.dp))
@@ -1243,11 +847,14 @@ private fun LuxuryGoldProfileCard(
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clickable(onClick = onViewActivityClick)
+                            modifier = Modifier
+                                .accessibleTouchTarget(minHeight = 48.dp)
+                                .semantics(mergeDescendants = true) { role = Role.Button }
+                                .clickable(onClick = onViewActivityClick)
                         ) {
                             Text(
                                 text = "View activity ledger",
-                                fontSize = 12.sp,
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = TextWhite
                             )
@@ -1267,11 +874,13 @@ private fun LuxuryGoldProfileCard(
                     modifier = Modifier
                         .padding(horizontal = 18.dp, vertical = 4.dp)
                         .fillMaxWidth()
+                        .accessibleTouchTarget(minHeight = 48.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color.White.copy(alpha = 0.08f))
                         .border(0.8.dp, if (hasNote) GoldAccent.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.15f), RoundedCornerShape(12.dp))
+                        .semantics(mergeDescendants = true) { role = Role.Button }
                         .clickable(onClick = onNoteClick)
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1336,7 +945,7 @@ private fun LuxuryGoldProfileCard(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.WorkspacePremium,
-                                contentDescription = "Crown",
+                                contentDescription = null,
                                 tint = GoldAccent,
                                 modifier = Modifier.size(16.dp)
                             )
@@ -1355,11 +964,13 @@ private fun LuxuryGoldProfileCard(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
+                            .accessibleTouchTarget(minHeight = 48.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .border(1.dp, GoldAccent, RoundedCornerShape(16.dp))
                             .background(Color(0xFF1F1E1B))
+                            .semantics(mergeDescendants = true) { role = Role.Button }
                             .clickable(onClick = onOfferClick)
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         Text(
                             text = "1 new offer",
@@ -1378,243 +989,6 @@ private fun LuxuryGoldProfileCard(
                 }
             }
         }
-    }
-}
-
-// =================================================================
-// DEDICATED USER STORAGE CARD WITH MULTI-LEVEL COLOR CODED PROGRESS
-// =================================================================
-
-@Composable
-private fun ProfileStorageCard(
-    usedBytes: Long,
-    quotaBytes: Long,
-    isLoading: Boolean = false,
-    onClearCache: () -> Unit,
-    onUpgradeStorage: () -> Unit
-) {
-    val percentage = if (quotaBytes > 0) (usedBytes.toFloat() / quotaBytes.toFloat()).coerceIn(0f, 1f) else 0f
-    val quotaGb = quotaBytes.toFloat() / (1024f * 1024f * 1024f)
-
-    // Color code at every level:
-    // Green (Safe: < 60%)
-    // Orange (Warning: 60% - 85%)
-    // Red (Critical: > 85%)
-    val progressColor = when {
-        percentage < 0.60f -> Color(0xFF22C55E) // Green Safe
-        percentage < 0.85f -> Color(0xFFF59E0B) // Orange Warning
-        else -> Color(0xFFEF4444) // Red Critical
-    }
-
-    val statusText = when {
-        percentage < 0.60f -> "Safe Capacity"
-        percentage < 0.85f -> "Moderate Usage"
-        else -> "Storage Critical"
-    }
-
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.5.dp),
-        border = BorderStroke(1.dp, CardBorderLight),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            // Header Row: Dedicated Database Storage & Status Pill
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFEFF6FF)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Cloud,
-                            contentDescription = null,
-                            tint = Color(0xFF007AFF),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column {
-                        Text(
-                            text = "Dedicated Cloud Storage",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF0F172A)
-                        )
-                        Text(
-                            text = if (isLoading) "Syncing live account usage..." else "Live usage from your Patriarch account",
-                            fontSize = 11.5.sp,
-                            color = Color(0xFF64748B)
-                        )
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(progressColor.copy(alpha = 0.12f))
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = statusText,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = progressColor
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Usage numbers
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom
-            ) {
-                Text(
-                    text = if (isLoading) "Refreshing usage..." else "${formatStorageSize(usedBytes)} used",
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF1E293B)
-                )
-                Text(
-                    text = String.format("Quota: %.1f GB (%.0f%%)", quotaGb, percentage * 100f),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Color(0xFF64748B)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            // Progressive Multi-Level Linear Indicator
-            LinearProgressIndicator(
-                progress = { percentage },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(8.dp)
-                    .clip(RoundedCornerShape(4.dp)),
-                color = progressColor,
-                trackColor = Color(0xFFF1F5F9),
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Action Buttons: Clear Cache & Upgrade
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onClearCache,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, Color(0xFFCBD5E1))
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.CleanHands,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                        tint = Color(0xFF475569)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Clear Cache",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF334155)
-                    )
-                }
-
-                Button(
-                    onClick = onUpgradeStorage,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0F172A))
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.CloudUpload,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                        tint = Color.White
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Upgrade (+1 GB)",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White
-                    )
-                }
-            }
-        }
-    }
-}
-
-// =================================================================
-// TOGGLE ROW COMPOSABLE
-// =================================================================
-
-@Composable
-private fun ToggleRow(
-    icon: ImageVector,
-    title: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.weight(1f)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(ActionCircleBg),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = Color(0xFF475569),
-                    modifier = Modifier.size(17.dp)
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Text(
-                text = title,
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = Color(0xFF1E293B)
-            )
-        }
-
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = Color(0xFF007AFF),
-                uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = Color(0xFFE2E8F0)
-            )
-        )
     }
 }
 
@@ -1658,19 +1032,21 @@ private fun SetStatusNoteDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = "Share what you're working on with peers in your course and study channels.",
-                    fontSize = 13.sp,
-                    color = Color(0xFF64748B)
+                    fontSize = 14.5.sp,
+                    lineHeight = 20.sp,
+                    color = Color(0xFF334155)
                 )
 
                 OutlinedTextField(
                     value = noteText,
                     onValueChange = { if (it.length <= maxChars) noteText = it },
+                    label = { Text("Campus status note") },
                     placeholder = { Text("e.g. Grinding finals in Quad library...") },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color(0xFF007AFF),
-                        unfocusedBorderColor = CardBorderLight
+                        focusedBorderColor = Color(0xFF005EC4),
+                        unfocusedBorderColor = Color(0xFF64748B)
                     ),
                     supportingText = {
                         Text(
@@ -1693,14 +1069,19 @@ private fun SetStatusNoteDialog(
                     items(presetNotes) { preset ->
                         Box(
                             modifier = Modifier
+                                .accessibleTouchTarget(minHeight = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (noteText == preset) Color(0xFF0F172A) else PillGreyBg)
-                                .clickable { noteText = preset }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .selectable(
+                                    selected = noteText == preset,
+                                    role = Role.RadioButton,
+                                    onClick = { noteText = preset }
+                                )
+                                .padding(horizontal = 10.dp, vertical = 10.dp)
                         ) {
                             Text(
                                 text = preset,
-                                fontSize = 11.5.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (noteText == preset) Color.White else Color(0xFF334155)
                             )
@@ -1720,14 +1101,19 @@ private fun SetStatusNoteDialog(
                     expiryOptions.forEach { opt ->
                         Box(
                             modifier = Modifier
+                                .accessibleTouchTarget(minHeight = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(if (selectedExpiry == opt) Color(0xFF007AFF) else PillGreyBg)
-                                .clickable { selectedExpiry = opt }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .background(if (selectedExpiry == opt) Color(0xFF005EC4) else PillGreyBg)
+                                .selectable(
+                                    selected = selectedExpiry == opt,
+                                    role = Role.RadioButton,
+                                    onClick = { selectedExpiry = opt }
+                                )
+                                .padding(horizontal = 10.dp, vertical = 10.dp)
                         ) {
                             Text(
                                 text = opt,
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (selectedExpiry == opt) Color.White else Color(0xFF334155)
                             )
@@ -1769,7 +1155,7 @@ private fun SetStatusNoteDialog(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun EditProfileDrawerSheet(
+internal fun EditProfileDrawerSheet(
     profile: StudentProfile,
     onDismiss: () -> Unit,
     onSave: suspend (
@@ -1819,6 +1205,8 @@ private fun EditProfileDrawerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .accessiblePane("Edit Profile and Credentials")
+                .imePadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 6.dp)
         ) {
@@ -1828,24 +1216,28 @@ private fun EditProfileDrawerSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Edit Profile & Credentials",
                         fontWeight = FontWeight.Bold,
                         fontSize = 20.sp,
-                        color = Color(0xFF0F172A)
+                        color = Color(0xFF0F172A),
+                        modifier = Modifier.accessibleHeading()
                     )
                     Text(
                         text = "Update your verified student persona and avatar",
                         fontSize = 13.sp,
-                        color = Color(0xFF64748B)
+                        color = Color(0xFF334155)
                     )
                 }
-                IconButton(onClick = onDismiss) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.accessibleTouchTarget()
+                ) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Close",
-                        tint = Color(0xFF64748B)
+                        tint = Color(0xFF334155)
                     )
                 }
             }
@@ -1970,9 +1362,9 @@ private fun EditProfileDrawerSheet(
                                     onClick = { if (!isUploadingAvatar) imagePickerLauncher.launch("image/*") },
                                     shape = RoundedCornerShape(8.dp),
                                     border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                     enabled = !isUploadingAvatar,
-                                    modifier = Modifier.height(32.dp)
+                                    modifier = Modifier.accessibleTouchTarget()
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.CloudUpload,
@@ -2084,10 +1476,15 @@ private fun EditProfileDrawerSheet(
                         items(interests) { skill ->
                             Box(
                                 modifier = Modifier
+                                    .accessibleTouchTarget(minHeight = 48.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(PillGreyBg)
+                                    .semantics(mergeDescendants = true) {
+                                        role = Role.Button
+                                        contentDescription = "Remove $skill skill tag"
+                                    }
                                     .clickable { interests.remove(skill) }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .padding(horizontal = 10.dp, vertical = 10.dp)
                             ) {
                                 Text("$skill ✕", fontSize = 12.sp, color = Color(0xFF334155), fontWeight = FontWeight.Medium)
                             }
@@ -2101,6 +1498,7 @@ private fun EditProfileDrawerSheet(
                         OutlinedTextField(
                             value = newInterestInput,
                             onValueChange = { newInterestInput = it },
+                            label = { Text("New skill tag") },
                             placeholder = { Text("Add skill tag...") },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(10.dp)
@@ -2117,7 +1515,8 @@ private fun EditProfileDrawerSheet(
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color(0xFF0F172A),
                                 contentColor = Color.White
-                            )
+                            ),
+                            modifier = Modifier.accessibleTouchTarget()
                         ) {
                             Text("Add", color = Color.White, fontWeight = FontWeight.Bold)
                         }
@@ -2130,6 +1529,7 @@ private fun EditProfileDrawerSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .accessibleLiveRegion(assertive = true)
                         .clip(RoundedCornerShape(8.dp))
                         .background(Color(0xFFFEF2F2))
                         .padding(10.dp)
@@ -2245,6 +1645,9 @@ private fun MultiProfileSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .accessiblePane(if (isAddingNew) "Create Secondary Student Persona" else "Switch Campus Account")
+                .imePadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -2257,15 +1660,32 @@ private fun MultiProfileSheet(
                     text = if (isAddingNew) "Create Secondary Student Persona" else "Switch Campus Account",
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF0F172A)
+                    color = Color(0xFF0F172A),
+                    modifier = Modifier
+                        .weight(1f)
+                        .accessibleHeading()
                 )
 
                 if (!isAddingNew) {
-                    TextButton(onClick = { isAddingNew = true }) {
+                    TextButton(
+                        onClick = { isAddingNew = true },
+                        modifier = Modifier.accessibleTouchTarget()
+                    ) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Add Profile")
                     }
+                }
+
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.accessibleTouchTarget()
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close",
+                        tint = Color(0xFF334155)
+                    )
                 }
             }
 
@@ -2320,6 +1740,7 @@ private fun MultiProfileSheet(
                         border = BorderStroke(1.dp, CardBorderLight),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .semantics(mergeDescendants = true) { role = Role.Button }
                             .clickable { onSwitch(alt.studentId) }
                     ) {
                         Row(
@@ -2337,19 +1758,22 @@ private fun MultiProfileSheet(
                             ) {
                                 Text(
                                     text = alt.fullName.firstOrNull()?.toString() ?: "A",
-                                    color = Color(0xFF475569),
+                                    color = Color(0xFF334155),
                                     fontWeight = FontWeight.Bold
                                 )
                             }
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(alt.fullName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text(alt.personaRole, fontSize = 12.sp, color = Color(0xFF64748B))
+                                Text(alt.personaRole, fontSize = 12.sp, color = Color(0xFF475569))
                             }
                             OutlinedButton(
                                 onClick = { onSwitch(alt.studentId) },
                                 shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .accessibleTouchTarget()
+                                    .semantics { contentDescription = "Switch to ${alt.fullName}" }
                             ) {
                                 Text("Switch", fontSize = 12.sp)
                             }
@@ -2388,21 +1812,26 @@ private fun MultiProfileSheet(
                         "Club Executive / Campus Guild",
                         "Teaching Assistant / Course Tutor",
                         "Campus Researcher"
-                    ).forEach { role ->
+                    ).forEach { roleOption ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { newRole = role }
+                                .accessibleTouchTarget(minHeight = 48.dp)
+                                .selectable(
+                                    selected = newRole == roleOption,
+                                    role = Role.RadioButton,
+                                    onClick = { newRole = roleOption }
+                                )
                                 .padding(vertical = 4.dp)
                         ) {
                             RadioButton(
-                                selected = newRole == role,
-                                onClick = { newRole = role },
-                                colors = RadioButtonDefaults.colors(selectedColor = Color(0xFF007AFF))
+                                selected = newRole == roleOption,
+                                onClick = null,
+                                colors = RadioButtonDefaults.colors(selectedColor = Color(0xFF005EC4))
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(role, fontSize = 13.5.sp)
+                            Text(roleOption, fontSize = 13.5.sp)
                         }
                     }
                 }
@@ -2460,7 +1889,7 @@ private fun MultiProfileSheet(
 // =================================================================
 
 @Composable
-private fun DeleteAccountDialog(
+internal fun DeleteAccountDialog(
     studentId: String,
     onDismiss: () -> Unit,
     onConfirmDelete: (reason: String) -> Unit
@@ -2521,12 +1950,17 @@ private fun DeleteAccountDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { selectedReason = reason }
+                            .accessibleTouchTarget(minHeight = 48.dp)
+                            .selectable(
+                                selected = selectedReason == reason,
+                                role = Role.RadioButton,
+                                onClick = { selectedReason = reason }
+                            )
                             .padding(vertical = 2.dp)
                     ) {
                         RadioButton(
                             selected = selectedReason == reason,
-                            onClick = { selectedReason = reason },
+                            onClick = null,
                             colors = RadioButtonDefaults.colors(selectedColor = SectionRed)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
@@ -2546,7 +1980,8 @@ private fun DeleteAccountDialog(
                 OutlinedTextField(
                     value = confirmationInput,
                     onValueChange = { confirmationInput = it },
-                    placeholder = { Text("Type DELETE", color = Color(0xFF94A3B8)) },
+                    label = { Text("Confirmation (type DELETE or Student ID)") },
+                    placeholder = { Text("Type DELETE", color = Color(0xFF475569)) },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(8.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -2584,60 +2019,6 @@ private fun DeleteAccountDialog(
 }
 
 // =================================================================
-// 2-COLUMN QUICK ACTION TILE (Favourites & Money)
-// =================================================================
-
-@Composable
-private fun QuickActionTile(
-    title: String,
-    icon: ImageVector,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.5.dp),
-        border = BorderStroke(1.dp, CardBorderLight),
-        modifier = modifier
-            .height(105.dp)
-            .clickable(onClick = onClick)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(ActionCircleBg),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = title,
-                    tint = Color(0xFF1E242B),
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Text(
-                text = title,
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFF15181E)
-            )
-        }
-    }
-}
-
-// =================================================================
 // ACTION LIST ROW (Standardized Row with Left Circle & Right Badge)
 // =================================================================
 
@@ -2653,6 +2034,8 @@ private fun ActionListRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .accessibleTouchTarget(minHeight = 52.dp)
+            .semantics(mergeDescendants = true) { role = Role.Button }
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -2666,7 +2049,7 @@ private fun ActionListRow(
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = title,
+                contentDescription = null,
                 tint = Color(0xFF454E5B),
                 modifier = Modifier.size(19.dp)
             )
@@ -2754,8 +2137,8 @@ private fun QuestDeckListRow(
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = "+${quest.xpReward} XP Reward",
-                fontSize = 11.5.sp,
-                color = Color(0xFF6B7280)
+                fontSize = 12.sp,
+                color = Color(0xFF475569)
             )
         }
 
@@ -2768,22 +2151,27 @@ private fun QuestDeckListRow(
             ) {
                 Text(
                     text = "Claimed",
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF2E7D32)
+                    color = Color(0xFF047857)
                 )
             }
         } else {
             Box(
                 modifier = Modifier
+                    .accessibleTouchTarget(minHeight = 48.dp)
                     .clip(RoundedCornerShape(6.dp))
                     .background(Color(0xFF16171B))
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        contentDescription = "Claim ${quest.title} reward"
+                    }
                     .clickable(onClick = onClaim)
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .padding(horizontal = 12.dp, vertical = 12.dp)
             ) {
                 Text(
                     text = "Claim",
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     color = GoldAccent
                 )

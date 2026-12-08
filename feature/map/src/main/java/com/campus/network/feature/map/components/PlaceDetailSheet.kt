@@ -37,7 +37,6 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
-import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Handshake
 import androidx.compose.material.icons.filled.Power
@@ -67,6 +66,19 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.ImeAction
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -84,7 +96,7 @@ import com.campus.network.feature.map.R
 import kotlin.math.cos
 import kotlin.math.sin
 
-private val SavesBadgeBlue = Color(0xFF007AFF)
+private val SavesBadgeBlue = Color(0xFF005EC4)
 private val DarkSearchNavy = Color(0xFF0F172A)
 private val StarburstBadgeGold = Color(0xFFF59E0B)
 
@@ -117,7 +129,6 @@ fun PlaceDetailSheet(
         place.isVerifiedSafeTrade -> Color(0xFF007AFF)
         place.category == PlaceCategory.STUDY_ZONES -> Color(0xFF16A34A)
         place.category == PlaceCategory.ACADEMIC_LABS -> Color(0xFF8B5CF6)
-        place.category == PlaceCategory.EVENTS -> Color(0xFFEC4899)
         else -> BrandOnboardingNavy
     }
 
@@ -126,11 +137,15 @@ fun PlaceDetailSheet(
         place.category == PlaceCategory.STUDY_ZONES -> Icons.AutoMirrored.Filled.MenuBook
         place.category == PlaceCategory.ACADEMIC_LABS -> Icons.Default.Computer
         place.category == PlaceCategory.GUILD_SERVICES -> Icons.Default.AccountBalance
-        place.category == PlaceCategory.EVENTS -> Icons.Default.Event
         else -> Icons.Default.Star
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .imePadding()
+            .accessiblePane(place.name)
+    ) {
         // 1. Top Floating Dark Search Bar
         Box(
             modifier = Modifier
@@ -173,7 +188,10 @@ fun PlaceDetailSheet(
 
                     Spacer(modifier = Modifier.width(8.dp))
 
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.accessibleTouchTarget()
+                    ) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Close Detail",
@@ -262,12 +280,13 @@ fun PlaceDetailSheet(
                                     fontWeight = FontWeight.ExtraBold,
                                     color = Color(0xFF0F172A),
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.accessibleHeading()
                                 )
                                 Text(
                                     text = "${place.campusRegion} Campus · ${place.neighborhood}",
                                     fontSize = 11.5.sp,
-                                    color = Color(0xFF64748B),
+                                    color = Color(0xFF475569),
                                     maxLines = 1,
                                     softWrap = false
                                 )
@@ -284,13 +303,20 @@ fun PlaceDetailSheet(
                                     text = "save",
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Medium,
-                                    color = Color(0xFF64748B),
+                                    color = Color(0xFF475569),
                                     maxLines = 1,
                                     softWrap = false
                                 )
                                 Spacer(modifier = Modifier.height(3.dp))
                                 Surface(
-                                    modifier = Modifier.size(38.dp),
+                                    modifier = Modifier
+                                        .accessibleTouchTarget()
+                                        .size(38.dp)
+                                        .semantics(mergeDescendants = true) {
+                                            role = Role.Checkbox
+                                            contentDescription = "Save ${place.name}"
+                                            stateDescription = if (isSavedToTry) "Saved" else "Not saved"
+                                        },
                                     shape = CircleShape,
                                     color = if (isSavedToTry) SavesBadgeBlue.copy(alpha = 0.12f) else Color.White,
                                     border = BorderStroke(1.5.dp, if (isSavedToTry) SavesBadgeBlue else Color(0xFFE2E8F0)),
@@ -299,7 +325,7 @@ fun PlaceDetailSheet(
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = if (isSavedToTry) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                                            contentDescription = "Save Bookmark",
+                                            contentDescription = null,
                                             tint = if (isSavedToTry) SavesBadgeBlue else Color(0xFF334155),
                                             modifier = Modifier.size(18.dp)
                                         )
@@ -313,13 +339,20 @@ fun PlaceDetailSheet(
                                     text = "been",
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Medium,
-                                    color = Color(0xFF64748B),
+                                    color = Color(0xFF475569),
                                     maxLines = 1,
                                     softWrap = false
                                 )
                                 Spacer(modifier = Modifier.height(3.dp))
                                 Surface(
-                                    modifier = Modifier.size(38.dp),
+                                    modifier = Modifier
+                                        .accessibleTouchTarget()
+                                        .size(38.dp)
+                                        .semantics(mergeDescendants = true) {
+                                            role = Role.Checkbox
+                                            contentDescription = "Been to ${place.name}"
+                                            stateDescription = if (hasBeen) "Visited" else "Not visited"
+                                        },
                                     shape = CircleShape,
                                     color = if (hasBeen) BrandGreen else Color.White,
                                     border = BorderStroke(1.5.dp, if (hasBeen) BrandGreen else Color(0xFFE2E8F0)),
@@ -623,16 +656,26 @@ fun PlaceDetailSheet(
                                 Text(
                                     text = "Leave study tip or notes on this spot...",
                                     fontSize = 12.5.sp,
-                                    color = Color(0xFF94A3B8)
+                                    color = Color(0xFF475569)
                                 )
                             },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(
+                                onSend = {
+                                    if (commentText.isNotBlank()) {
+                                        onSubmitComment(commentText)
+                                        commentText = ""
+                                    }
+                                }
+                            ),
                             trailingIcon = {
                                 if (commentText.isNotBlank()) {
                                     IconButton(
                                         onClick = {
                                             onSubmitComment(commentText)
                                             commentText = ""
-                                        }
+                                        },
+                                        modifier = Modifier.accessibleTouchTarget()
                                     ) {
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Filled.Send,
@@ -645,7 +688,7 @@ fun PlaceDetailSheet(
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(50.dp),
+                                .heightIn(min = 50.dp),
                             shape = CircleShape,
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = SavesBadgeBlue,

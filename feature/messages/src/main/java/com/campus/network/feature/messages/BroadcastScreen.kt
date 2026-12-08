@@ -52,11 +52,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 
 /**
  * Dedicated server-styled Broadcast Message Composer screen.
@@ -86,6 +96,7 @@ fun BroadcastScreen(
             .fillMaxSize()
             .background(HomescreenPurple).homescreenDotGrid()
             .statusBarsPadding()
+            .imePadding()
     ) {
         Column(
             modifier = Modifier
@@ -103,9 +114,11 @@ fun BroadcastScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .accessibleTouchTarget()
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(Color(0xFFF2F3F5))
+                            .semantics(mergeDescendants = true) { role = Role.Button }
                             .clickable(onClick = onBack),
                         contentAlignment = Alignment.Center
                     ) {
@@ -124,12 +137,13 @@ fun BroadcastScreen(
                             text = "New Broadcast",
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF1E1F22)
+                            color = Color(0xFF1E1F22),
+                            modifier = Modifier.accessibleHeading()
                         )
                         Text(
                             text = "${selectedPeerIds.size} of ${threads.size} selected",
                             fontSize = 12.sp,
-                            color = if (selectedPeerIds.isNotEmpty()) Color(0xFF5865F2) else Color(0xFF5C6470)
+                            color = if (selectedPeerIds.isNotEmpty()) Color(0xFF4338CA) else Color(0xFF475569)
                         )
                     }
                 }
@@ -143,13 +157,14 @@ fun BroadcastScreen(
                             selectedPeerIds.clear()
                             selectedPeerIds.addAll(threads.map { it.id })
                         }
-                    }
+                    },
+                    modifier = Modifier.accessibleTouchTarget()
                 ) {
                     Text(
                         text = if (selectedPeerIds.size == threads.size) "Clear" else "Select All",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF5865F2)
+                        color = Color(0xFF4338CA)
                     )
                 }
             }
@@ -197,9 +212,9 @@ fun BroadcastScreen(
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(
                         text = "BROADCAST MESSAGE",
-                        fontSize = 11.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF5865F2),
+                        color = Color(0xFF4338CA),
                         letterSpacing = 0.8.sp
                     )
                     Spacer(modifier = Modifier.height(8.dp))
@@ -212,16 +227,17 @@ fun BroadcastScreen(
                             color = Color(0xFF1E1F22),
                             lineHeight = 20.sp
                         ),
-                        cursorBrush = SolidColor(Color(0xFF5865F2)),
+                        cursorBrush = SolidColor(Color(0xFF4F46E5)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(84.dp),
+                            .height(84.dp)
+                            .semantics { contentDescription = "Broadcast message input, maximum 500 characters" },
                         decorationBox = { innerTextField ->
                             if (messageText.isEmpty()) {
                                 Text(
                                     text = "Type your announcement or memo to send to all selected contacts...",
                                     fontSize = 13.5.sp,
-                                    color = Color(0xFF80848E),
+                                    color = Color(0xFF475569),
                                     lineHeight = 19.sp
                                 )
                             }
@@ -235,8 +251,8 @@ fun BroadcastScreen(
                     ) {
                         Text(
                             text = "${messageText.length} / 500",
-                            fontSize = 11.sp,
-                            color = Color(0xFF80848E)
+                            fontSize = 12.sp,
+                            color = Color(0xFF475569)
                         )
                     }
                 }
@@ -261,8 +277,8 @@ fun BroadcastScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Search,
-                        contentDescription = "Search",
-                        tint = Color(0xFF5C6470),
+                        contentDescription = null,
+                        tint = Color(0xFF475569),
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(10.dp))
@@ -271,19 +287,22 @@ fun BroadcastScreen(
                             Text(
                                 text = "Search contacts by name or @handle...",
                                 fontSize = 13.5.sp,
-                                color = Color(0xFF80848E)
+                                color = Color(0xFF475569)
                             )
                         }
                         BasicTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             textStyle = TextStyle(
                                 fontSize = 13.5.sp,
                                 color = Color(0xFF1E1F22)
                             ),
-                            cursorBrush = SolidColor(Color(0xFF5865F2)),
-                            modifier = Modifier.fillMaxWidth()
+                            cursorBrush = SolidColor(Color(0xFF4F46E5)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics { contentDescription = "Search contacts by name or handle" }
                         )
                     }
                 }
@@ -378,7 +397,12 @@ private fun BroadcastRecipientRow(
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onToggle)
+            .accessibleTouchTarget(minHeight = 56.dp)
+            .toggleable(
+                value = isSelected,
+                role = Role.Checkbox,
+                onValueChange = { onToggle() }
+            )
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),

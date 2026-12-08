@@ -12,14 +12,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -44,10 +47,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import com.campus.network.feature.channels.model.PerServerProfile
 
 /**
@@ -105,6 +115,8 @@ fun EditServerProfileSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .accessiblePane("Edit Server Profile")
+                .imePadding()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp)
@@ -119,17 +131,18 @@ fun EditServerProfileSheet(
                     text = "Edit Server Profile",
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF1E1F22)
+                    color = Color(0xFF1E1F22),
+                    modifier = Modifier.accessibleHeading()
                 )
 
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.accessibleTouchTarget()
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Close",
-                        tint = Color(0xFF5C6470),
+                        tint = Color(0xFF475569),
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -138,7 +151,7 @@ fun EditServerProfileSheet(
             Text(
                 text = "Customize your identity specifically for $serverName. Your global profile remains unchanged.",
                 fontSize = 13.5.sp,
-                color = Color(0xFF5C6470),
+                color = Color(0xFF475569),
                 lineHeight = 18.sp,
                 modifier = Modifier.padding(top = 4.dp, bottom = 18.dp)
             )
@@ -280,23 +293,26 @@ fun EditServerProfileSheet(
                         value = nickname,
                         onValueChange = { nickname = it.take(32) },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                         textStyle = TextStyle(
                             fontSize = 15.sp,
                             color = Color(0xFF1E1F22),
                             fontWeight = FontWeight.Medium
                         ),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics { contentDescription = "Server nickname" }
                     )
 
                     if (nickname.isNotEmpty()) {
                         IconButton(
                             onClick = { nickname = "" },
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.accessibleTouchTarget()
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
-                                contentDescription = "Clear",
-                                tint = Color(0xFF5C6470),
+                                contentDescription = "Clear nickname",
+                                tint = Color(0xFF475569),
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -334,17 +350,20 @@ fun EditServerProfileSheet(
                         value = tag,
                         onValueChange = { tag = it.uppercase().take(4) },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         textStyle = TextStyle(
                             fontSize = 15.sp,
                             color = Color(0xFF1E1F22),
                             fontWeight = FontWeight.Bold
                         ),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics { contentDescription = "Server tag, maximum 4 characters" }
                     )
                     Text(
                         text = "${tag.length}/4",
                         fontSize = 12.sp,
-                        color = Color(0xFF80848E)
+                        color = Color(0xFF475569)
                     )
                 }
             }
@@ -367,14 +386,20 @@ fun EditServerProfileSheet(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                availableColors.forEach { colorVal ->
+                availableColors.forEachIndexed { index, colorVal ->
                     val isSelected = tagColorHex == colorVal
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .accessibleTouchTarget()
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(Color(colorVal))
-                            .clickable { tagColorHex = colorVal }
+                            .selectable(
+                                selected = isSelected,
+                                role = Role.RadioButton,
+                                onClick = { tagColorHex = colorVal }
+                            )
+                            .semantics { contentDescription = "Accent color ${index + 1}" }
                             .then(
                                 if (isSelected) {
                                     Modifier.border(3.dp, Color(0xFF1E1F22), CircleShape)

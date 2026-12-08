@@ -84,6 +84,17 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.campus.network.core.model.MeetCategory
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
 import com.campus.network.core.ui.theme.BrandBluePrimary
 
 /**
@@ -108,13 +119,16 @@ fun MyLocationCloseButton(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = modifier.size(46.dp),
+        modifier = modifier.accessibleTouchTarget().size(46.dp),
         shape = CircleShape,
         color = Color.White,
         shadowElevation = 6.dp,
         border = BorderStroke(1.dp, Color(0xFFF1F5F9))
     ) {
-        IconButton(onClick = onClick) {
+        IconButton(
+            onClick = onClick,
+            modifier = Modifier.accessibleTouchTarget()
+        ) {
             Icon(
                 imageVector = Icons.Default.Close,
                 contentDescription = "Close",
@@ -262,16 +276,21 @@ fun MyLocationMapPin(
 
         // 3. Ground Anchor with Radar Pulse Animation
         if (isPulsing) {
-            val infiniteTransition = rememberInfiniteTransition(label = "markerPulse")
-            val pulseProgress by infiniteTransition.animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(1500, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Restart
-                ),
-                label = "pulseProgress"
-            )
+            val reducedMotion = rememberReducedMotionEnabled()
+            val pulseProgress = if (reducedMotion) {
+                0.45f
+            } else {
+                val infiniteTransition = rememberInfiniteTransition(label = "markerPulse")
+                infiniteTransition.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(1500, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Restart
+                    ),
+                    label = "pulseProgress"
+                ).value
+            }
 
             Box(
                 modifier = Modifier.size(48.dp),
@@ -459,6 +478,7 @@ fun TriggerFlashMeetFriendsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 18.dp)
         ) {
@@ -469,7 +489,7 @@ fun TriggerFlashMeetFriendsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onBackClick, modifier = Modifier.size(36.dp)) {
+                    IconButton(onClick = onBackClick, modifier = Modifier.accessibleTouchTarget()) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
@@ -487,15 +507,16 @@ fun TriggerFlashMeetFriendsSheet(
                         },
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF0F172A)
+                        color = Color(0xFF0F172A),
+                        modifier = Modifier.accessibleHeading()
                     )
                 }
 
-                IconButton(onClick = onCloseClick, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onCloseClick, modifier = Modifier.accessibleTouchTarget()) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Close",
-                        tint = Color(0xFF64748B),
+                        tint = Color(0xFF475569),
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -544,6 +565,7 @@ fun TriggerFlashMeetFriendsSheet(
                     value = meetTitle,
                     onValueChange = { meetTitle = it },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     textStyle = TextStyle(
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -552,6 +574,9 @@ fun TriggerFlashMeetFriendsSheet(
                     cursorBrush = SolidColor(BrandBluePrimary),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .semantics {
+                            contentDescription = "Flash meet title"
+                        }
                         .padding(horizontal = 14.dp, vertical = 10.dp)
                 )
             }
@@ -570,15 +595,23 @@ fun TriggerFlashMeetFriendsSheet(
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = if (isSelected) BrandBluePrimary else Color(0xFFF1F5F9),
-                        modifier = Modifier.clickable { selectedCategory = cat }
+                        modifier = Modifier
+                            .accessibleTouchTarget(minHeight = 48.dp)
+                            .selectable(
+                                selected = isSelected,
+                                role = Role.RadioButton,
+                                onClick = { selectedCategory = cat }
+                            )
                     ) {
-                        Text(
-                            text = label,
-                            fontSize = 12.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) Color.White else Color(0xFF475569),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = label,
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) Color.White else Color(0xFF475569),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -598,20 +631,31 @@ fun TriggerFlashMeetFriendsSheet(
                     color = Color(0xFF0F172A)
                 )
 
-                Text(
-                    text = if (selectedFriendIds.size == friends.size) "Deselect All" else "Select All",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = BrandBluePrimary,
-                    modifier = Modifier.clickable {
-                        if (selectedFriendIds.size == friends.size) {
-                            selectedFriendIds.clear()
-                        } else {
-                            selectedFriendIds.clear()
-                            selectedFriendIds.addAll(friends.map { it.id })
+                Box(
+                    modifier = Modifier
+                        .accessibleTouchTarget(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            if (selectedFriendIds.size == friends.size) {
+                                selectedFriendIds.clear()
+                            } else {
+                                selectedFriendIds.clear()
+                                selectedFriendIds.addAll(friends.map { it.id })
+                            }
                         }
-                    }
-                )
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Button
+                        }
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (selectedFriendIds.size == friends.size) "Deselect All" else "Select All",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = BrandBluePrimary
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -656,10 +700,15 @@ fun TriggerFlashMeetFriendsSheet(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
-                                if (isChecked) selectedFriendIds.remove(friend.id)
-                                else selectedFriendIds.add(friend.id)
-                            }
+                            .accessibleTouchTarget(minHeight = 56.dp)
+                            .toggleable(
+                                value = isChecked,
+                                role = Role.Checkbox,
+                                onValueChange = { checked ->
+                                    if (checked) selectedFriendIds.add(friend.id)
+                                    else selectedFriendIds.remove(friend.id)
+                                }
+                            )
                     ) {
                         Row(
                             modifier = Modifier
@@ -710,7 +759,7 @@ fun TriggerFlashMeetFriendsSheet(
                                     Text(
                                         text = "${friend.handle} • ${friend.faculty}",
                                         fontSize = 11.5.sp,
-                                        color = Color(0xFF64748B),
+                                        color = Color(0xFF475569),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -719,10 +768,8 @@ fun TriggerFlashMeetFriendsSheet(
 
                             Checkbox(
                                 checked = isChecked,
-                                onCheckedChange = { checked ->
-                                    if (checked) selectedFriendIds.add(friend.id)
-                                    else selectedFriendIds.remove(friend.id)
-                                },
+                                onCheckedChange = null,
+                                modifier = Modifier.clearAndSetSemantics {},
                                 colors = CheckboxDefaults.colors(
                                     checkedColor = BrandBluePrimary,
                                     uncheckedColor = Color(0xFFCBD5E1)
@@ -792,16 +839,22 @@ fun FlashMeetPerspectivePill(
             // My View
             Box(
                 modifier = Modifier
+                    .accessibleTouchTarget(minHeight = 48.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .background(if (!isFriendPerspective) BrandBluePrimary else Color.Transparent)
-                    .clickable { onPerspectiveChanged(false) }
-                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                    .selectable(
+                        selected = !isFriendPerspective,
+                        role = Role.Tab,
+                        onClick = { onPerspectiveChanged(false) }
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "My View: Me",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (!isFriendPerspective) Color.White else Color(0xFF64748B)
+                    color = if (!isFriendPerspective) Color.White else Color(0xFF475569)
                 )
             }
 
@@ -810,16 +863,22 @@ fun FlashMeetPerspectivePill(
             // Friends View
             Box(
                 modifier = Modifier
+                    .accessibleTouchTarget(minHeight = 48.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .background(if (isFriendPerspective) BrandBluePrimary else Color.Transparent)
-                    .clickable { onPerspectiveChanged(true) }
-                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                    .selectable(
+                        selected = isFriendPerspective,
+                        role = Role.Tab,
+                        onClick = { onPerspectiveChanged(true) }
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "Friends View: $friendPerspectiveName",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (isFriendPerspective) Color.White else Color(0xFF64748B)
+                    color = if (isFriendPerspective) Color.White else Color(0xFF475569)
                 )
             }
         }

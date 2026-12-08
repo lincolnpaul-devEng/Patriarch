@@ -58,12 +58,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.campus.network.core.ui.R
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import com.campus.network.feature.channels.ServerItem
 
 /**
@@ -174,7 +180,8 @@ fun DiscoverServersPanel(
             fontSize = 24.sp,
             fontWeight = FontWeight.Bold,
             color = Color(0xFF1E1F22),
-            letterSpacing = (-0.4).sp
+            letterSpacing = (-0.4).sp,
+            modifier = Modifier.accessibleHeading()
         )
 
         Spacer(modifier = Modifier.height(18.dp))
@@ -185,7 +192,8 @@ fun DiscoverServersPanel(
             fontSize = 17.sp,
             fontWeight = FontWeight.Bold,
             color = Color(0xFF1E1F22),
-            letterSpacing = (-0.2).sp
+            letterSpacing = (-0.2).sp,
+            modifier = Modifier.accessibleHeading()
         )
 
         Spacer(modifier = Modifier.height(4.dp))
@@ -221,11 +229,12 @@ fun DiscoverServersPanel(
             onClick = {
                 activeSheetMode = ServerSheetMode.CREATE_SERVER
             },
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5865F2)),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(46.dp)
+                .accessibleTouchTarget(minHeight = 48.dp)
+                .height(48.dp)
         ) {
             Text(
                 text = "Create a server",
@@ -244,7 +253,8 @@ fun DiscoverServersPanel(
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(46.dp)
+                .accessibleTouchTarget(minHeight = 48.dp)
+                .height(48.dp)
         ) {
             Text(
                 text = "I have an invite link",
@@ -262,7 +272,8 @@ fun DiscoverServersPanel(
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
             color = Color(0xFF1E1F22),
-            letterSpacing = (-0.2).sp
+            letterSpacing = (-0.2).sp,
+            modifier = Modifier.accessibleHeading()
         )
 
         Spacer(modifier = Modifier.height(4.dp))
@@ -323,7 +334,7 @@ fun DiscoverServersPanel(
                     Text(
                         text = "No servers have been created yet. Be the first to build a campus guild or join via an invite code.",
                         fontSize = 13.sp,
-                        color = Color(0xFF64748B),
+                        color = Color(0xFF475569),
                         textAlign = TextAlign.Center
                     )
                 }
@@ -384,6 +395,7 @@ private fun TemplateCard(
             .width(208.dp)
             .height(200.dp)
             .clip(RoundedCornerShape(16.dp))
+            .semantics(mergeDescendants = true) { role = Role.Button }
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(16.dp),
         color = Color(0xFFF2F3F5)
@@ -754,7 +766,9 @@ private fun ServerFeaturedCard(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp)
+                            .accessibleTouchTarget(minHeight = 48.dp)
+                            .height(48.dp)
+                            .semantics { contentDescription = "Open ${server.name}, already joined" }
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -763,7 +777,7 @@ private fun ServerFeaturedCard(
                             Icon(
                                 imageVector = Icons.Default.Check,
                                 contentDescription = null,
-                                tint = Color(0xFF23A55A),
+                                tint = Color(0xFF047857),
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
@@ -778,11 +792,13 @@ private fun ServerFeaturedCard(
                     Button(
                         onClick = onPreviewClick,
                         enabled = !isPreviewLoading,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5865F2)),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp)
+                            .accessibleTouchTarget(minHeight = 48.dp)
+                            .height(48.dp)
+                            .semantics { contentDescription = "Preview ${server.name}" }
                     ) {
                         if (isPreviewLoading) {
                             com.campus.network.core.ui.components.DiscordBouncingDotsLoader(

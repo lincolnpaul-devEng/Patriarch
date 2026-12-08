@@ -5,6 +5,18 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -123,21 +135,37 @@ fun ShareLocationDrawerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .accessiblePane("Share location")
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp)
                 .padding(top = 12.dp, bottom = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Box(
-                modifier = Modifier
-                    .width(40.dp)
-                    .height(4.5.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(Color(0xFFCBD5E1))
-            )
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .width(40.dp)
+                        .height(4.5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color(0xFFCBD5E1))
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .accessibleTouchTarget()
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close share location",
+                        tint = Color(0xFF0F172A)
+                    )
+                }
+            }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             Box(
                 modifier = Modifier
@@ -161,7 +189,8 @@ fun ShareLocationDrawerSheet(
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color(0xFF0F172A),
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                modifier = Modifier.accessibleHeading()
             )
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -189,12 +218,17 @@ fun ShareLocationDrawerSheet(
                     border = BorderStroke(1.dp, if (selected) Color(0xFF014784) else Color(0xFFE2E8F0)),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .accessibleTouchTarget(minHeight = 48.dp)
                         .padding(bottom = 8.dp)
-                        .clickable { onScopeChange(option) }
+                        .selectable(
+                            selected = selected,
+                            role = Role.RadioButton,
+                            onClick = { onScopeChange(option) }
+                        )
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                         Text(option.title, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
-                        Text(option.subtitle, fontSize = 12.sp, color = Color(0xFF64748B), lineHeight = 16.sp)
+                        Text(option.subtitle, fontSize = 12.sp, color = Color(0xFF475569), lineHeight = 16.sp)
                     }
                 }
             }
@@ -217,7 +251,7 @@ fun ShareLocationDrawerSheet(
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Text(rule.groupName, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0F172A))
-                        Text(rule.accessDescription, fontSize = 11.5.sp, color = Color(0xFF64748B))
+                        Text(rule.accessDescription, fontSize = 11.5.sp, color = Color(0xFF475569))
                     }
                 }
             }
@@ -236,7 +270,11 @@ fun ShareLocationDrawerSheet(
                 border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .accessibleTouchTarget(minHeight = 48.dp)
                     .clickable(enabled = canBroadcast) { copyUrl() }
+                    .semantics(mergeDescendants = true) {
+                        if (canBroadcast) role = Role.Button
+                    }
             ) {
                 Row(
                     modifier = Modifier
@@ -249,7 +287,7 @@ fun ShareLocationDrawerSheet(
                         text = displayLinkText,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (canBroadcast) Color(0xFF0F172A) else Color(0xFF64748B),
+                        color = if (canBroadcast) Color(0xFF0F172A) else Color(0xFF475569),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
@@ -328,9 +366,14 @@ fun ShareLocationDrawerSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
 
+            val reducedMotion = rememberReducedMotionEnabled()
+
             AnimatedContent(
                 targetState = isCopied,
-                transitionSpec = { fadeIn().togetherWith(fadeOut()) },
+                transitionSpec = {
+                    if (reducedMotion) EnterTransition.None togetherWith ExitTransition.None
+                    else fadeIn().togetherWith(fadeOut())
+                },
                 label = "bannerOrEndSharing"
             ) { copied ->
                 if (copied) {
@@ -353,13 +396,14 @@ fun ShareLocationDrawerSheet(
                             onClick = {
                                 onEndSharing()
                                 onDismiss()
-                            }
+                            },
+                            modifier = Modifier.accessibleTouchTarget(minHeight = 48.dp)
                         ) {
                             Text(
                                 text = "End sharing for all",
                                 fontSize = 14.5.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFFDC2626)
+                                color = Color(0xFFB91C1C)
                             )
                         }
                     }

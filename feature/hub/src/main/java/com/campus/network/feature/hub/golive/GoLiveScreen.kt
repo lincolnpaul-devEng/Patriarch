@@ -110,12 +110,22 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.campus.network.core.network.OpenRouterAiClient
 import com.campus.network.core.model.stableUserId
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleLiveRegion
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.random.Random
 
 private val LiveBrush = Brush.horizontalGradient(listOf(Color(0xFFFF512F), Color(0xFFDD2476)))
-private val Muted = Color(0xFF9A9AA6)
+private val Muted = Color(0xFF475569)
 private val Accent = Color(0xFFFF512F)
 
 private val categories = listOf("Spotlight", "Campus Debate", "Tech Sprint", "Study Jam", "Music Live")
@@ -389,8 +399,7 @@ fun GoLiveScreen(
                         onDone = {
                             com.campus.network.core.ui.components.MoodCheckIn.request(
                                 context,
-                                com.campus.network.core.ui.components.MoodSource.GO_LIVE,
-                                force = true
+                                com.campus.network.core.ui.components.MoodSource.GO_LIVE
                             )
                             onExit()
                         }
@@ -517,9 +526,9 @@ private fun SetupPhase(
                 .navigationBarsPadding()
                 .padding(bottom = 16.dp)
         ) {
-            Text("Go Live", color = HomescreenInk, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text("Go Live", color = HomescreenInk, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.accessibleHeading())
             Spacer(Modifier.height(2.dp))
-            Text("Tell your campus what's happening", color = HomescreenInk.copy(alpha = 0.7f), fontSize = 13.sp)
+            Text("Tell your campus what's happening", color = HomescreenInk.copy(alpha = 0.78f), fontSize = 13.sp)
 
             Spacer(Modifier.height(16.dp))
 
@@ -532,6 +541,7 @@ private fun SetupPhase(
                 SectionLabel("Title")
                 Row(
                     modifier = Modifier
+                        .accessibleTouchTarget(minHeight = 48.dp)
                         .clip(CircleShape)
                         .background(Color.White)
                         .clickable(enabled = !aiLoading) {
@@ -575,17 +585,26 @@ private fun SetupPhase(
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(categories) { tag ->
                     val selected = draft.category == tag
-                    Text(
-                        text = tag,
-                        color = if (selected) Color.White else HomescreenInk,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
+                    Box(
                         modifier = Modifier
+                            .accessibleTouchTarget(minHeight = 48.dp)
                             .clip(CircleShape)
                             .then(if (selected) Modifier.background(HomescreenInk) else Modifier.background(Color.White))
-                            .clickable { draft.category = tag }
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
-                    )
+                            .selectable(
+                                selected = selected,
+                                role = Role.RadioButton,
+                                onClick = { draft.category = tag }
+                            )
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = tag,
+                            color = if (selected) Color.White else HomescreenInk,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
 
@@ -609,15 +628,20 @@ private fun SetupPhase(
                     Row(
                         modifier = Modifier
                             .weight(1f)
+                            .accessibleTouchTarget(minHeight = 48.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(if (selected) HomescreenInk else Color.White)
                             .border(1.dp, if (selected) HomescreenInk else Color.Transparent, RoundedCornerShape(14.dp))
-                            .clickable { draft.audience = option }
+                            .selectable(
+                                selected = selected,
+                                role = Role.RadioButton,
+                                onClick = { draft.audience = option }
+                            )
                             .padding(vertical = 10.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(option.icon, null, tint = if (selected) Color.White else HomescreenInk.copy(alpha = 0.65f), modifier = Modifier.size(15.dp))
+                        Icon(option.icon, null, tint = if (selected) Color.White else HomescreenInk.copy(alpha = 0.78f), modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(5.dp))
                         Text(option.label, color = if (selected) Color.White else HomescreenInk, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                     }
@@ -639,7 +663,7 @@ private fun SetupPhase(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "Add a title, or tap Write with AI, to go live",
-                    color = HomescreenInk.copy(alpha = 0.65f), fontSize = 12.sp, textAlign = TextAlign.Center,
+                    color = HomescreenInk.copy(alpha = 0.78f), fontSize = 12.sp, textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -652,8 +676,9 @@ private fun SetupPhase(
 // ============================================================================
 @Composable
 private fun CountdownPhase(onCancel: () -> Unit, onFinished: () -> Unit) {
+    val reducedMotion = rememberReducedMotionEnabled()
     var count by remember { mutableIntStateOf(3) }
-    val scale = remember(count) { Animatable(1.7f) }
+    val scale = remember(count) { Animatable(if (reducedMotion) 1f else 1.7f) }
 
     BackHandler(onBack = onCancel)
     LaunchedEffect(Unit) {
@@ -663,7 +688,9 @@ private fun CountdownPhase(onCancel: () -> Unit, onFinished: () -> Unit) {
         }
         onFinished()
     }
-    LaunchedEffect(count) { scale.animateTo(1f, tween(650)) }
+    LaunchedEffect(count, reducedMotion) {
+        if (reducedMotion) scale.snapTo(1f) else scale.animateTo(1f, tween(650))
+    }
 
     Box(
         modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)),
@@ -675,16 +702,22 @@ private fun CountdownPhase(onCancel: () -> Unit, onFinished: () -> Unit) {
                 color = Color.White,
                 fontSize = 120.sp,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.graphicsLayer {
-                    scaleX = scale.value
-                    scaleY = scale.value
-                }
+                modifier = Modifier
+                    .accessibleLiveRegion(assertive = true)
+                    .graphicsLayer {
+                        scaleX = scale.value
+                        scaleY = scale.value
+                    }
             )
             Text("You're going live", color = Color.White.copy(0.85f), fontSize = 16.sp)
         }
         TextButton(
             onClick = onCancel,
-            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 32.dp)
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 32.dp)
+                .accessibleTouchTarget(minHeight = 48.dp)
         ) { Text("Cancel", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
     }
 }
@@ -781,10 +814,15 @@ private fun LivePhase(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier
+                            .accessibleTouchTarget(minHeight = 48.dp)
+                            .accessibleLiveRegion(assertive = true)
                             .clip(CircleShape)
-                            .background(Color(0xCCE5252A))
+                            .background(Color(0xFFC81E23))
                             .clickable(onClick = onRetryMedia)
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .semantics {
+                                role = Role.Button
+                            }
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
                     )
                 }
                 LiveMediaConnectionState.IDLE -> Unit
@@ -826,8 +864,13 @@ private fun LivePhase(
                 }
                 Text(
                     "End", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clip(CircleShape).background(Color(0xFFE5252A))
-                        .clickable { showEndDialog = true }.padding(horizontal = 26.dp, vertical = 11.dp)
+                    modifier = Modifier
+                        .accessibleTouchTarget(minHeight = 48.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFC81E23))
+                        .clickable { showEndDialog = true }
+                        .semantics { role = Role.Button }
+                        .padding(horizontal = 26.dp, vertical = 12.dp)
                 )
             }
         }
@@ -838,15 +881,21 @@ private fun LivePhase(
             onDismissRequest = { showEndDialog = false },
             containerColor = com.campus.network.core.ui.components.HomescreenOrange,
             title = { Text("End live stream?", color = com.campus.network.core.ui.components.HomescreenInk, fontWeight = FontWeight.Bold) },
-            text = { Text("Your viewers will be disconnected. You can't resume this stream.", color = com.campus.network.core.ui.components.HomescreenInk.copy(alpha = 0.75f)) },
+            text = { Text("Your viewers will be disconnected. You can't resume this stream.", color = com.campus.network.core.ui.components.HomescreenInk.copy(alpha = 0.85f)) },
             confirmButton = {
-                TextButton(onClick = {
-                    showEndDialog = false
-                    onEndRequested(seconds, peak, likes)
-                }) { Text("End stream", color = Color(0xFF7A1606), fontWeight = FontWeight.Bold) }
+                TextButton(
+                    onClick = {
+                        showEndDialog = false
+                        onEndRequested(seconds, peak, likes)
+                    },
+                    modifier = Modifier.accessibleTouchTarget()
+                ) { Text("End stream", color = Color(0xFF7A1606), fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
-                TextButton(onClick = { showEndDialog = false }) { Text("Keep streaming", color = com.campus.network.core.ui.components.HomescreenInk) }
+                TextButton(
+                    onClick = { showEndDialog = false },
+                    modifier = Modifier.accessibleTouchTarget()
+                ) { Text("Keep streaming", color = com.campus.network.core.ui.components.HomescreenInk) }
             }
         )
     }
@@ -869,16 +918,16 @@ private fun SummaryPhase(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Spacer(Modifier.weight(1f))
-        Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF34D399), modifier = Modifier.size(64.dp))
+        Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF047857), modifier = Modifier.size(64.dp))
         Spacer(Modifier.height(16.dp))
-        Text("Stream ended", color = HomescreenInk, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text("Stream ended", color = HomescreenInk, fontSize = 26.sp, fontWeight = FontWeight.Bold, modifier = Modifier.accessibleHeading())
         Spacer(Modifier.height(6.dp))
-        Text(title, color = HomescreenInk.copy(alpha = 0.65f), fontSize = 14.sp, textAlign = TextAlign.Center, maxLines = 2)
+        Text(title, color = HomescreenInk.copy(alpha = 0.78f), fontSize = 14.sp, textAlign = TextAlign.Center, maxLines = 2)
         if (saveReplay) {
             Spacer(Modifier.height(10.dp))
             Text(
-                "Replay saved to your profile", color = Color(0xFF34D399), fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.clip(CircleShape).background(Color(0xFF34D399).copy(0.14f)).padding(horizontal = 12.dp, vertical = 5.dp)
+                "Replay saved to your profile", color = Color(0xFF065F46), fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.clip(CircleShape).background(Color.White).padding(horizontal = 12.dp, vertical = 5.dp)
             )
         }
         Spacer(Modifier.height(28.dp))
@@ -896,7 +945,8 @@ private fun SummaryPhase(
             Row(
                 modifier = Modifier.fillMaxWidth().height(50.dp).clip(RoundedCornerShape(16.dp))
                     .border(BorderStroke(1.dp, HomescreenInk.copy(alpha = 0.4f)), RoundedCornerShape(16.dp))
-                    .clickable(onClick = onShare),
+                    .clickable(onClick = onShare)
+                    .semantics(mergeDescendants = true) { role = Role.Button },
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -922,13 +972,21 @@ private fun formatDuration(totalSeconds: Int): String {
 
 @Composable
 private fun SectionLabel(text: String) {
-    Text(text, color = HomescreenInk, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Text(text, color = HomescreenInk, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.accessibleHeading())
 }
 
 @Composable
 private fun GlassButton(icon: ImageVector, description: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(
-        modifier = modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)).clickable(onClick = onClick),
+        modifier = modifier
+            .accessibleTouchTarget()
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.55f))
+            .clickable(onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+            },
         contentAlignment = Alignment.Center
     ) { Icon(icon, description, tint = Color.White, modifier = Modifier.size(20.dp)) }
 }
@@ -952,7 +1010,7 @@ private fun SummaryStat(label: String, value: String, modifier: Modifier = Modif
     Column(
         modifier = modifier.clip(RoundedCornerShape(18.dp)).background(Color.White).padding(16.dp)
     ) {
-        Text(label, color = HomescreenInk.copy(alpha = 0.6f), fontSize = 12.sp)
+        Text(label, color = HomescreenInk.copy(alpha = 0.72f), fontSize = 12.sp)
         Spacer(Modifier.height(6.dp))
         Text(value, color = HomescreenInk, fontSize = 22.sp, fontWeight = FontWeight.Bold)
     }
@@ -961,18 +1019,27 @@ private fun SummaryStat(label: String, value: String, modifier: Modifier = Modif
 @Composable
 private fun ToggleRow(title: String, subtitle: String, icon: ImageVector, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .accessibleTouchTarget(minHeight = 56.dp)
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onChange
+            )
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, null, tint = HomescreenInk.copy(alpha = 0.65f), modifier = Modifier.size(20.dp))
+        Icon(icon, null, tint = HomescreenInk.copy(alpha = 0.78f), modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(title, color = HomescreenInk, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = HomescreenInk.copy(alpha = 0.65f), fontSize = 11.5.sp)
+            Text(subtitle, color = HomescreenInk.copy(alpha = 0.78f), fontSize = 12.sp)
         }
         Switch(
             checked = checked,
-            onCheckedChange = onChange,
+            onCheckedChange = null,
+            modifier = Modifier.clearAndSetSemantics {},
             colors = SwitchDefaults.colors(checkedTrackColor = HomescreenInk, checkedThumbColor = Color.White)
         )
     }
@@ -1015,14 +1082,15 @@ private fun PrimaryButton(text: String, onClick: () -> Unit, icon: ImageVector? 
             .height(52.dp)
             .clip(RoundedCornerShape(16.dp))
             .then(if (enabled) Modifier.background(Color.White) else Modifier.background(Color.White.copy(alpha = 0.55f)))
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick)
+            .semantics(mergeDescendants = true) { role = Role.Button },
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (icon != null) {
-            Icon(icon, null, tint = if (enabled) HomescreenInk else HomescreenInk.copy(alpha = 0.45f), modifier = Modifier.size(20.dp))
+            Icon(icon, null, tint = if (enabled) HomescreenInk else HomescreenInk.copy(alpha = 0.65f), modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
         }
-        Text(text, color = if (enabled) HomescreenInk else HomescreenInk.copy(alpha = 0.45f), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Text(text, color = if (enabled) HomescreenInk else HomescreenInk.copy(alpha = 0.65f), fontSize = 16.sp, fontWeight = FontWeight.Bold)
     }
 }

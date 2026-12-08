@@ -47,6 +47,21 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.ImeAction
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleLiveRegion
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -716,22 +731,31 @@ fun LiveRoomScreen(
                 Box(
                     Modifier
                         .offset(22.dp, 69.dp)
+                        .accessibleTouchTarget()
                         .size(36.dp)
                         .clip(CircleShape)
                         .background(Glass)
-                        .clickable { exitRoom() },
+                        .clickable { exitRoom() }
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Button
+                            contentDescription = "Leave live room"
+                        },
                     Alignment.Center,
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White, modifier = Modifier.size(20.dp))
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, null, tint = Color.White, modifier = Modifier.size(20.dp))
                 }
 
                 // Reward row
                 Row(
                     Modifier
                         .offset(72.dp, 76.dp)
-                        .height(22.dp)
+                        .accessibleTouchTarget(minHeight = 48.dp)
                         .clickable(remember { MutableInteractionSource() }, null) {
                             toast = "$meritPoints merit pts · ${activeStreams.size} live"
+                        }
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Button
+                            contentDescription = "Merit rewards, $meritPoints merit points, ${activeStreams.size} live"
                         },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -773,6 +797,11 @@ fun LiveRoomScreen(
                             }
                             toast = if (nowMuted) "${p.name} muted" else "${p.name} unmuted"
                         }
+                        val tileDescription = if (stageIndex == 1 && p.live && p.streamId != null) {
+                            "${p.name}, live stream on stage. Activate to watch fullscreen"
+                        } else {
+                            "${p.name}, ${if (isMuted) "muted" else "unmuted"}"
+                        }
                         Box(
                             Modifier
                                 .size(171.dp, 241.dp)
@@ -788,7 +817,19 @@ fun LiveRoomScreen(
                                         }
                                     },
                                     onLongClick = { toggleMute() },
-                                ),
+                                )
+                                .semantics(mergeDescendants = true) {
+                                    role = Role.Button
+                                    contentDescription = tileDescription
+                                    customActions = listOf(
+                                        CustomAccessibilityAction(
+                                            if (isMuted) "Unmute ${p.name}" else "Mute ${p.name}"
+                                        ) {
+                                            toggleMute()
+                                            true
+                                        }
+                                    )
+                                },
                         ) {
                             if (p.isSelf && camOn && hasCameraPermission && !isNavigatingAway) {
                                 GoLiveCameraPreview(
@@ -844,7 +885,11 @@ fun LiveRoomScreen(
                                 .size(171.dp, 241.dp)
                                 .clip(RoundedCornerShape(30.dp))
                                 .background(Glass)
-                                .clickable { navigateToCreateLive() },
+                                .clickable { navigateToCreateLive() }
+                                .semantics(mergeDescendants = true) {
+                                    role = Role.Button
+                                    contentDescription = "Tap to Go Live"
+                                },
                             Alignment.Center,
                         ) {
                             Column(
@@ -896,6 +941,12 @@ fun LiveRoomScreen(
                                                 } else {
                                                     "${p.name} joined stage"
                                                 }
+                                            }
+                                            .semantics(mergeDescendants = true) {
+                                                role = Role.Button
+                                                val liveState = if (p.live) ", live" else ""
+                                                val handState = if (showHand) ", hand raised" else ""
+                                                contentDescription = "${p.name}$liveState$handState. Move to stage"
                                             },
                                     ) {
                                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -927,7 +978,7 @@ fun LiveRoomScreen(
 
                 // Controls
                 Row(Modifier.offset(19.dp, 693.dp).width(355.dp)) {
-                    Ctrl(Icons.Rounded.Cached, true) {
+                    Ctrl(Icons.Rounded.Cached, true, "Flip camera") {
                         useFrontCamera = !useFrontCamera
                         if (!camOn || !hasCameraPermission) {
                             flipped = !flipped
@@ -937,7 +988,7 @@ fun LiveRoomScreen(
                         coroutineScope.launch { mediaManager?.flipCamera() }
                         toast = if (useFrontCamera) "Front camera" else "Back camera"
                     }
-                    Ctrl(if (camOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff, camOn) {
+                    Ctrl(if (camOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff, camOn, if (camOn) "Turn camera off" else "Turn camera on") {
                         if (!hasCameraPermission) {
                             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                         } else {
@@ -946,7 +997,7 @@ fun LiveRoomScreen(
                             toast = if (camOn) "Camera on" else "Camera off"
                         }
                     }
-                    Ctrl(if (micOn) Icons.Rounded.Mic else Icons.Rounded.MicOff, micOn) {
+                    Ctrl(if (micOn) Icons.Rounded.Mic else Icons.Rounded.MicOff, micOn, if (micOn) "Mute microphone" else "Unmute microphone") {
                         if (!micOn && !hasAudioPermission) {
                             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         } else {
@@ -955,10 +1006,11 @@ fun LiveRoomScreen(
                             toast = if (micOn) "Mic on" else "Mic muted"
                         }
                     }
-                    Ctrl(Icons.Rounded.PersonAddAlt1, true) { navigateToCreateLive() }
+                    Ctrl(Icons.Rounded.PersonAddAlt1, true, "Start a live broadcast") { navigateToCreateLive() }
                     Box(
                         Modifier
-                            .size(71.dp, 44.dp)
+                            .accessibleTouchTarget()
+                            .size(71.dp, 48.dp)
                             .clickable(remember { MutableInteractionSource() }, null) {
                                 val isLiveBroadcaster = mediaState.role == LiveMediaRole.BROADCASTER &&
                                     mediaState.connectionState == LiveMediaConnectionState.LIVE
@@ -975,6 +1027,10 @@ fun LiveRoomScreen(
                                 } else {
                                     shareFocusedOrRoom()
                                 }
+                            }
+                            .semantics(mergeDescendants = true) {
+                                role = Role.Button
+                                contentDescription = "Share room or toggle cloud recording"
                             },
                         Alignment.Center,
                     ) {
@@ -1000,6 +1056,10 @@ fun LiveRoomScreen(
                             .clip(CircleShape)
                             .background(Color.White)
                             .clickable { showPeopleSheet = true }
+                            .semantics(mergeDescendants = true) {
+                                role = Role.Button
+                                contentDescription = "$viewers watching live. Open participants"
+                            }
                             .padding(start = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(20.dp),
@@ -1013,12 +1073,12 @@ fun LiveRoomScreen(
                         )
                         Txt("$viewers", 20.sp, FontWeight.SemiBold, color = Ink)
                     }
-                    Pill(Icons.Rounded.ChatBubble, "$chatCount", 93.dp) { showChat = true }
-                    Pill(Icons.Rounded.WavingHand, "$hands", 88.dp, active = myHand) {
+                    Pill(Icons.Rounded.ChatBubble, "$chatCount", 93.dp, description = "Live chat, $chatCount messages") { showChat = true }
+                    Pill(Icons.Rounded.WavingHand, "$hands", 88.dp, active = myHand, description = if (myHand) "Lower hand, $hands raised" else "Raise hand, $hands raised") {
                         myHand = !myHand
                         toast = if (myHand) "Hand raised" else "Hand lowered"
                     }
-                    Pill(Icons.Rounded.ThumbUp, "$likes", 90.dp) {
+                    Pill(Icons.Rounded.ThumbUp, "$likes", 90.dp, description = "Like stream, $likes likes") {
                         val targetStream = focusedStream
                         if (targetStream != null && liveStreamRepository != null) {
                             coroutineScope.launch {
@@ -1035,7 +1095,12 @@ fun LiveRoomScreen(
 
                 // Toast
                 AnimatedVisibility(toast != null, Modifier.align(Alignment.TopCenter).offset(y = 58.dp)) {
-                    Box(Modifier.background(Color(0xD9141414), RoundedCornerShape(18.dp)).padding(horizontal = 15.dp, vertical = 8.dp)) {
+                    Box(
+                        Modifier
+                            .accessibleLiveRegion()
+                            .background(Color(0xD9141414), RoundedCornerShape(18.dp))
+                            .padding(horizontal = 15.dp, vertical = 8.dp)
+                    ) {
                         Txt(toast ?: "", 13.sp, FontWeight.Medium)
                     }
                 }
@@ -1047,11 +1112,12 @@ fun LiveRoomScreen(
                 Column(
                     Modifier
                         .fillMaxWidth()
+                        .accessiblePane("Live and listening")
                         .navigationBarsPadding()
                         .padding(16.dp)
                         .heightIn(min = 240.dp, max = 440.dp),
                 ) {
-                    Txt("Live & Listening ($viewers)", 16.sp, FontWeight.SemiBold)
+                    Txt("Live & Listening ($viewers)", 16.sp, FontWeight.SemiBold, modifier = Modifier.accessibleHeading())
                     Spacer(Modifier.height(10.dp))
                     LazyColumn(
                         Modifier.fillMaxWidth().weight(1f, fill = false),
@@ -1071,11 +1137,15 @@ fun LiveRoomScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .accessibleTouchTarget(minHeight = 48.dp)
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(Glass)
                                         .clickable {
                                             showPeopleSheet = false
                                             openStreamFullscreen(stream.id)
+                                        }
+                                        .semantics(mergeDescendants = true) {
+                                            role = Role.Button
                                         }
                                         .padding(10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1118,6 +1188,7 @@ fun LiveRoomScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .accessibleTouchTarget(minHeight = 48.dp)
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(Color.White.copy(alpha = 0.08f))
                                         .clickable {
@@ -1127,6 +1198,9 @@ fun LiveRoomScreen(
                                                 stageIds = listOfNotNull(slot0, targetId).distinct()
                                             }
                                             showPeopleSheet = false
+                                        }
+                                        .semantics(mergeDescendants = true) {
+                                            role = Role.Button
                                         }
                                         .padding(horizontal = 10.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1177,6 +1251,7 @@ fun LiveRoomScreen(
                 Column(
                     Modifier
                         .fillMaxWidth()
+                        .accessiblePane("Live room chat")
                         .navigationBarsPadding()
                         .imePadding()
                         .padding(16.dp)
@@ -1186,6 +1261,7 @@ fun LiveRoomScreen(
                         if (focusedStream != null) "Chat · ${displayFirstName(focusedStream.broadcasterName)}" else "Live Room Chat",
                         16.sp,
                         FontWeight.SemiBold,
+                        modifier = Modifier.accessibleHeading(),
                     )
                     LazyColumn(
                         state = chatListState,
@@ -1214,16 +1290,21 @@ fun LiveRoomScreen(
                             { draft = it },
                             Modifier
                                 .weight(1f)
-                                .height(42.dp)
+                                .height(48.dp)
                                 .background(Glass, CircleShape)
-                                .padding(horizontal = 16.dp, vertical = 11.dp),
+                                .semantics {
+                                    contentDescription = "Chat message"
+                                }
+                                .padding(horizontal = 16.dp, vertical = 13.dp),
                             textStyle = TextStyle(color = Color.White, fontSize = 15.sp, fontFamily = AppFont),
                             cursorBrush = SolidColor(Live),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             singleLine = true,
                         )
                         Box(
                             Modifier
-                                .height(42.dp)
+                                .accessibleTouchTarget(minHeight = 48.dp)
+                                .height(48.dp)
                                 .background(Live, CircleShape)
                                 .clickable {
                                     val trimmed = draft.trim()
@@ -1310,9 +1391,17 @@ private fun Txt(
 )
 
 @Composable
-private fun Ctrl(icon: ImageVector, on: Boolean, onClick: () -> Unit) {
+private fun Ctrl(icon: ImageVector, on: Boolean, description: String = "", onClick: () -> Unit) {
     Box(
-        Modifier.size(71.dp, 44.dp).clickable(remember { MutableInteractionSource() }, null, onClick = onClick),
+        Modifier
+            .accessibleTouchTarget()
+            .size(71.dp, 48.dp)
+            .clickable(remember { MutableInteractionSource() }, null, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                if (description.isNotBlank()) contentDescription = description
+                stateDescription = if (on) "On" else "Off"
+            },
         Alignment.Center,
     ) {
         Icon(icon, null, tint = Color.White.copy(alpha = if (on) 1f else .45f), modifier = Modifier.size(30.dp))
@@ -1320,7 +1409,7 @@ private fun Ctrl(icon: ImageVector, on: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun Pill(icon: ImageVector, label: String, width: Dp, active: Boolean = false, onClick: () -> Unit) {
+private fun Pill(icon: ImageVector, label: String, width: Dp, active: Boolean = false, description: String = "", onClick: () -> Unit) {
     val fg = if (active) Ink else Color.White
     Row(
         Modifier
@@ -1328,7 +1417,11 @@ private fun Pill(icon: ImageVector, label: String, width: Dp, active: Boolean = 
             .requiredWidth(width)
             .clip(CircleShape)
             .background(if (active) Color.White else Glass)
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                if (description.isNotBlank()) contentDescription = description
+            },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
     ) {
@@ -1339,12 +1432,17 @@ private fun Pill(icon: ImageVector, label: String, width: Dp, active: Boolean = 
 
 @Composable
 private fun HandBubble() {
-    val sway by rememberInfiniteTransition(label = "sway").animateFloat(
-        0f,
-        10f,
-        infiniteRepeatable(tween(800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "r",
-    )
+    val reducedMotion = rememberReducedMotionEnabled()
+    val sway = if (reducedMotion) {
+        0f
+    } else {
+        rememberInfiniteTransition(label = "sway").animateFloat(
+            0f,
+            10f,
+            infiniteRepeatable(tween(800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "r",
+        ).value
+    }
     Box(
         Modifier
             .offset(54.dp, (-9).dp)

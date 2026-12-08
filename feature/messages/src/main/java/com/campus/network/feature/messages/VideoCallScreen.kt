@@ -11,6 +11,8 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -65,6 +67,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -72,6 +79,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleLiveRegion
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
 import com.campus.network.core.ui.theme.AlertRed
 import com.campus.network.core.ui.theme.BrandBlueMid
 import com.campus.network.core.ui.theme.BrandBluePrimary
@@ -96,6 +107,7 @@ fun VideoCallScreen(
     var isLocalFullscreen by remember { mutableStateOf(false) }
     var isMoreOptionsOpen by remember { mutableStateOf(false) }
     var isVoiceFilterOpen by remember { mutableStateOf(false) }
+    val reducedMotion = rememberReducedMotionEnabled()
     val useStreamMedia = callState.status == CallStatus.CONNECTED &&
         callState.mediaProviderReady &&
         peekActiveStreamCall() != null
@@ -134,8 +146,8 @@ fun VideoCallScreen(
         // Strictly displayed ONLY after the other caller accepts the call (CallStatus.CONNECTED)
         AnimatedVisibility(
             visible = callState.status == CallStatus.CONNECTED,
-            enter = fadeIn() + slideInHorizontally(),
-            exit = fadeOut() + slideOutHorizontally(),
+            enter = if (reducedMotion) EnterTransition.None else fadeIn() + slideInHorizontally(),
+            exit = if (reducedMotion) ExitTransition.None else fadeOut() + slideOutHorizontally(),
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .statusBarsPadding()
@@ -149,6 +161,14 @@ fun VideoCallScreen(
                 modifier = Modifier
                     .size(width = 105.dp, height = 150.dp)
                     .clip(RoundedCornerShape(16.dp))
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        contentDescription = if (isLocalFullscreen) {
+                            "Switch to remote video fullscreen"
+                        } else {
+                            "Switch to self camera fullscreen"
+                        }
+                    }
                     .clickable {
                         isLocalFullscreen = !isLocalFullscreen
                     }
@@ -220,7 +240,8 @@ fun VideoCallScreen(
             IconButton(
                 onClick = { onEvent(MessagesEvent.EndCall) },
                 modifier = Modifier
-                    .size(42.dp)
+                    .accessibleTouchTarget()
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(Color(0x80181F26))
             ) {
@@ -253,7 +274,8 @@ fun VideoCallScreen(
                         color = Color.Black.copy(alpha = 0.75f),
                         blurRadius = 8f
                     )
-                )
+                ),
+                modifier = Modifier.accessibleHeading()
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
@@ -272,7 +294,12 @@ fun VideoCallScreen(
                         color = Color.Black.copy(alpha = 0.75f),
                         blurRadius = 8f
                     )
-                )
+                ),
+                modifier = if (callState.status != CallStatus.CONNECTED) {
+                    Modifier.accessibleLiveRegion(assertive = false)
+                } else {
+                    Modifier
+                }
             )
 
             if (callState.activeVoiceFilter != VoiceFilterPreset.NATURAL) {
@@ -281,24 +308,27 @@ fun VideoCallScreen(
                     shape = CircleShape,
                     color = Color(0xFFDD2476).copy(alpha = 0.35f),
                     border = androidx.compose.foundation.BorderStroke(0.5.dp, Color(0xFFFF512F)),
-                    modifier = Modifier.clickable { isVoiceFilterOpen = true }
+                    modifier = Modifier
+                        .accessibleTouchTarget(minHeight = 48.dp)
+                        .semantics(mergeDescendants = true) { role = Role.Button }
+                        .clickable { isVoiceFilterOpen = true }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             imageVector = Icons.Default.Person,
                             contentDescription = null,
-                            tint = Color(0xFFFF8DA1),
-                            modifier = Modifier.size(11.dp)
+                            tint = Color(0xFFFFB3C1),
+                            modifier = Modifier.size(12.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "Voice: ${callState.activeVoiceFilter.title}",
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFFFF8DA1)
+                            color = Color(0xFFFFB3C1)
                         )
                     }
                 }
@@ -317,7 +347,8 @@ fun VideoCallScreen(
             IconButton(
                 onClick = { /* Add participant */ },
                 modifier = Modifier
-                    .size(46.dp)
+                    .accessibleTouchTarget()
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(Color(0xB3181F26))
             ) {
@@ -332,7 +363,8 @@ fun VideoCallScreen(
             IconButton(
                 onClick = { onEvent(MessagesEvent.FlipCamera) },
                 modifier = Modifier
-                    .size(46.dp)
+                    .accessibleTouchTarget()
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(Color(0xB3181F26))
             ) {
@@ -378,7 +410,8 @@ fun VideoCallScreen(
                     IconButton(
                         onClick = { isMoreOptionsOpen = true },
                         modifier = Modifier
-                            .size(46.dp)
+                            .accessibleTouchTarget()
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(
                                 if (isMoreOptionsOpen || isVoiceFilterOpen || (callState.activeVoiceFilter != VoiceFilterPreset.NATURAL)) {
@@ -399,9 +432,11 @@ fun VideoCallScreen(
                     IconButton(
                         onClick = { onEvent(MessagesEvent.ToggleSpeaker) },
                         modifier = Modifier
-                            .size(46.dp)
+                            .accessibleTouchTarget()
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(if (callState.isSpeakerOn) Color.White else Color(0x33FFFFFF))
+                            .semantics { stateDescription = if (callState.isSpeakerOn) "On" else "Off" }
                     ) {
                         Icon(
                             imageVector = if (callState.isSpeakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
@@ -414,9 +449,11 @@ fun VideoCallScreen(
                     IconButton(
                         onClick = { onEvent(MessagesEvent.ToggleVideo) },
                         modifier = Modifier
-                            .size(46.dp)
+                            .accessibleTouchTarget()
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(if (callState.isVideoEnabled) Color(0x33FFFFFF) else AlertRed.copy(alpha = 0.85f))
+                            .semantics { stateDescription = if (callState.isVideoEnabled) "On" else "Off" }
                     ) {
                         Icon(
                             imageVector = if (callState.isVideoEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff,
@@ -429,9 +466,11 @@ fun VideoCallScreen(
                     IconButton(
                         onClick = { onEvent(MessagesEvent.ToggleMute) },
                         modifier = Modifier
-                            .size(46.dp)
+                            .accessibleTouchTarget()
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(Color(0x33FFFFFF))
+                            .semantics { stateDescription = if (callState.isMuted) "Muted" else "Unmuted" }
                     ) {
                         Icon(
                             imageVector = if (callState.isMuted) Icons.Default.MicOff else Icons.Default.Mic,

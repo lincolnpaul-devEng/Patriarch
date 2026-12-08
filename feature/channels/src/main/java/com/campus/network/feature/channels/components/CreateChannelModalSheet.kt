@@ -13,15 +13,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Campaign
@@ -49,10 +52,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 
 /**
  * Pixel-Perfect Channel Creation Modal Sheet.
@@ -87,8 +98,10 @@ fun CreateChannelModalSheet(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .accessiblePane("Create Channel")
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 10.dp)
         ) {
@@ -98,25 +111,26 @@ fun CreateChannelModalSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Create Channel",
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFF1E1F22),
-                        letterSpacing = (-0.3).sp
+                        letterSpacing = (-0.3).sp,
+                        modifier = Modifier.accessibleHeading()
                     )
                     Text(
                         text = "in $serverName",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
-                        color = Color(0xFF5C6470)
+                        color = Color(0xFF475569)
                     )
                 }
 
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.accessibleTouchTarget()
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
@@ -225,6 +239,7 @@ fun CreateChannelModalSheet(
                             channelName = input.lowercase().replace(" ", "-").replace(Regex("[^a-z0-9_-]"), "")
                         },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                         textStyle = TextStyle(
                             fontSize = 15.sp,
                             color = Color(0xFF1E1F22),
@@ -235,23 +250,25 @@ fun CreateChannelModalSheet(
                                 Text(
                                     text = "new-channel",
                                     fontSize = 15.sp,
-                                    color = Color(0xFF949BA4)
+                                    color = Color(0xFF475569)
                                 )
                             }
                             innerTextField()
                         },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics { contentDescription = "Channel name" }
                     )
 
                     if (channelName.isNotEmpty()) {
                         IconButton(
                             onClick = { channelName = "" },
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.accessibleTouchTarget()
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
-                                contentDescription = "Clear",
-                                tint = Color(0xFF5C6470),
+                                contentDescription = "Clear channel name",
+                                tint = Color(0xFF475569),
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -282,15 +299,21 @@ fun CreateChannelModalSheet(
                     val isCatSelected = selectedCategory.equals(cat, ignoreCase = true)
                     Surface(
                         shape = RoundedCornerShape(100.dp),
-                        color = if (isCatSelected) Color(0xFF5865F2) else Color(0xFFF2F3F5),
-                        modifier = Modifier.clickable { selectedCategory = cat }
+                        color = if (isCatSelected) Color(0xFF4F46E5) else Color(0xFFF2F3F5),
+                        modifier = Modifier
+                            .accessibleTouchTarget(minHeight = 48.dp)
+                            .selectable(
+                                selected = isCatSelected,
+                                role = Role.RadioButton,
+                                onClick = { selectedCategory = cat }
+                            )
                     ) {
                         Text(
                             text = cat,
                             fontSize = 13.sp,
                             fontWeight = if (isCatSelected) FontWeight.Bold else FontWeight.Medium,
                             color = if (isCatSelected) Color.White else Color(0xFF1E1F22),
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                         )
                     }
                 }
@@ -325,7 +348,7 @@ fun CreateChannelModalSheet(
                         Text(
                             text = "What is this channel for? Set guidelines or discussion topics...",
                             fontSize = 13.5.sp,
-                            color = Color(0xFF949BA4)
+                            color = Color(0xFF475569)
                         )
                     }
                     BasicTextField(
@@ -336,7 +359,9 @@ fun CreateChannelModalSheet(
                             color = Color(0xFF1E1F22),
                             fontWeight = FontWeight.Normal
                         ),
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .semantics { contentDescription = "Channel topic or description" }
                     )
                 }
             }
@@ -406,11 +431,16 @@ private fun ChannelTypeOptionCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .accessibleTouchTarget(minHeight = 52.dp)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .selectable(
+                selected = isSelected,
+                role = Role.RadioButton,
+                onClick = onClick
+            )
             .border(
                 width = if (isSelected) 2.dp else 1.dp,
-                color = if (isSelected) Color(0xFF5865F2) else Color(0xFFE3E5E8),
+                color = if (isSelected) Color(0xFF4F46E5) else Color(0xFFE3E5E8),
                 shape = RoundedCornerShape(14.dp)
             ),
         shape = RoundedCornerShape(14.dp),

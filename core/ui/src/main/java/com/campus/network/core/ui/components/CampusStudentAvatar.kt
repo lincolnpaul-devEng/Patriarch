@@ -13,6 +13,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
@@ -31,9 +34,11 @@ fun CampusStudentAvatar(
     shape: Shape = CircleShape,
     initialsColor: Color = Color(0xFFF1F5F9),
     backgroundColor: Color = Color(0xFF1E293B),
-    fontSize: androidx.compose.ui.unit.TextUnit = 14.sp
+    fontSize: androidx.compose.ui.unit.TextUnit = 14.sp,
+    hideFromAccessibility: Boolean = false
 ) {
-    val initials = fullName.trim()
+    val cleanName = fullName.trim().ifBlank { "Student" }
+    val initials = cleanName
         .split("\\s+".toRegex())
         .take(2)
         .mapNotNull { it.firstOrNull()?.uppercaseChar() }
@@ -45,8 +50,17 @@ fun CampusStudentAvatar(
         avatarUrl.startsWith("content://") || avatarUrl.startsWith("file://")
     )
 
+    val semanticsModifier = if (hideFromAccessibility) {
+        Modifier.clearAndSetSemantics { }
+    } else {
+        Modifier.semantics(mergeDescendants = true) {
+            contentDescription = "$cleanName profile photo"
+        }
+    }
+
     Box(
         modifier = modifier
+            .then(semanticsModifier)
             .clip(shape)
             .background(backgroundColor),
         contentAlignment = Alignment.Center
@@ -54,7 +68,7 @@ fun CampusStudentAvatar(
         if (isRemoteOrLocalUri) {
             SubcomposeAsyncImage(
                 model = avatarUrl,
-                contentDescription = fullName,
+                contentDescription = if (hideFromAccessibility) null else "$cleanName profile photo",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
                 error = {
@@ -68,7 +82,8 @@ fun CampusStudentAvatar(
                             text = initials,
                             color = initialsColor,
                             fontSize = fontSize,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clearAndSetSemantics { }
                         )
                     }
                 }
@@ -78,7 +93,8 @@ fun CampusStudentAvatar(
                 text = initials,
                 color = initialsColor,
                 fontSize = fontSize,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.clearAndSetSemantics { }
             )
         }
     }

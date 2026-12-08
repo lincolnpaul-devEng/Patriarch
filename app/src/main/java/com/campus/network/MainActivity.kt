@@ -8,10 +8,13 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.campus.network.core.ui.notifications.CampusSystemNotificationCenter
 import com.campus.network.core.ui.theme.CampusNetworkTheme
+import com.campus.network.core.ui.theme.CampusThemeController
 import com.campus.network.notifications.CampusNotificationPollManager
 import com.campus.network.ui.MainAppScreen
 import dagger.hilt.android.AndroidEntryPoint
@@ -23,6 +26,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         CampusSystemNotificationCenter.ensureChannelsCreated(this)
+        CampusThemeController.initialize(this)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -35,7 +39,8 @@ class MainActivity : ComponentActivity() {
         val app = application as CampusApplication
 
         setContent {
-            CampusNetworkTheme {
+            val isDarkMode by CampusThemeController.isDarkMode.collectAsState()
+            CampusNetworkTheme(darkTheme = isDarkMode) {
                 MainAppScreen(
                     container = app.container,
                     streamChatEngine = app.streamChatEngine

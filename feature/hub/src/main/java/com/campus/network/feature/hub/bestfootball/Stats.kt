@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,6 +27,10 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -57,8 +62,8 @@ fun RedPanel(
 ) {
     Box(
         modifier = modifier
-            .offset(x = 0.dp, y = translateY.dp)
-            .size(width = 393.dp, height = 920.dp)
+            .offset(x = (-160).dp, y = translateY.dp)
+            .requiredSize(width = 713.dp, height = 1120.dp)
             .background(Red)
     ) {
         // Red dot pattern: radial dots rgba(130,20,0,.20), size 14x14, fading to 0 at 60% height
@@ -84,19 +89,23 @@ fun RedPanel(
             }
         }
 
-        // "ALL ACTiViTiES" button (replaces football "ALL MATCHES")
+        // "ALL ACTiViTiES" button (replaces football "ALL MATCHES"), centered in the 393.dp artboard
         val allMatchesAlpha = (1f - prog * 6f).coerceIn(0f, 1f)
         if (allMatchesAlpha > 0.01f) {
             Box(
                 modifier = Modifier
-                    .offset(x = 0.dp, y = 80.dp)
-                    .size(width = 393.dp, height = 40.dp)
+                    .offset(x = 160.dp, y = 76.dp)
+                    .size(width = 393.dp, height = 48.dp)
                     .graphicsLayer { alpha = allMatchesAlpha }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = onOpenStats
-                    ),
+                    )
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        contentDescription = "Open all campus activities statistics"
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 DText(
@@ -341,6 +350,11 @@ fun StatCardsRow(
                         indication = null
                     ) {
                         onCardClick?.invoke(card)
+                    }
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        val countText = if (card.unreadCount > 0) ", ${card.unreadCount} unread" else ""
+                        contentDescription = "Open message from ${card.name}$countText"
                     }
             ) {
                 // Red fold at top-right (44x30)

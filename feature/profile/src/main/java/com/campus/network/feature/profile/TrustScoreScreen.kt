@@ -40,11 +40,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.campus.network.core.model.StudentProfile
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 
 @Composable
 fun TrustScoreScreen(
@@ -80,7 +83,8 @@ fun TrustScoreScreen(
             IconButton(
                 onClick = onBackClick,
                 modifier = Modifier
-                    .size(38.dp)
+                    .accessibleTouchTarget()
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(Color.White)
             ) {
@@ -99,12 +103,14 @@ fun TrustScoreScreen(
                     text = "Behavioral Trust Score",
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF0F172A)
+                    color = Color(0xFF0F172A),
+                    modifier = Modifier.accessibleHeading()
                 )
                 Text(
                     text = "Algorithmic Campus Reputation & Integrity",
-                    fontSize = 12.sp,
-                    color = Color(0xFF64748B)
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFF1F1233)
                 )
             }
         }
@@ -143,9 +149,9 @@ fun TrustScoreScreen(
                                 )
                                 Text(
                                     text = "OUT OF 100",
-                                    fontSize = 9.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF94A3B8)
+                                    color = Color(0xFFE2E8F0)
                                 )
                             }
                         }
@@ -179,9 +185,9 @@ fun TrustScoreScreen(
 
                         Text(
                             text = tierDesc,
-                            fontSize = 12.5.sp,
-                            color = Color(0xFF94A3B8),
-                            lineHeight = 17.sp,
+                            fontSize = 14.sp,
+                            color = Color(0xFFE2E8F0),
+                            lineHeight = 20.sp,
                             textAlign = TextAlign.Center
                         )
                     }
@@ -194,7 +200,8 @@ fun TrustScoreScreen(
                     text = "Score Factors & Breakdown",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF0F172A)
+                    color = Color(0xFF0F172A),
+                    modifier = Modifier.accessibleHeading()
                 )
             }
 
@@ -250,7 +257,8 @@ fun TrustScoreScreen(
                     text = "Unlocked Campus Privileges",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF0F172A)
+                    color = Color(0xFF0F172A),
+                    modifier = Modifier.accessibleHeading()
                 )
             }
 
@@ -300,7 +308,7 @@ private fun ScoreFactorRow(
     progress: Float,
     description: String
 ) {
-    Column {
+    Column(modifier = Modifier.semantics(mergeDescendants = true) {}) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -323,7 +331,7 @@ private fun ScoreFactorRow(
                 text = valueText,
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFF16A34A)
+                color = Color(0xFF047857)
             )
         }
         Spacer(modifier = Modifier.height(6.dp))
@@ -333,7 +341,7 @@ private fun ScoreFactorRow(
                 .fillMaxWidth()
                 .height(6.dp)
                 .clip(CircleShape),
-            color = Color(0xFF16A34A),
+            color = Color(0xFF047857),
             trackColor = Color(0xFFE2E8F0),
             strokeCap = StrokeCap.Round
         )
@@ -341,7 +349,7 @@ private fun ScoreFactorRow(
         Text(
             text = description,
             fontSize = 12.sp,
-            color = Color(0xFF64748B),
+            color = Color(0xFF475569),
             lineHeight = 16.sp
         )
     }
@@ -354,7 +362,9 @@ private fun PrivilegeRow(
     isUnlocked: Boolean
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {},
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -362,7 +372,7 @@ private fun PrivilegeRow(
             Icon(
                 imageVector = if (isUnlocked) Icons.Default.CheckCircle else Icons.Default.LockOpen,
                 contentDescription = null,
-                tint = if (isUnlocked) Color(0xFF16A34A) else Color(0xFF94A3B8),
+                tint = if (isUnlocked) Color(0xFF047857) else Color(0xFF475569),
                 modifier = Modifier.size(16.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
@@ -377,7 +387,7 @@ private fun PrivilegeRow(
             text = status,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
-            color = if (isUnlocked) Color(0xFF16A34A) else Color(0xFF94A3B8)
+            color = if (isUnlocked) Color(0xFF047857) else Color(0xFF475569)
         )
     }
 }

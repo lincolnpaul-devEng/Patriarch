@@ -167,4 +167,23 @@ class SafeBackNavigationTest {
         )
         assertEquals(SafeBackAction.POP_BACK_STACK, action)
     }
+
+    @Test
+    fun settingsRoute_withProfileUnderneath_popsBackStack_andFallsBackWhenEmpty() {
+        val popAction = resolveSafeBackAction(
+            fromBaseRoute = Screen.Settings.route,
+            currentRoute = Screen.Settings.route,
+            previousRoute = Screen.Profile.route,
+            fallbackRoute = Screen.Profile.route
+        )
+        assertEquals(SafeBackAction.POP_BACK_STACK, popAction)
+
+        val fallbackAction = resolveSafeBackAction(
+            fromBaseRoute = Screen.Settings.route,
+            currentRoute = Screen.Settings.route,
+            previousRoute = null,
+            fallbackRoute = Screen.Profile.route
+        )
+        assertEquals(SafeBackAction.NAVIGATE_FALLBACK, fallbackAction)
+    }
 }

@@ -52,6 +52,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -105,6 +111,7 @@ fun MapboxCampusMapView(
     activeNavigation: ActiveNavigationSession?,
     isMyLocationMode: Boolean,
     hasLocationPermission: Boolean,
+    isLocationEnabled: Boolean = true,
     viewportState: MapViewportState,
     onMapLoaded: () -> Unit,
     onCameraCenterIdle: (GeoCoordinate) -> Unit,
@@ -122,6 +129,8 @@ fun MapboxCampusMapView(
     MapboxMap(
         modifier = modifier,
         mapViewportState = viewportState,
+        scaleBar = {},
+        compass = {},
         style = { MapboxStandardStyle() }
     ) {
         MapEffect(Unit) { mapView ->
@@ -144,13 +153,15 @@ fun MapboxCampusMapView(
             })
         }
 
-        MapEffect(hasLocationPermission) { mapView ->
-            mapView.location.updateSettings {
-                enabled = hasLocationPermission
-                locationPuck = createDefault2DPuck(withBearing = true)
-                puckBearing = PuckBearing.COURSE
-                puckBearingEnabled = true
-                pulsingEnabled = true
+        MapEffect(hasLocationPermission, isLocationEnabled) { mapView ->
+            runCatching {
+                mapView.location.updateSettings {
+                    enabled = hasLocationPermission && isLocationEnabled
+                    locationPuck = createDefault2DPuck(withBearing = true)
+                    puckBearing = PuckBearing.COURSE
+                    puckBearingEnabled = true
+                    pulsingEnabled = true
+                }
             }
         }
 
@@ -247,7 +258,7 @@ fun MapboxCampusMapView(
 }
 
 /**
- * Compact non-scrolling Mapbox card used inside the AR HUD overview arc and EventDetailScreen.
+ * Compact non-scrolling Mapbox card used inside the AR HUD overview arc.
  */
 @Composable
 fun MapboxMiniPreviewMap(
@@ -284,6 +295,8 @@ fun MapboxMiniPreviewMap(
     MapboxMap(
         modifier = modifier,
         mapViewportState = viewportState,
+        scaleBar = {},
+        compass = {},
         style = { MapboxStandardStyle() }
     ) {
         MapEffect(Unit) { mapView ->
@@ -295,11 +308,13 @@ fun MapboxMiniPreviewMap(
 
         MapEffect(userLocation != null) { mapView ->
             if (userLocation != null) {
-                mapView.location.updateSettings {
-                    enabled = true
-                    locationPuck = createDefault2DPuck(withBearing = true)
-                    puckBearing = PuckBearing.COURSE
-                    puckBearingEnabled = true
+                runCatching {
+                    mapView.location.updateSettings {
+                        enabled = true
+                        locationPuck = createDefault2DPuck(withBearing = true)
+                        puckBearing = PuckBearing.COURSE
+                        puckBearingEnabled = true
+                    }
                 }
             }
         }
@@ -321,89 +336,6 @@ fun MapboxMiniPreviewMap(
             }
         ) {
             DestinationBeaconMarker(title = markerTitle ?: "Target")
-        }
-    }
-}
-
-/**
- * Interactive venue picker built on Mapbox Compose for CreateEventDrawerSheet.
- */
-@Composable
-fun MapboxVenuePickerMap(
-    selectedLat: Double,
-    selectedLng: Double,
-    selectedTitle: String,
-    presetVenues: List<Triple<String, Double, Double>>,
-    viewportState: MapViewportState,
-    onMapClick: (Double, Double) -> Unit,
-    onPresetPinClick: (String, Double, Double) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val latestOnClick by rememberUpdatedState(onMapClick)
-
-    MapboxMap(
-        modifier = modifier,
-        mapViewportState = viewportState,
-        style = { MapboxStandardStyle() }
-    ) {
-        MapEffect(Unit) { mapView ->
-            mapView.mapboxMap.addOnMapClickListener { point ->
-                latestOnClick(point.latitude(), point.longitude())
-                true
-            }
-        }
-
-        // Primary selected venue pin
-        ViewAnnotation(
-            options = viewAnnotationOptions {
-                geometry(Point.fromLngLat(selectedLng, selectedLat))
-                annotationAnchor { anchor(ViewAnnotationAnchor.BOTTOM) }
-                allowOverlap(true)
-            }
-        ) {
-            DestinationBeaconMarker(title = selectedTitle)
-        }
-
-        // Other campus landmark quick pins
-        presetVenues.forEach { (name, lat, lng) ->
-            if (lat != selectedLat || lng != selectedLng) {
-                ViewAnnotation(
-                    options = viewAnnotationOptions {
-                        geometry(Point.fromLngLat(lng, lat))
-                        annotationAnchor { anchor(ViewAnnotationAnchor.BOTTOM) }
-                        allowOverlap(true)
-                    }
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color.White.copy(alpha = 0.88f),
-                        border = BorderStroke(1.dp, Color(0xFF94A3B8)),
-                        shadowElevation = 3.dp,
-                        modifier = Modifier.clickable { onPresetPinClick(name, lat, lng) }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.LocationOn,
-                                contentDescription = name,
-                                tint = Color(0xFF007AFF),
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(
-                                text = name,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFF0F172A),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -555,25 +487,35 @@ fun ZenlyFriendMapMarker(
         )
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "ZenlyFriendOrbit_${friendLocation.userId}")
-    val orbitAngleDeg by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 16_000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "OrbitAngleDeg"
-    )
-    val ripplePhase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1_800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "RipplePhase"
-    )
+    val reducedMotion = rememberReducedMotionEnabled()
+    val orbitAngleDeg = if (reducedMotion) {
+        0f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "ZenlyFriendOrbit_${friendLocation.userId}")
+        infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 16_000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "OrbitAngleDeg"
+        ).value
+    }
+    val ripplePhase = if (reducedMotion) {
+        0.5f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "ZenlyFriendRipple_${friendLocation.userId}")
+        infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1_800, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "RipplePhase"
+        ).value
+    }
 
     val outerDiameter: Dp = if (isFocused) 114.dp else 88.dp
     val avatarDiameter: Dp = if (isFocused) 72.dp else 54.dp
@@ -593,7 +535,13 @@ fun ZenlyFriendMapMarker(
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier.clickable(onClick = onClick)
+        modifier = modifier
+            .accessibleTouchTarget()
+            .clickable(onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = "${friendLocation.displayName}, $durationLabel"
+            }
     ) {
         // 1. Live Moving Speedometer Readout above the circular frame ("4 km/h", "6 km/h", "7 km/h")
         if (isMoving) {

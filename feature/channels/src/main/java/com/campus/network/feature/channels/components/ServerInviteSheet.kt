@@ -52,10 +52,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 
 /**
  * Pixel-Perfect Server Invite Sheet.
@@ -89,6 +94,7 @@ fun ServerInviteSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .accessiblePane("Invite Friends")
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 12.dp)
@@ -103,12 +109,13 @@ fun ServerInviteSheet(
                     text = "Invite Friends",
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF1E1F22)
+                    color = Color(0xFF1E1F22),
+                    modifier = Modifier.accessibleHeading()
                 )
 
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.accessibleTouchTarget()
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
@@ -218,10 +225,14 @@ fun ServerInviteSheet(
                             onCopiedFeedback()
                         },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isCopied) Color(0xFF23A55A) else Color(0xFF5865F2)
+                            containerColor = if (isCopied) Color(0xFF047857) else Color(0xFF4F46E5)
                         ),
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.height(36.dp)
+                        modifier = Modifier
+                            .accessibleTouchTarget()
+                            .semantics {
+                                contentDescription = if (isCopied) "Invite link copied" else "Copy invite link"
+                            }
                     ) {
                         if (isCopied) {
                             Icon(

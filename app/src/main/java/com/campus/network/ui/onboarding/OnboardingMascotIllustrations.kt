@@ -16,6 +16,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -33,7 +34,7 @@ fun CampusGuideNotepadIllustration(
 ) {
     Image(
         painter = painterResource(id = R.drawable.mascot_welcome_notepad),
-        contentDescription = "Campus Guide Welcome Mascot",
+        contentDescription = null,
         contentScale = ContentScale.Fit,
         modifier = modifier
     )
@@ -49,7 +50,7 @@ fun CampusGuidePointingAvatar(
 ) {
     Image(
         painter = painterResource(id = R.drawable.mascot_pointing_header),
-        contentDescription = "Campus Guide Pointing Mascot",
+        contentDescription = null,
         contentScale = ContentScale.Fit,
         modifier = modifier
     )
@@ -65,7 +66,7 @@ fun CampusGuideRecommendationScene(
 ) {
     Image(
         painter = painterResource(id = R.drawable.mascot_recommendation_bubbles),
-        contentDescription = "Campus Guide Recommendations Mascot",
+        contentDescription = null,
         contentScale = ContentScale.Fit,
         modifier = modifier
     )
@@ -82,7 +83,7 @@ fun CampusPushNotificationScene(
 ) {
     Image(
         painter = painterResource(id = R.drawable.mascot_push_notifications),
-        contentDescription = "Push Notifications Mascot",
+        contentDescription = null,
         contentScale = ContentScale.Fit,
         modifier = modifier
     )
@@ -99,7 +100,7 @@ fun CampusPersonalizedNewsScene(
 ) {
     Image(
         painter = painterResource(id = R.drawable.mascot_personalized_news),
-        contentDescription = "Personalized Recommendations Mascot",
+        contentDescription = null,
         contentScale = ContentScale.Fit,
         modifier = modifier
     )
@@ -119,6 +120,7 @@ fun CountryFlagVectorBadge(
     val code = countryCode.uppercase()
     Box(
         modifier = modifier
+            .clearAndSetSemantics { }
             .size(width = width, height = height)
             .clip(RoundedCornerShape(3.dp))
             .border(0.75.dp, Color(0xFFD0D5DD), RoundedCornerShape(3.dp)),

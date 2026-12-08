@@ -49,14 +49,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.selection.selectable
 import coil.compose.AsyncImage
 import com.campus.network.core.model.MarketItem
 import com.campus.network.core.model.MicroGig
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import com.campus.network.core.ui.components.HomescreenBackground
 import com.campus.network.core.ui.components.HomescreenInk
 import com.campus.network.feature.hub.HubUiState
@@ -213,21 +220,25 @@ private fun MarketTopBar(
     ) {
         Box(
             modifier = Modifier
-                .size(42.dp)
+                .accessibleTouchTarget()
+                .size(48.dp)
                 .clip(CircleShape)
                 .background(Color.White)
+                .semantics(mergeDescendants = true) { role = Role.Button }
                 .clickable(onClick = onNavigateBack),
             contentAlignment = Alignment.Center
         ) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = HomescreenInk, modifier = Modifier.size(20.dp))
         }
         Spacer(Modifier.width(12.dp))
-        DText(text = "MARKET", size = 30f, color = HomescreenInk, modifier = Modifier.weight(1f))
+        DText(text = "MARKET", size = 30f, color = HomescreenInk, modifier = Modifier.weight(1f).accessibleHeading())
         Box(
             modifier = Modifier
-                .size(42.dp)
+                .accessibleTouchTarget()
+                .size(48.dp)
                 .clip(CircleShape)
                 .background(Color.White)
+                .semantics(mergeDescendants = true) { role = Role.Button }
                 .clickable(onClick = onMySellingClick),
             contentAlignment = Alignment.Center
         ) {
@@ -236,10 +247,12 @@ private fun MarketTopBar(
         Spacer(Modifier.width(10.dp))
         Row(
             modifier = Modifier
+                .accessibleTouchTarget(minHeight = 48.dp)
                 .clip(RoundedCornerShape(21.dp))
                 .background(Color.White)
+                .semantics(mergeDescendants = true) { role = Role.Button }
                 .clickable(onClick = onSellClick)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -272,7 +285,7 @@ private fun MarketSearchField(
                 unfocusedTextColor = HomescreenInk
             ),
             placeholder = {
-                Text("Search market…", color = HomescreenInk.copy(alpha = 0.45f), fontSize = 14.sp)
+                Text("Search market…", color = HomescreenInk.copy(alpha = 0.7f), fontSize = 14.sp)
             },
             leadingIcon = {
                 Icon(Icons.Default.AutoAwesome, null, tint = HomescreenInk, modifier = Modifier.size(18.dp))
@@ -281,16 +294,21 @@ private fun MarketSearchField(
                 if (uiState.isAiLoading) {
                     CircularProgressIndicator(Modifier.size(16.dp), color = HomescreenInk, strokeWidth = 2.dp)
                 } else if (uiState.searchQuery.isNotEmpty()) {
-                    Icon(
-                        Icons.Default.Close, "Clear",
-                        tint = HomescreenInk.copy(alpha = 0.5f),
-                        modifier = Modifier
-                            .size(18.dp)
-                            .clickable(onClick = onClear)
-                    )
+                    androidx.compose.material3.IconButton(
+                        onClick = onClear,
+                        modifier = Modifier.accessibleTouchTarget()
+                    ) {
+                        Icon(
+                            Icons.Default.Close, "Clear search",
+                            tint = HomescreenInk,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             },
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = "Search marketplace listings and gigs" }
         )
         if (uiState.aiSuggestions.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
@@ -390,10 +408,15 @@ private fun MarketplaceContent(
                 val selected = (uiState.filterCategory ?: "All").equals(category, ignoreCase = true)
                 Box(
                     modifier = Modifier
+                        .accessibleTouchTarget(minHeight = 48.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .background(if (selected) HomescreenInk else Color.White)
-                        .clickable { onCategory(if (category == "All") null else category) }
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                        .selectable(
+                            selected = selected,
+                            role = Role.Tab,
+                            onClick = { onCategory(if (category == "All") null else category) }
+                        )
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
                 ) {
                     Text(
                         category,
@@ -416,14 +439,19 @@ private fun MarketplaceContent(
                 val selected = sort == option
                 Box(
                     modifier = Modifier
+                        .accessibleTouchTarget(minHeight = 48.dp)
                         .clip(RoundedCornerShape(18.dp))
-                        .border(1.dp, if (selected) HomescreenInk else HomescreenInk.copy(alpha = 0.25f), RoundedCornerShape(18.dp))
-                        .clickable { sort = option }
-                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                        .border(1.dp, if (selected) HomescreenInk else HomescreenInk.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                        .selectable(
+                            selected = selected,
+                            role = Role.RadioButton,
+                            onClick = { sort = option }
+                        )
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
                 ) {
                     Text(
                         option.label,
-                        color = if (selected) HomescreenInk else HomescreenInk.copy(alpha = 0.65f),
+                        color = HomescreenInk,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -463,6 +491,7 @@ private fun MarketProductCard(item: MarketItem, onClick: () -> Unit) {
         modifier = Modifier
             .clip(RoundedCornerShape(20.dp))
             .background(Color.White)
+            .semantics(mergeDescendants = true) { role = Role.Button }
             .clickable(onClick = onClick)
     ) {
         Box(
@@ -577,6 +606,7 @@ private fun MarketGigCard(gig: MicroGig, onClick: () -> Unit) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
             .background(Color.White)
+            .semantics(mergeDescendants = true) { role = Role.Button }
             .clickable(onClick = onClick)
             .padding(14.dp)
     ) {

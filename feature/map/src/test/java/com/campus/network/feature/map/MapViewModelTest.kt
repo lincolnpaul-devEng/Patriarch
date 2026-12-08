@@ -10,15 +10,12 @@ import com.campus.network.core.model.FriendStatus
 import com.campus.network.core.model.MeetCategory
 import com.campus.network.core.model.PlaceCategory
 import com.campus.network.core.model.StudentProfile
-import com.campus.network.feature.map.events.computePresetStartTimeIso
-import com.campus.network.feature.map.events.formatCoordinateHemisphere
-import com.campus.network.feature.map.events.formatEventDateTime
+import com.campus.network.feature.map.domain.GeoSpatialMath
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.time.Instant
 
 class MapViewModelTest {
 
@@ -115,16 +112,8 @@ class MapViewModelTest {
 
     @Test
     fun `formatCoordinateHemisphere formats southern-western and northern-eastern hemispheres`() {
-        assertEquals("1.3094° S, 36.8122° E", formatCoordinateHemisphere(-1.3094, 36.8122))
-        assertEquals("40.7128° N, 74.0060° W", formatCoordinateHemisphere(40.7128, -74.0060))
-    }
-
-    @Test
-    fun `computePresetStartTimeIso produces valid ISO-8601 instant`() {
-        val iso = computePresetStartTimeIso("Tomorrow, 2:00 PM")
-        val parsed = Instant.parse(iso)
-        assertTrue(parsed.toEpochMilli() > System.currentTimeMillis())
-        assertTrue(formatEventDateTime(iso).startsWith("Tomorrow"))
+        assertEquals("1.3094° S, 36.8122° E", GeoSpatialMath.formatCoordinateHemisphere(-1.3094, 36.8122))
+        assertEquals("40.7128° N, 74.0060° W", GeoSpatialMath.formatCoordinateHemisphere(40.7128, -74.0060))
     }
 
     @Test
@@ -241,5 +230,18 @@ class MapViewModelTest {
                 nowEpochMs = now
             )
         )
+    }
+
+    @Test
+    fun `isValidCoordinate rejects null island non-finite and out-of-range coordinates`() {
+        assertFalse(LiveLocationClient.isValidCoordinate(0.0, 0.0))
+        assertFalse(LiveLocationClient.isValidCoordinate(Double.NaN, 36.8219))
+        assertFalse(LiveLocationClient.isValidCoordinate(1.0, Double.POSITIVE_INFINITY))
+        assertFalse(LiveLocationClient.isValidCoordinate(91.0, 10.0))
+        assertFalse(LiveLocationClient.isValidCoordinate(-1.0, 181.0))
+
+        assertTrue(LiveLocationClient.isValidCoordinate(-1.2921, 36.8219))
+        assertTrue(LiveLocationClient.isValidCoordinate(40.7128, -74.0060))
+        assertTrue(LiveLocationClient.isValidCoordinate(51.5074, -0.1278))
     }
 }

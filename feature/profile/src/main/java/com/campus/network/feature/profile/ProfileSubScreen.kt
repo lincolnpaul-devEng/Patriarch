@@ -6,12 +6,7 @@ package com.campus.network.feature.profile
  */
 enum class ProfileSubScreen {
     NONE,
-    SAVED_BOOKMARKS,
-    CAMPUS_WALLET,
     ACTIVITY_LEDGER,
     TRUST_SCORE,
-    PEER_TRADES,
-    STORAGE_MANAGER,
-    ACADEMIC_PORTFOLIO,
-    RENDEZVOUS_POINTS
+    ACADEMIC_PORTFOLIO
 }

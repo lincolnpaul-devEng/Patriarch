@@ -6,6 +6,7 @@ import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.ui.graphics.vector.ImageVector
 
 /**
@@ -49,7 +50,6 @@ sealed class Screen(
         fun createRoute(target: String, isPhone: Boolean = false): String =
             "verify?target=${java.net.URLEncoder.encode(target, "UTF-8")}&isPhone=$isPhone"
     }
-
 
     data object OnboardingSurvey : Screen(
         route = "onboarding_survey",
@@ -133,6 +133,12 @@ sealed class Screen(
         route = "my_selling",
         title = "My Selling",
         icon = Icons.Default.Home
+    )
+
+    data object Settings : Screen(
+        route = "settings",
+        title = "Settings",
+        icon = Icons.Default.Settings
     )
 
     companion object {

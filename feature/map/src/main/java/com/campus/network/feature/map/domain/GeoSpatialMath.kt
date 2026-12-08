@@ -1,6 +1,7 @@
 package com.campus.network.feature.map.domain
 
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -180,6 +181,12 @@ object GeoSpatialMath {
             val rem = mins % 60
             if (rem == 0) "${hrs}h" else "${hrs}h ${rem}m"
         }
+    }
+
+    fun formatCoordinateHemisphere(latitude: Double, longitude: Double): String {
+        val latDir = if (latitude >= 0) "N" else "S"
+        val lngDir = if (longitude >= 0) "E" else "W"
+        return String.format(Locale.US, "%.4f° %s, %.4f° %s", abs(latitude), latDir, abs(longitude), lngDir)
     }
 
     fun maneuverFromString(modifier: String?, type: String?): ManeuverDirection {

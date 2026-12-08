@@ -50,16 +50,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import com.campus.network.feature.channels.ChannelsEvent
 import com.campus.network.feature.channels.ChannelsUiState
 import com.campus.network.feature.channels.ChannelsViewModel
@@ -117,7 +122,10 @@ fun ChannelProfileScreen(
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBackClick) {
+            IconButton(
+                onClick = onBackClick,
+                modifier = Modifier.accessibleTouchTarget()
+            ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back",
@@ -128,7 +136,10 @@ fun ChannelProfileScreen(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            IconButton(onClick = { /* Search */ }) {
+            IconButton(
+                onClick = { /* Search */ },
+                modifier = Modifier.accessibleTouchTarget()
+            ) {
                 Icon(
                     imageVector = Icons.Default.Search,
                     contentDescription = "Search",
@@ -137,7 +148,10 @@ fun ChannelProfileScreen(
                 )
             }
 
-            IconButton(onClick = { /* Notifications */ }) {
+            IconButton(
+                onClick = { /* Notifications */ },
+                modifier = Modifier.accessibleTouchTarget()
+            ) {
                 Icon(
                     imageVector = Icons.Default.NotificationsNone,
                     contentDescription = "Notifications",
@@ -146,7 +160,10 @@ fun ChannelProfileScreen(
                 )
             }
 
-            IconButton(onClick = { /* Settings */ }) {
+            IconButton(
+                onClick = { /* Settings */ },
+                modifier = Modifier.accessibleTouchTarget()
+            ) {
                 Icon(
                     imageVector = Icons.Default.Settings,
                     contentDescription = "Channel Settings",
@@ -226,18 +243,23 @@ fun ChannelProfileScreen(
                 val isSelected = selectedTab == tabName
                 Column(
                     modifier = Modifier
-                        .clickable {
-                            selectedTab = tabName
-                            viewModel.onEvent(ChannelsEvent.SelectChannelProfileTab(tabName))
-                        }
-                        .padding(vertical = 6.dp),
+                        .accessibleTouchTarget(minHeight = 48.dp)
+                        .selectable(
+                            selected = isSelected,
+                            role = Role.Tab,
+                            onClick = {
+                                selectedTab = tabName
+                                viewModel.onEvent(ChannelsEvent.SelectChannelProfileTab(tabName))
+                            }
+                        )
+                        .padding(horizontal = 6.dp, vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
                         text = tabName,
                         fontSize = 15.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (isSelected) Color(0xFF5865F2) else Color(0xFF5C6470)
+                        color = if (isSelected) Color(0xFF4338CA) else Color(0xFF475569)
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     // Active indicator bar
@@ -246,7 +268,7 @@ fun ChannelProfileScreen(
                             .height(2.5.dp)
                             .width(if (isSelected) 54.dp else 0.dp)
                             .clip(RoundedCornerShape(2.dp))
-                            .background(if (isSelected) Color(0xFF5865F2) else Color.Transparent)
+                            .background(if (isSelected) Color(0xFF4338CA) else Color.Transparent)
                     )
                 }
             }
@@ -335,8 +357,10 @@ private fun MembersTabContent(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .accessibleTouchTarget(minHeight = 56.dp)
                     .height(56.dp)
                     .clip(RoundedCornerShape(12.dp))
+                    .semantics(mergeDescendants = true) { role = Role.Button }
                     .clickable(onClick = onInviteClick),
                 shape = RoundedCornerShape(12.dp),
                 color = Color(0xFFF2F3F5)

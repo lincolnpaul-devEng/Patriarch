@@ -12,10 +12,12 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import coil.Coil
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
+import coil.memory.MemoryCache
 import com.campus.network.core.data.DeltaSyncManager
 import com.campus.network.core.data.SyncWatermarkStore
 import com.campus.network.core.network.StreamChatEngine
@@ -29,8 +31,6 @@ import com.campus.network.notifications.CampusDeltaSyncWorker
 import com.campus.network.notifications.CampusNotificationPollManager
 import com.campus.network.notifications.SyncRetryWorker
 import com.mapbox.common.MapboxOptions
-import com.mapbox.navigation.base.options.NavigationOptions
-import com.mapbox.navigation.core.lifecycle.MapboxNavigationApp
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +55,12 @@ class CampusApplication : Application(), ImageLoaderFactory {
 
     override fun newImageLoader(): ImageLoader {
         return ImageLoader.Builder(this)
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(0.12)
+                    .build()
+            }
+            .allowRgb565(true)
             .components {
                 if (Build.VERSION.SDK_INT >= 28) {
                     add(ImageDecoderDecoder.Factory())
@@ -87,16 +93,11 @@ class CampusApplication : Application(), ImageLoaderFactory {
         // 2. Initialize AppContainer (owns Room Local Cache + app-scoped repositories)
         container = DefaultAppContainer(this)
 
-        // 2b. Initialize Mapbox runtime token & Navigation v3 lifecycle owner
+        // 2b. Set Mapbox runtime access token only; MapboxNavigationApp is initialized lazily in MapScreen
+        // when the user starts walking navigation, keeping 24 MB+ native navigation libs out of cold-start RAM.
         if (BuildConfig.MAPBOX_ACCESS_TOKEN.isNotBlank()) {
             runCatching {
                 MapboxOptions.accessToken = BuildConfig.MAPBOX_ACCESS_TOKEN
-                if (!MapboxNavigationApp.isSetup()) {
-                    MapboxNavigationApp.setup {
-                        NavigationOptions.Builder(this).build()
-                    }
-                }
-                MapboxNavigationApp.attachAllActivities(this)
             }
         }
 
@@ -167,5 +168,17 @@ class CampusApplication : Application(), ImageLoaderFactory {
             }
         }
         cm.registerDefaultNetworkCallback(callback)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW || level >= TRIM_MEMORY_UI_HIDDEN) {
+            runCatching { Coil.imageLoader(this).memoryCache?.clear() }
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        runCatching { Coil.imageLoader(this).memoryCache?.clear() }
     }
 }

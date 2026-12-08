@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -61,9 +63,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import com.campus.network.feature.channels.ServerItem
 
 /**
@@ -159,6 +166,7 @@ fun ServerProfileDrawer(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .accessiblePane("${server.name} Server Menu")
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 4.dp)
                 .navigationBarsPadding(),
@@ -299,6 +307,8 @@ fun ServerProfileDrawer(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .weight(1f)
+                            .accessibleTouchTarget(minHeight = 56.dp)
+                            .semantics(mergeDescendants = true) { role = Role.Button }
                             .clickable { showBoostsDialog = true }
                     ) {
                         Surface(
@@ -309,8 +319,8 @@ fun ServerProfileDrawer(
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Default.Diamond,
-                                    contentDescription = "Boosts",
-                                    tint = Color(0xFFEC4899),
+                                    contentDescription = null,
+                                    tint = Color(0xFFBE185D),
                                     modifier = Modifier.size(24.dp)
                                 )
                             }
@@ -329,6 +339,8 @@ fun ServerProfileDrawer(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .weight(1f)
+                            .accessibleTouchTarget(minHeight = 56.dp)
+                            .semantics(mergeDescendants = true) { role = Role.Button }
                             .clickable(onClick = onInviteClick)
                     ) {
                         Surface(
@@ -339,7 +351,7 @@ fun ServerProfileDrawer(
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Default.PersonAdd,
-                                    contentDescription = "Invite",
+                                    contentDescription = null,
                                     tint = Color(0xFF1E1F22),
                                     modifier = Modifier.size(24.dp)
                                 )
@@ -359,6 +371,8 @@ fun ServerProfileDrawer(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .weight(1f)
+                            .accessibleTouchTarget(minHeight = 56.dp)
+                            .semantics(mergeDescendants = true) { role = Role.Button }
                             .clickable { showNotificationsDialog = true }
                     ) {
                         Surface(
@@ -369,7 +383,7 @@ fun ServerProfileDrawer(
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Default.Notifications,
-                                    contentDescription = "Notifications",
+                                    contentDescription = null,
                                     tint = Color(0xFF1E1F22),
                                     modifier = Modifier.size(24.dp)
                                 )
@@ -601,6 +615,12 @@ fun ServerProfileDrawer(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .accessibleTouchTarget(minHeight = 48.dp)
+                                .toggleable(
+                                    value = showAllChannels,
+                                    role = Role.Switch,
+                                    onValueChange = { showAllChannels = it }
+                                )
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -613,10 +633,10 @@ fun ServerProfileDrawer(
                             )
                             Switch(
                                 checked = showAllChannels,
-                                onCheckedChange = { showAllChannels = it },
+                                onCheckedChange = null,
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = Color.White,
-                                    checkedTrackColor = Color(0xFF5865F2)
+                                    checkedTrackColor = Color(0xFF4F46E5)
                                 )
                             )
                         }
@@ -627,6 +647,12 @@ fun ServerProfileDrawer(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .accessibleTouchTarget(minHeight = 48.dp)
+                                .toggleable(
+                                    value = hideMutedChannels,
+                                    role = Role.Switch,
+                                    onValueChange = { hideMutedChannels = it }
+                                )
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -639,10 +665,10 @@ fun ServerProfileDrawer(
                             )
                             Switch(
                                 checked = hideMutedChannels,
-                                onCheckedChange = { hideMutedChannels = it },
+                                onCheckedChange = null,
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = Color.White,
-                                    checkedTrackColor = Color(0xFF5865F2)
+                                    checkedTrackColor = Color(0xFF4F46E5)
                                 )
                             )
                         }
@@ -653,6 +679,12 @@ fun ServerProfileDrawer(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .accessibleTouchTarget(minHeight = 48.dp)
+                                .toggleable(
+                                    value = allowDirectMessages,
+                                    role = Role.Switch,
+                                    onValueChange = { allowDirectMessages = it }
+                                )
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -666,15 +698,15 @@ fun ServerProfileDrawer(
                                 Text(
                                     text = "Anyone in the server can message you",
                                     fontSize = 12.sp,
-                                    color = Color(0xFF5C6470)
+                                    color = Color(0xFF475569)
                                 )
                             }
                             Switch(
                                 checked = allowDirectMessages,
-                                onCheckedChange = { allowDirectMessages = it },
+                                onCheckedChange = null,
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = Color.White,
-                                    checkedTrackColor = Color(0xFF5865F2)
+                                    checkedTrackColor = Color(0xFF4F46E5)
                                 )
                             )
                         }
@@ -685,6 +717,12 @@ fun ServerProfileDrawer(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .accessibleTouchTarget(minHeight = 48.dp)
+                                .toggleable(
+                                    value = allowMessageRequests,
+                                    role = Role.Switch,
+                                    onValueChange = { allowMessageRequests = it }
+                                )
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -826,15 +864,20 @@ fun ServerProfileDrawer(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { selectedNotificationSetting = option }
+                                .accessibleTouchTarget(minHeight = 48.dp)
+                                .selectable(
+                                    selected = (selectedNotificationSetting == option),
+                                    role = Role.RadioButton,
+                                    onClick = { selectedNotificationSetting = option }
+                                )
                                 .padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             RadioButton(
                                 selected = (selectedNotificationSetting == option),
-                                onClick = { selectedNotificationSetting = option },
-                                colors = RadioButtonDefaults.colors(selectedColor = Color(0xFF5865F2))
+                                onClick = null,
+                                colors = RadioButtonDefaults.colors(selectedColor = Color(0xFF4F46E5))
                             )
                             Text(
                                 text = option,
@@ -888,15 +931,20 @@ fun ServerProfileDrawer(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { selectedReportReason = reason }
+                                .accessibleTouchTarget(minHeight = 48.dp)
+                                .selectable(
+                                    selected = (selectedReportReason == reason),
+                                    role = Role.RadioButton,
+                                    onClick = { selectedReportReason = reason }
+                                )
                                 .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             RadioButton(
                                 selected = (selectedReportReason == reason),
-                                onClick = { selectedReportReason = reason },
-                                colors = RadioButtonDefaults.colors(selectedColor = Color(0xFFDA373C))
+                                onClick = null,
+                                colors = RadioButtonDefaults.colors(selectedColor = Color(0xFFDC2626))
                             )
                             Text(
                                 text = reason,

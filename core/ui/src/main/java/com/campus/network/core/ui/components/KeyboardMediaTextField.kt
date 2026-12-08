@@ -33,6 +33,7 @@ fun KeyboardMediaTextField(
     onMediaReceived: (Uri) -> Unit,
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
+    accessibleLabel: String = hint,
     onFocusRequested: () -> Unit = {}
 ) {
     val currentOnValueChange by rememberUpdatedState(onValueChange)
@@ -51,10 +52,11 @@ fun KeyboardMediaTextField(
                 background = null
                 setPadding(0, 0, 0, 0)
                 gravity = Gravity.CENTER_VERTICAL
-                setTextColor(Color.parseColor("#0F172A"))
-                setHintTextColor(Color.parseColor("#94A3B8"))
+                setTextColor(Color.parseColor("#0B0612"))
+                setHintTextColor(Color.parseColor("#475569"))
                 this.hint = hint
-                textSize = 15f
+                this.contentDescription = accessibleLabel.ifBlank { hint }
+                textSize = 15.5f
                 isSingleLine = true
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                 imeOptions = EditorInfo.IME_ACTION_SEND
@@ -78,9 +80,9 @@ fun KeyboardMediaTextField(
                     triggerFocusAndKeyboard()
                 }
 
-                setOnTouchListener { _, event ->
+                setOnTouchListener { v, event ->
                     if (event.action == MotionEvent.ACTION_UP) {
-                        triggerFocusAndKeyboard()
+                        v.performClick()
                     }
                     false
                 }
@@ -143,6 +145,10 @@ fun KeyboardMediaTextField(
             }
             if (editText.hint != hint) {
                 editText.hint = hint
+            }
+            val resolvedDesc = accessibleLabel.ifBlank { hint }
+            if (editText.contentDescription != resolvedDesc) {
+                editText.contentDescription = resolvedDesc
             }
         }
     )

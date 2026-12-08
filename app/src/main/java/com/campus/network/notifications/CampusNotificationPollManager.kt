@@ -171,10 +171,17 @@ object CampusNotificationPollManager {
         }
     }
 
-    private fun pollSupabaseNotificationsTable(context: Context): Boolean {
+    private suspend fun pollSupabaseNotificationsTable(context: Context): Boolean {
         val supabaseUrl = BuildConfig.SUPABASE_URL
         val supabaseKey = BuildConfig.SUPABASE_ANON_KEY
         if (supabaseUrl.isBlank() || supabaseKey.isBlank()) return false
+
+        val jwt = runCatching {
+            com.campus.network.core.network.SupabaseSessionStore.validAccessToken(
+                supabaseUrl = supabaseUrl,
+                anonKey = supabaseKey
+            )
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: return false
 
         return runCatching {
             val prefs = context.getSharedPreferences(PREFS_POLL, Context.MODE_PRIVATE)
@@ -216,7 +223,7 @@ object CampusNotificationPollManager {
                         "&order=created_at.desc&limit=8$recipientFilter$deltaFilter"
                 )
                 .addHeader("apikey", supabaseKey)
-                .addHeader("Authorization", "Bearer $supabaseKey")
+                .addHeader("Authorization", "Bearer $jwt")
                 .get()
 
             if (!lastEtag.isNullOrBlank()) {

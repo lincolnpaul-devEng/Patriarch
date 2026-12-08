@@ -119,6 +119,23 @@ class SupabaseSdkClientProvider(
         }
     }
 
+    /**
+     * Ensures the Supabase Auth plugin holds an active non-expired session before
+     * authenticated PostgREST writes (crucial right after cold start or low-memory restart).
+     */
+    suspend fun ensureSessionLoaded() = withContext(ioDispatcher) {
+        val freshToken = runCatching {
+            SupabaseSessionStore.validAccessToken(supabaseUrl = supabaseUrl, anonKey = supabaseKey)
+        }.getOrElse {
+            SupabaseSessionStore.accessToken()
+        } ?: return@withContext
+        val refreshToken = SupabaseSessionStore.session()?.optString("refresh_token")
+        val currentSdkToken = supabase.auth.currentSessionOrNull()?.accessToken
+        if (currentSdkToken != freshToken) {
+            syncSession(freshToken, refreshToken)
+        }
+    }
+
     /** Drops the in-memory SDK session (no network). The store owns persistence. */
     suspend fun clearSession() = withContext(ioDispatcher) {
         runCatching { supabase.auth.clearSession() }
@@ -189,6 +206,9 @@ class SupabaseSdkClientProvider(
         /** Brings the SDK session in lock-step with the encrypted store. */
         suspend fun syncSession(accessToken: String, refreshToken: String?) =
             instance.syncSession(accessToken, refreshToken)
+
+        /** Ensures the SDK Auth plugin holds the active valid JWT before remote writes. */
+        suspend fun ensureSessionLoaded() = instance.ensureSessionLoaded()
 
         /** Drops the in-memory SDK session without network calls. */
         suspend fun clearSession() = instance.clearSession()

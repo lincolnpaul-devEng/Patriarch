@@ -2,7 +2,6 @@ package com.campus.network
 
 import android.content.Context
 import com.campus.network.core.data.AcademicChannelsRepository
-import com.campus.network.core.data.CampusEventsRepository
 import com.campus.network.core.data.CampusHubRepository
 import com.campus.network.core.data.CampusInboxNotifier
 import com.campus.network.core.data.CampusStatsRepository
@@ -12,6 +11,7 @@ import com.campus.network.core.data.LiveLocationRepository
 import com.campus.network.core.data.LiveStreamRealtimeCoordinator
 import com.campus.network.core.data.LiveStreamRepository
 import com.campus.network.core.data.MapRealtimeCoordinator
+import com.campus.network.core.data.MoodCheckInRepository
 import com.campus.network.core.data.PlacesRepository
 import com.campus.network.core.data.ServerChannelChatRepository
 import com.campus.network.core.data.ServerRepository
@@ -36,12 +36,12 @@ interface AppContainer {
     val serverChannelChatRepository: ServerChannelChatRepository
     val flashMeetRepository: FlashMeetRepository
     val placesRepository: PlacesRepository
-    val campusEventsRepository: CampusEventsRepository
     val liveLocationRepository: LiveLocationRepository
     val campusInboxNotifier: CampusInboxNotifier
     val mapRealtimeCoordinator: MapRealtimeCoordinator
     val liveStreamRepository: LiveStreamRepository
     val liveStreamRealtimeCoordinator: LiveStreamRealtimeCoordinator
+    val moodCheckInRepository: MoodCheckInRepository
     val deltaSyncManager: DeltaSyncManager
 }
 
@@ -109,13 +109,6 @@ class DefaultAppContainer(private val context: Context) : AppContainer {
         )
     }
 
-    override val campusEventsRepository: CampusEventsRepository by lazy {
-        CampusEventsRepository(
-            database = database,
-            supabase = supabaseClient
-        )
-    }
-
     override val liveLocationRepository: LiveLocationRepository by lazy {
         LiveLocationRepository(
             supabase = supabaseClient,
@@ -133,7 +126,6 @@ class DefaultAppContainer(private val context: Context) : AppContainer {
         MapRealtimeCoordinator(
             liveLocationRepository = liveLocationRepository,
             flashMeetRepository = flashMeetRepository,
-            campusEventsRepository = campusEventsRepository,
             placesRepository = placesRepository
         )
     }
@@ -149,6 +141,10 @@ class DefaultAppContainer(private val context: Context) : AppContainer {
         LiveStreamRealtimeCoordinator(
             liveStreamRepository = liveStreamRepository
         )
+    }
+
+    override val moodCheckInRepository: MoodCheckInRepository by lazy {
+        MoodCheckInRepository(supabase = supabaseClient)
     }
 
     override val deltaSyncManager: DeltaSyncManager by lazy {

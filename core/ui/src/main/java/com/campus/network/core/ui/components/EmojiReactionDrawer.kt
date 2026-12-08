@@ -47,6 +47,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -55,6 +60,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.emoji2.emojipicker.EmojiPickerView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.campus.network.core.ui.accessibility.accessibleFocusIndicator
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -177,6 +185,7 @@ fun HybridEmojiReactionDrawer(
             .fillMaxWidth()
             .height(340.dp)
             .background(HomescreenOrange)
+            .accessiblePane("Emoji and GIF picker")
             .navigationBarsPadding()
     ) {
         HorizontalDivider(thickness = 0.8.dp, color = Color(0xFFE2E8F0))
@@ -283,51 +292,66 @@ private fun GiphyPanel(
                 .padding(horizontal = 14.dp, vertical = 6.dp),
             shape = RoundedCornerShape(10.dp),
             color = Color(0xFFF8FAFC),
-            border = BorderStroke(1.dp, Color(0xFFE2E8F0))
+            border = BorderStroke(1.2.dp, Color(0xFF475569))
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
                     imageVector = Icons.Default.Search,
-                    contentDescription = "Search GIFs",
-                    tint = Color(0xFF64748B),
+                    contentDescription = null,
+                    tint = Color(0xFF334155),
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                BasicTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        fontSize = 13.5.sp,
-                        color = Color(0xFF1E293B),
-                        fontWeight = FontWeight.Normal
-                    ),
-                    decorationBox = { innerTextField ->
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = "Search GIPHY...",
-                                fontSize = 13.5.sp,
-                                color = Color(0xFF94A3B8)
-                            )
-                        }
-                        innerTextField()
-                    }
-                )
-                if (searchQuery.isNotEmpty()) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Clear search",
-                        tint = Color(0xFF94A3B8),
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clickable { searchQuery = "" }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Search GIPHY",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF334155)
                     )
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = "Search GIPHY GIFs" },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            fontSize = 14.5.sp,
+                            color = Color(0xFF0B0612),
+                            fontWeight = FontWeight.Normal
+                        ),
+                        decorationBox = { innerTextField ->
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = "Type a GIF keyword...",
+                                    fontSize = 14.sp,
+                                    color = Color(0xFF475569)
+                                )
+                            }
+                            innerTextField()
+                        }
+                    )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .accessibleTouchTarget()
+                            .clickable(onClickLabel = "Clear GIF search") { searchQuery = "" },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Clear search",
+                            tint = Color(0xFF0B0612),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }
@@ -354,8 +378,9 @@ private fun GiphyPanel(
             ) {
                 Text(
                     text = if (searchQuery.isBlank()) "No trending GIFs found" else "No GIFs found for \"$searchQuery\"",
-                    fontSize = 13.sp,
-                    color = Color(0xFF94A3B8)
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFF0B0612)
                 )
             }
         } else {
@@ -375,7 +400,15 @@ private fun GiphyPanel(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(115.dp)
-                            .clickable { onGifPicked(gif) }
+                            .accessibleFocusIndicator()
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "Send GIF: ${gif.title.ifBlank { "Reaction GIF" }}",
+                                onClick = { onGifPicked(gif) }
+                            )
+                            .semantics {
+                                contentDescription = gif.title.ifBlank { "GIF option" }
+                            }
                     ) {
                         AsyncImage(
                             model = ImageRequest.Builder(LocalContext.current)
@@ -403,31 +436,36 @@ private fun EmojiTabPill(
 ) {
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = if (isSelected) Color(0xFF007AFF) else Color(0xFFF1F5F9),
-        border = BorderStroke(1.dp, if (isSelected) Color(0xFF007AFF) else Color(0xFFE2E8F0)),
+        color = if (isSelected) Color(0xFF014784) else Color(0xFFF1F5F9),
+        border = BorderStroke(1.dp, if (isSelected) Color(0xFF014784) else Color(0xFF64748B)),
         modifier = modifier
-            .height(32.dp)
-            .clickable(onClick = onClick)
+            .accessibleTouchTarget(minHeight = 48.dp)
+            .accessibleFocusIndicator(shape = RoundedCornerShape(20.dp))
+            .clickable(role = Role.Tab, onClick = onClick)
+            .semantics {
+                selected = isSelected
+                role = Role.Tab
+            }
     ) {
         Row(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 10.dp),
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (isSelected) Color.White else Color(0xFF64748B),
+                tint = if (isSelected) Color.White else Color(0xFF334155),
                 modifier = Modifier.size(16.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = title,
-                fontSize = 12.5.sp,
-                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (isSelected) Color.White else Color(0xFF334155)
+                fontSize = 13.sp,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                color = if (isSelected) Color.White else Color(0xFF0B0612)
             )
         }
     }

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -52,12 +54,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.campus.network.core.model.ServerRule
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 
 /**
  * Pixel-Perfect Server Rules & Code of Conduct Management Sheet.
@@ -93,8 +101,10 @@ fun ServerRulesSheet(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .accessiblePane("Server Rules")
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 10.dp)
         ) {
@@ -117,8 +127,8 @@ fun ServerRulesSheet(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Shield,
-                            contentDescription = "Rules",
-                            tint = Color(0xFF5865F2),
+                            contentDescription = null,
+                            tint = Color(0xFF4338CA),
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -127,17 +137,18 @@ fun ServerRulesSheet(
                         text = "Server Rules",
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF1E1F22)
+                        color = Color(0xFF1E1F22),
+                        modifier = Modifier.accessibleHeading()
                     )
                 }
 
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.accessibleTouchTarget()
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = "Close",
+                        contentDescription = "Close rules sheet",
                         tint = Color(0xFF1E1F22),
                         modifier = Modifier.size(22.dp)
                     )
@@ -263,11 +274,15 @@ fun ServerRulesSheet(
                                     value = newRuleTitle,
                                     onValueChange = { newRuleTitle = it },
                                     singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                                     textStyle = TextStyle(
                                         fontSize = 14.5.sp,
                                         color = Color(0xFF1E1F22),
                                         fontWeight = FontWeight.Medium
                                     ),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .semantics { contentDescription = "New rule title" },
                                     decorationBox = { innerTextField ->
                                         Box(
                                             modifier = Modifier
@@ -279,7 +294,7 @@ fun ServerRulesSheet(
                                                 Text(
                                                     text = "e.g. Keep Discussions Course-Relevant",
                                                     fontSize = 14.sp,
-                                                    color = Color(0xFF949BA4)
+                                                    color = Color(0xFF475569)
                                                 )
                                             }
                                             innerTextField()
@@ -294,7 +309,7 @@ fun ServerRulesSheet(
                                 text = "RULE DETAILS & GUIDELINES",
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF4E5058)
+                                color = Color(0xFF334155)
                             )
 
                             Spacer(modifier = Modifier.height(4.dp))
@@ -314,6 +329,9 @@ fun ServerRulesSheet(
                                         color = Color(0xFF1E1F22),
                                         fontWeight = FontWeight.Normal
                                     ),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .semantics { contentDescription = "Rule details and guidelines" },
                                     decorationBox = { innerTextField ->
                                         Box(
                                             modifier = Modifier
@@ -324,7 +342,7 @@ fun ServerRulesSheet(
                                                 Text(
                                                     text = "Explain the expectation or policy clearly for all members...",
                                                     fontSize = 13.sp,
-                                                    color = Color(0xFF949BA4)
+                                                    color = Color(0xFF475569)
                                                 )
                                             }
                                             innerTextField()
@@ -465,12 +483,12 @@ private fun RuleCard(
                 if (canDelete) {
                     IconButton(
                         onClick = onDelete,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.accessibleTouchTarget()
                     ) {
                         Icon(
                             imageVector = Icons.Default.DeleteOutline,
-                            contentDescription = "Delete Rule",
-                            tint = Color(0xFFE11D48),
+                            contentDescription = "Delete rule $ruleNumber: $title",
+                            tint = Color(0xFFBE123C),
                             modifier = Modifier.size(18.dp)
                         )
                     }

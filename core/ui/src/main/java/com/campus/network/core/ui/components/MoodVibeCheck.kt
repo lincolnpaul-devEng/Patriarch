@@ -41,9 +41,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -72,15 +74,33 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.campus.network.core.ui.R
+import com.campus.network.core.ui.accessibility.accessibleFocusIndicator
+import com.campus.network.core.ui.accessibility.accessibleLiveRegion
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import com.campus.network.core.ui.accessibility.decorativeMedia
+import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.Locale
 import kotlin.math.roundToInt
 
 // =====================================================================
@@ -89,28 +109,99 @@ import kotlin.math.roundToInt
 
 enum class MoodSource { MAP, LIVE_ROOM, GO_LIVE, LIVE_FEED, PROFILE }
 
+data class MoodSnapshot(
+    val score: Float,
+    val label: String,
+    val timestampEpochMs: Long
+)
+
 /**
  * Queues the "What's your vibe today?" check-in when a user finishes a meaningful session.
- * Throttled by a cooldown so it feels like a moment, not nagging.
+ * Scoped per signed-in user, opt-outable, and backed by reactive StateFlows.
  */
 object MoodCheckIn {
     private const val PREFS = "campus_mood_check_in"
-    private const val KEY_LAST_SHOWN = "last_shown_ms"
-    private const val KEY_HISTORY = "history"
-    private const val MAX_HISTORY = 60
+    private const val KEY_AUTO_PROMPT_ENABLED = "auto_prompt_enabled"
+    private const val MAX_HISTORY = 30
 
-    var cooldownMs: Long = 4L * 60 * 60 * 1000
+    var cooldownMs: Long = 6L * 60 * 60 * 1000
+
+    private var activeUserKey: String = ""
 
     private val _pending = MutableStateFlow<MoodSource?>(null)
-    val pending: StateFlow<MoodSource?> = _pending
+    val pending: StateFlow<MoodSource?> = _pending.asStateFlow()
+
+    private val _latestMood = MutableStateFlow<MoodSnapshot?>(null)
+    val latestMood: StateFlow<MoodSnapshot?> = _latestMood.asStateFlow()
+
+    private val _recentHistory = MutableStateFlow<List<MoodSnapshot>>(emptyList())
+    val recentHistory: StateFlow<List<MoodSnapshot>> = _recentHistory.asStateFlow()
+
+    private val _autoPromptEnabled = MutableStateFlow(true)
+    val autoPromptEnabled: StateFlow<Boolean> = _autoPromptEnabled.asStateFlow()
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    private fun sanitizeUserKey(userId: String): String =
+        userId.trim().lowercase(Locale.US).replace(Regex("[^a-z0-9._-]"), "_")
+
+    private fun lastShownKey(uid: String) = "last_shown_$uid"
+    private fun historyKey(uid: String) = "history_$uid"
+
+    fun setActiveUser(context: Context, userId: String) {
+        val clean = sanitizeUserKey(userId)
+        activeUserKey = clean
+        _autoPromptEnabled.value = isAutoPromptEnabled(context)
+        if (clean.isBlank()) {
+            _latestMood.value = null
+            _recentHistory.value = emptyList()
+            _pending.value = null
+            return
+        }
+        val history = readHistory(context, clean)
+        _recentHistory.value = history
+        _latestMood.value = history.lastOrNull()
+    }
+
+    fun clearActiveUser() {
+        activeUserKey = ""
+        _pending.value = null
+        _latestMood.value = null
+        _recentHistory.value = emptyList()
+    }
+
+    fun isAutoPromptEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AUTO_PROMPT_ENABLED, true)
+
+    fun setAutoPromptEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTO_PROMPT_ENABLED, enabled).apply()
+        _autoPromptEnabled.value = enabled
+        if (!enabled) {
+            _pending.value = null
+        }
+    }
+
+    fun hydrateFromRemote(context: Context, userId: String, snapshots: List<MoodSnapshot>) {
+        val clean = sanitizeUserKey(userId)
+        if (clean.isBlank()) return
+        val ordered = snapshots
+            .sortedBy { it.timestampEpochMs }
+            .takeLast(MAX_HISTORY)
+        writeHistory(context, clean, ordered)
+        if (activeUserKey == clean || activeUserKey.isBlank()) {
+            activeUserKey = clean
+            _recentHistory.value = ordered
+            _latestMood.value = ordered.lastOrNull()
+        }
+    }
+
     fun request(context: Context, source: MoodSource, force: Boolean = false) {
-        if (_pending.value != null) return
+        val uid = activeUserKey
+        if (uid.isBlank() || _pending.value != null) return
+        if (!force && !isAutoPromptEnabled(context)) return
         if (!force) {
-            val last = prefs(context).getLong(KEY_LAST_SHOWN, 0L)
+            val last = prefs(context).getLong(lastShownKey(uid), 0L)
             if (System.currentTimeMillis() - last < cooldownMs) return
         }
         _pending.value = source
@@ -120,21 +211,25 @@ object MoodCheckIn {
         _pending.value = source
     }
 
+    fun labelForMood(mood: Float): String {
+        val m = mood.coerceIn(0f, 1f)
+        return when {
+            m < 0.25f -> "Not great"
+            m < 0.50f -> "Hanging in"
+            m < 0.75f -> "Good vibes"
+            else -> "Amazing"
+        }
+    }
+
     fun getLatestMood(context: Context): Float? {
-        val p = prefs(context)
-        val lines = p.getString(KEY_HISTORY, "").orEmpty().lines().filter { it.isNotBlank() }
-        val lastLine = lines.lastOrNull() ?: return null
-        return lastLine.split("|").getOrNull(2)?.toFloatOrNull()
+        _latestMood.value?.score?.let { return it }
+        val uid = activeUserKey.ifBlank { return null }
+        return readHistory(context, uid).lastOrNull()?.score
     }
 
     fun getLatestMoodLabel(context: Context): String {
         val mood = getLatestMood(context) ?: return "Tap to check in"
-        return when {
-            mood < 0.25f -> "Not great"
-            mood < 0.50f -> "Hanging in"
-            mood < 0.75f -> "Good vibes"
-            else -> "Amazing"
-        }
+        return labelForMood(mood)
     }
 
     fun getMascotDrawableForMood(mood: Float?): Int {
@@ -144,20 +239,59 @@ object MoodCheckIn {
     }
 
     internal fun markShown(context: Context) {
-        prefs(context).edit().putLong(KEY_LAST_SHOWN, System.currentTimeMillis()).apply()
+        val uid = activeUserKey.ifBlank { return }
+        prefs(context).edit().putLong(lastShownKey(uid), System.currentTimeMillis()).apply()
     }
 
     internal fun dismiss() {
         _pending.value = null
     }
 
-    /** Stored as "epochMs|SOURCE|value" lines, newest last. */
+    /** Stored per active user as "epochMs|SOURCE|value" lines, chronological (newest last). */
     internal fun record(context: Context, source: MoodSource, value: Float) {
-        val p = prefs(context)
-        val lines = p.getString(KEY_HISTORY, "").orEmpty().lines().filter { it.isNotBlank() }
-        val updated = (lines + "${System.currentTimeMillis()}|${source.name}|${"%.2f".format(value)}")
-            .takeLast(MAX_HISTORY)
-        p.edit().putString(KEY_HISTORY, updated.joinToString("\n")).apply()
+        val clamped = value.coerceIn(0f, 1f)
+        val nowMs = System.currentTimeMillis()
+        val snap = MoodSnapshot(
+            score = clamped,
+            label = labelForMood(clamped),
+            timestampEpochMs = nowMs
+        )
+        val uid = activeUserKey
+        if (uid.isNotBlank()) {
+            val existing = readHistory(context, uid)
+            val updated = (existing + snap).takeLast(MAX_HISTORY)
+            writeHistory(context, uid, updated, sourceTag = source.name)
+            _recentHistory.value = updated
+        } else {
+            _recentHistory.value = (_recentHistory.value + snap).takeLast(MAX_HISTORY)
+        }
+        _latestMood.value = snap
+    }
+
+    private fun readHistory(context: Context, uid: String): List<MoodSnapshot> {
+        val lines = prefs(context).getString(historyKey(uid), "").orEmpty().lines().filter { it.isNotBlank() }
+        return lines.mapNotNull { line ->
+            val parts = line.split("|")
+            val ts = parts.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
+            val score = parts.getOrNull(2)?.toFloatOrNull()?.coerceIn(0f, 1f) ?: return@mapNotNull null
+            MoodSnapshot(
+                score = score,
+                label = labelForMood(score),
+                timestampEpochMs = ts
+            )
+        }.sortedBy { it.timestampEpochMs }.takeLast(MAX_HISTORY)
+    }
+
+    private fun writeHistory(
+        context: Context,
+        uid: String,
+        snapshots: List<MoodSnapshot>,
+        sourceTag: String = "SYNC"
+    ) {
+        val encoded = snapshots.takeLast(MAX_HISTORY).joinToString("\n") { s ->
+            "${s.timestampEpochMs}|$sourceTag|${String.format(Locale.US, "%.2f", s.score)}"
+        }
+        prefs(context).edit().putString(historyKey(uid), encoded).apply()
     }
 }
 
@@ -169,7 +303,7 @@ object MoodCheckIn {
 fun MoodSessionTracker(
     source: MoodSource,
     isActive: Boolean = true,
-    minDwellMs: Long = 20_000L
+    minDwellMs: Long = 30_000L
 ) {
     val context = LocalContext.current
     DisposableEffect(isActive) {
@@ -182,20 +316,38 @@ fun MoodSessionTracker(
     }
 }
 
-/** App-level host. [canPresent] is false while the user is inside an immersive screen. */
+/**
+ * App-level host. [canPresent] is false while the user is inside an immersive or unauthenticated screen.
+ * [onSaveMood] must confirm with the remote database before dismissing cleanly.
+ */
 @Composable
-fun MoodCheckInOverlay(canPresent: Boolean, modifier: Modifier = Modifier) {
+fun MoodCheckInOverlay(
+    canPresent: Boolean,
+    modifier: Modifier = Modifier,
+    onSaveMood: suspend (source: MoodSource, score: Float, label: String) -> Result<Unit> = { _, _, _ ->
+        Result.success(Unit)
+    }
+) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val pending by MoodCheckIn.pending.collectAsState()
     var visible by remember { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(pending, canPresent) {
         if (pending != null && canPresent && !visible) {
             delay(450L) // let the exit transition settle first
             MoodCheckIn.markShown(context)
+            saveError = null
+            isSaving = false
             visible = true
+        } else if (pending == null && visible) {
+            visible = false
         }
     }
+
+    val latestSnapshot by MoodCheckIn.latestMood.collectAsState()
 
     AnimatedVisibility(
         visible = visible,
@@ -204,14 +356,34 @@ fun MoodCheckInOverlay(canPresent: Boolean, modifier: Modifier = Modifier) {
         modifier = modifier.fillMaxSize()
     ) {
         MoodVibeCheckScreen(
+            initialValue = latestSnapshot?.score ?: 0.5f,
+            isSaving = isSaving,
+            errorMessage = saveError,
+            onClearError = { saveError = null },
             onNext = { value ->
-                pending?.let { MoodCheckIn.record(context, it, value) }
-                visible = false
-                MoodCheckIn.dismiss()
+                if (isSaving) return@MoodVibeCheckScreen
+                val src = pending ?: MoodSource.PROFILE
+                val label = MoodCheckIn.labelForMood(value)
+                saveError = null
+                isSaving = true
+                scope.launch {
+                    val result = onSaveMood(src, value, label)
+                    isSaving = false
+                    result.onSuccess {
+                        MoodCheckIn.record(context, src, value)
+                        visible = false
+                        MoodCheckIn.dismiss()
+                    }.onFailure {
+                        saveError = "Couldn't save your vibe — check your connection and tap to retry"
+                    }
+                }
             },
             onDismiss = {
-                visible = false
-                MoodCheckIn.dismiss()
+                if (!isSaving) {
+                    saveError = null
+                    visible = false
+                    MoodCheckIn.dismiss()
+                }
             }
         )
     }
@@ -265,7 +437,7 @@ private fun trackColorAt(t: Float): Color =
     sampleStops(TrackGradient.mapIndexed { i, c -> i / (TrackGradient.size - 1f) to c }, t)
 
 private val Ink = Color(0xFF1B1B1B)
-private val Muted = Color(0xFF7D766F)
+private val Muted = Color(0xFF3E3833)
 private val AppSans = FontFamily.SansSerif
 
 @Composable
@@ -273,38 +445,50 @@ fun MoodVibeCheckScreen(
     onNext: (Float) -> Unit,
     onDismiss: () -> Unit,
     initialValue: Float = 0f,
+    isSaving: Boolean = false,
+    errorMessage: String? = null,
+    onClearError: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    BackHandler(onBack = onDismiss)
-    var value by remember { mutableFloatStateOf(initialValue) }
+    BackHandler(enabled = !isSaving, onBack = onDismiss)
+    var value by remember(initialValue) { mutableFloatStateOf(initialValue.coerceIn(0f, 1f)) }
     val bg = sampleStops(BgStops, value)
+    val currentMoodLabel = MoodCheckIn.labelForMood(value)
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(lerp(bg, Color.White, 0.18f), bg, lerp(bg, Color.White, 0.08f))))
-            // swallow taps so nothing underneath reacts
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+            .accessiblePane("Mood Check-In")
     ) {
-        // Subtle top dismiss button
+        // Accessible top dismiss button (48dp target around visual pill)
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .statusBarsPadding()
-                .padding(top = 14.dp, end = 16.dp)
+                .padding(top = 10.dp, end = 12.dp)
+                .accessibleTouchTarget()
+                .accessibleFocusIndicator(shape = CircleShape)
+                .clickable(
+                    enabled = !isSaving,
+                    role = Role.Button,
+                    onClickLabel = "Dismiss mood check-in",
+                    onClick = onDismiss
+                )
+                .semantics { contentDescription = "Dismiss mood check-in" },
+            contentAlignment = Alignment.Center
         ) {
             Box(
                 modifier = Modifier
                     .size(36.dp)
-                    .clip(androidx.compose.foundation.shape.CircleShape)
-                    .background(Ink.copy(alpha = 0.08f))
-                    .clickable { onDismiss() },
+                    .clip(CircleShape)
+                    .background(Ink.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Default.Close,
-                    contentDescription = "Dismiss",
-                    tint = Ink.copy(alpha = 0.7f),
+                    contentDescription = null,
+                    tint = Ink,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -325,45 +509,141 @@ fun MoodVibeCheckScreen(
                 fontFamily = AppSans,
                 fontWeight = FontWeight.Medium,
                 fontSize = 27.sp,
-                letterSpacing = (-0.3).sp
+                letterSpacing = (-0.3).sp,
+                modifier = Modifier.semantics { heading() }
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
             Text(
-                text = "Drag to express how you feel",
+                text = "Current mood: $currentMoodLabel · Drag slider or tap a step",
                 color = Muted,
                 fontFamily = AppSans,
-                fontSize = 15.5.sp
+                fontWeight = FontWeight.Medium,
+                fontSize = 15.5.sp,
+                textAlign = TextAlign.Center
             )
             Spacer(Modifier.weight(0.55f))
 
             InteractiveMoodMascot(
                 value = value,
-                onValueChange = { value = it },
-                modifier = Modifier.size(300.dp)
+                onValueChange = {
+                    if (!isSaving) {
+                        value = it
+                        onClearError()
+                    }
+                },
+                modifier = Modifier.size(280.dp)
             )
 
-            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.weight(0.9f))
 
-            MoodSlider(value = value, onValueChange = { value = it })
+            MoodSlider(
+                value = value,
+                onValueChange = {
+                    if (!isSaving) {
+                        value = it
+                        onClearError()
+                    }
+                }
+            )
             Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
-                Text("Not great", color = Muted, fontFamily = AppSans, fontSize = 14.5.sp)
-                Spacer(Modifier.weight(1f))
-                Text("Amazing", color = Muted, fontFamily = AppSans, fontSize = 14.5.sp)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .accessibleTouchTarget(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(
+                            enabled = !isSaving,
+                            role = Role.Button,
+                            onClickLabel = "Decrease mood intensity"
+                        ) {
+                            value = (value - 0.25f).coerceIn(0f, 1f)
+                            onClearError()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Not great", color = Ink, fontFamily = AppSans, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
+                }
+                Box(
+                    modifier = Modifier
+                        .accessibleTouchTarget(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(
+                            enabled = !isSaving,
+                            role = Role.Button,
+                            onClickLabel = "Increase mood intensity"
+                        ) {
+                            value = (value + 0.25f).coerceIn(0f, 1f)
+                            onClearError()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Amazing", color = Ink, fontFamily = AppSans, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
+                }
             }
 
-            Spacer(Modifier.height(44.dp))
+            if (!errorMessage.isNullOrBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .accessibleTouchTarget()
+                        .accessibleLiveRegion(assertive = true)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF991B1B))
+                        .clickable(
+                            enabled = !isSaving,
+                            role = Role.Button,
+                            onClickLabel = "Retry saving vibe"
+                        ) { onNext(value) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "$errorMessage (Tap to retry)",
+                        color = Color.White,
+                        fontFamily = AppSans,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+            } else {
+                Spacer(Modifier.height(28.dp))
+            }
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(60.dp)
+                    .accessibleFocusIndicator(shape = RoundedCornerShape(30.dp))
                     .clip(RoundedCornerShape(30.dp))
-                    .background(Color.Black)
-                    .clickable { onNext(value) },
+                    .background(if (isSaving) Color.Black.copy(alpha = 0.78f) else Color.Black)
+                    .clickable(
+                        enabled = !isSaving,
+                        role = Role.Button,
+                        onClickLabel = if (isSaving) "Saving vibe" else "Save vibe: $currentMoodLabel"
+                    ) { onNext(value) }
+                    .semantics {
+                        contentDescription = if (isSaving) "Saving vibe" else "Save vibe ($currentMoodLabel)"
+                    },
                 contentAlignment = Alignment.Center
             ) {
-                Text("Next", color = Color.White, fontFamily = AppSans, fontWeight = FontWeight.Medium, fontSize = 17.sp)
+                if (isSaving) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(22.dp)
+                    )
+                } else {
+                    Text("Save Vibe", color = Color.White, fontFamily = AppSans, fontWeight = FontWeight.Medium, fontSize = 17.sp)
+                }
             }
             Spacer(Modifier.height(22.dp))
         }
@@ -384,13 +664,19 @@ private fun InteractiveMoodMascot(
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val reducedMotion = rememberReducedMotionEnabled()
 
-    val breath by rememberInfiniteTransition(label = "breath").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "breathPhase"
-    )
+    val breath = if (reducedMotion) {
+        0.5f
+    } else {
+        val anim by rememberInfiniteTransition(label = "breath").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "breathPhase"
+        )
+        anim
+    }
     val squashY = remember { Animatable(1f) }
     val tilt = remember { Animatable(0f) }
     val lookX = remember { Animatable(0f) }
@@ -403,20 +689,24 @@ private fun InteractiveMoodMascot(
 
     // Haptic tick + tiny pop whenever the mascot moves to a new pose
     var lastFrame by remember { mutableStateOf(nearest) }
-    LaunchedEffect(nearest) {
+    LaunchedEffect(nearest, reducedMotion) {
         if (nearest != lastFrame) {
             lastFrame = nearest
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            squashY.snapTo(0.97f)
-            squashY.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium))
+            if (!reducedMotion) {
+                squashY.snapTo(0.97f)
+                squashY.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium))
+            }
         }
     }
 
-    // Lifelike autonomous blinking engine:
-    // Blinks every 2.5 to 4.5s with natural eyelid snap (~80ms close, ~105ms open)
-    // and occasional biological double-blinks.
+    // Lifelike autonomous blinking engine (skipped when reduced motion is enabled)
     val blinkAnim = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) {
+            blinkAnim.snapTo(0f)
+            return@LaunchedEffect
+        }
         while (true) {
             val waitMs = kotlin.random.Random.nextLong(2400L, 4600L)
             delay(waitMs)
@@ -511,7 +801,7 @@ private fun InteractiveMoodMascot(
             if (openAlpha > 0.01f) {
                 Image(
                     painter = openPainters[i0],
-                    contentDescription = "Mood mascot",
+                    contentDescription = "Mood mascot showing ${MoodCheckIn.labelForMood(value)}",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize().graphicsLayer { alpha = openAlpha }
                 )
@@ -554,14 +844,26 @@ private fun MoodSlider(value: Float, onValueChange: (Float) -> Unit) {
     val thumbH = 42.dp
     val inset = 6.dp
     val thumbColor = trackColorAt(value)
+    val moodLabel = MoodCheckIn.labelForMood(value)
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .height(trackHeight)
+            .accessibleFocusIndicator(shape = RoundedCornerShape(trackHeight / 2))
             .clip(RoundedCornerShape(trackHeight / 2))
-            .background(Color.White.copy(alpha = 0.30f))
-            .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(trackHeight / 2))
+            .background(Color.White.copy(alpha = 0.42f))
+            .border(1.5.dp, Color(0xFF475569), RoundedCornerShape(trackHeight / 2))
+            .semantics {
+                contentDescription = "Mood level slider"
+                stateDescription = "$moodLabel (${(value * 100).roundToInt()}%)"
+                progressBarRangeInfo = ProgressBarRangeInfo(value.coerceIn(0f, 1f), 0f..1f, 4)
+                setProgress { target ->
+                    val clamped = target.coerceIn(0f, 1f)
+                    onValueChange(clamped)
+                    true
+                }
+            }
     ) {
         val maxTrackWidth = maxWidth
         val travelPx = with(density) { (maxTrackWidth - thumbW - inset * 2).toPx() }
@@ -613,37 +915,52 @@ private fun MoodSlider(value: Float, onValueChange: (Float) -> Unit) {
     }
 }
 
+private fun formatRelativeMoodTime(epochMs: Long): String {
+    if (epochMs <= 0L) return ""
+    val diffMs = (System.currentTimeMillis() - epochMs).coerceAtLeast(0L)
+    val mins = diffMs / 60_000L
+    return when {
+        mins < 2L -> "Just now"
+        mins < 60L -> "${mins}m ago"
+        mins < 24L * 60L -> "${mins / 60L}h ago"
+        else -> "${mins / (24L * 60L)}d ago"
+    }
+}
+
 /**
- * Profile / Home card showing today's vibe and quick access to check in.
+ * Profile / Home card showing today's vibe, recent mood trail, and quick access to check in.
  */
 @Composable
 fun TodayVibeCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit = { MoodCheckIn.openNow(MoodSource.PROFILE) }
 ) {
-    val context = LocalContext.current
-    var latestMood by remember { mutableStateOf(MoodCheckIn.getLatestMood(context)) }
-    var latestLabel by remember { mutableStateOf(MoodCheckIn.getLatestMoodLabel(context)) }
+    val latestSnapshot by MoodCheckIn.latestMood.collectAsState()
+    val history by MoodCheckIn.recentHistory.collectAsState()
 
-    // Re-check whenever pending becomes null (user finished check-in)
-    val pending by MoodCheckIn.pending.collectAsState()
-    LaunchedEffect(pending) {
-        if (pending == null) {
-            latestMood = MoodCheckIn.getLatestMood(context)
-            latestLabel = MoodCheckIn.getLatestMoodLabel(context)
-        }
+    val latestScore = latestSnapshot?.score
+    val latestLabel = latestSnapshot?.let { snap ->
+        val rel = formatRelativeMoodTime(snap.timestampEpochMs)
+        if (rel.isNotBlank()) "${snap.label} · $rel" else snap.label
     }
+    val trail = remember(history) { history.takeLast(7) }
 
-    val mascotRes = MoodCheckIn.getMascotDrawableForMood(latestMood ?: 0.9f)
-    val moodColor = trackColorAt(latestMood ?: 0.9f)
+    val mascotRes = MoodCheckIn.getMascotDrawableForMood(latestScore ?: 0.9f)
+    val moodColor = trackColorAt(latestScore ?: 0.9f)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(Color(0xFF16181D))
-            .border(1.dp, Color(0xFF262A34), RoundedCornerShape(18.dp))
-            .clickable { onClick() }
+            .border(1.dp, Color(0xFF333846), RoundedCornerShape(18.dp))
+            .accessibleTouchTarget()
+            .accessibleFocusIndicator(focusedColor = Color(0xFFFDE047), shape = RoundedCornerShape(18.dp))
+            .clickable(
+                role = Role.Button,
+                onClickLabel = if (latestScore != null) "Update mood check-in" else "Start mood check-in"
+            ) { onClick() }
+            .semantics(mergeDescendants = true) {}
             .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
         Row(
@@ -682,16 +999,33 @@ fun TodayVibeCard(
                     Box(
                         modifier = Modifier
                             .size(8.dp)
-                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .clip(CircleShape)
                             .background(moodColor)
                     )
                 }
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    text = if (latestMood != null) latestLabel else "How are you feeling right now?",
+                    text = latestLabel ?: "How are you feeling right now?",
                     color = Color(0xFF9EA3AE),
                     fontSize = 13.sp
                 )
+                if (trail.size > 1) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        trail.forEachIndexed { idx, item ->
+                            val isNewest = idx == trail.lastIndex
+                            Box(
+                                modifier = Modifier
+                                    .size(if (isNewest) 8.dp else 6.dp)
+                                    .clip(CircleShape)
+                                    .background(trackColorAt(item.score))
+                            )
+                        }
+                    }
+                }
             }
 
             Box(
@@ -702,7 +1036,7 @@ fun TodayVibeCard(
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Text(
-                    text = if (latestMood != null) "Update" else "Check in",
+                    text = if (latestScore != null) "Update" else "Check in",
                     color = Color.White,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium

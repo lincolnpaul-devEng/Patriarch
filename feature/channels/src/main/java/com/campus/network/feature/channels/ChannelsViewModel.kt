@@ -14,11 +14,10 @@ import com.campus.network.core.model.ServerChannelType
 import com.campus.network.core.model.ServerRule
 import com.campus.network.core.model.stableUserId
 import com.campus.network.core.model.isRealProfileDisplayName
-import com.campus.network.feature.channels.model.CareerCourse
+import com.campus.network.core.network.RealtimeEventType
+import com.campus.network.core.network.SupabaseRealtimeClient
 import com.campus.network.feature.channels.model.ChannelViewMode
-import com.campus.network.feature.channels.model.CourseMate
 import com.campus.network.feature.channels.model.FriendRequestStatus
-import com.campus.network.feature.channels.model.InDemandCompany
 import com.campus.network.feature.channels.model.PerServerProfile
 import com.campus.network.feature.channels.model.ServerMemberItem
 import com.campus.network.feature.channels.model.ServerMemberRole
@@ -139,22 +138,6 @@ data class ChannelsUiState(
     val activeChannelTypingLabel: String? = null,
     val isMediaDrawerOpen: Boolean = false,
     val activeMediaTab: String = "Photos",
-    val selectedFaculty: String = "Faculty of Engineering & Technology",
-    val faculties: List<String> = listOf(
-        "Faculty of Engineering & Technology",
-        "School of Computing & Informatics",
-        "Faculty of Applied Sciences"
-    ),
-    val selectedDepartment: String = "All",
-    val departments: List<String> = emptyList(),
-    val courses: List<CareerCourse> = emptyList(),
-    val isCoursesExpanded: Boolean = false,
-    val companies: List<InDemandCompany> = emptyList(),
-    val selectedCourseForDiscovery: CareerCourse? = null,
-    val selectedStudentForProfile: CourseMate? = null,
-    val discoverMates: List<CourseMate> = emptyList(),
-    val likedStudentIds: Set<String> = emptySet(),
-    val searchQuery: String = "",
     val activeChannel: AcademicChannel? = null,
     val feedbackMessage: String? = null,
     val activeChannelProfileTab: String = "Members",
@@ -213,15 +196,7 @@ sealed interface ChannelsEvent {
     /** Flush offline-queued channel messages to Supabase (mandatory remote sync). */
     data object FlushPendingChannelMessages : ChannelsEvent
     data class ToggleReaction(val messageId: String) : ChannelsEvent
-    data class SelectFaculty(val facultyName: String) : ChannelsEvent
-    data class SelectDepartment(val departmentName: String) : ChannelsEvent
-    data object ToggleCoursesExpanded : ChannelsEvent
-    data class Search(val query: String) : ChannelsEvent
-    data class SelectCourse(val course: CareerCourse) : ChannelsEvent
-    data class OpenDiscovery(val course: CareerCourse) : ChannelsEvent
-    data class OpenStudentProfile(val student: CourseMate) : ChannelsEvent
     data object BackToPreviousMode : ChannelsEvent
-    data class ToggleLikeStudent(val studentId: String) : ChannelsEvent
     data class ShowFeedback(val message: String) : ChannelsEvent
     data class ClearFeedback(val message: String? = null) : ChannelsEvent
     data object ClearSelectedChannel : ChannelsEvent
@@ -280,7 +255,8 @@ class ChannelsViewModel(
     private val repository: AcademicChannelsRepository,
     private val serverRepository: ServerRepository? = null,
     private val studentProfileRepository: StudentProfileRepository = StudentProfileRepository(),
-    private val channelChatRepository: ServerChannelChatRepository = ServerChannelChatRepository()
+    private val channelChatRepository: ServerChannelChatRepository = ServerChannelChatRepository(),
+    private val realtimeClient: SupabaseRealtimeClient = SupabaseRealtimeClient()
 ) : ViewModel() {
 
     constructor(
@@ -323,14 +299,7 @@ class ChannelsViewModel(
     private val _channelProfileTab = MutableStateFlow("Members")
     private val _channelMessages = MutableStateFlow<Map<String, List<ChannelMessage>>>(emptyMap())
     // typingByChannelId declared above with poll jobs
-    private val _selectedFaculty = MutableStateFlow("Faculty of Engineering & Technology")
-    private val _selectedDepartment = MutableStateFlow("All")
-    private val _isCoursesExpanded = MutableStateFlow(false)
-    private val _searchQuery = MutableStateFlow("")
     private val _selectedChannel = MutableStateFlow<AcademicChannel?>(null)
-    private val _selectedCourseForDiscovery = MutableStateFlow<CareerCourse?>(null)
-    private val _selectedStudentForProfile = MutableStateFlow<CourseMate?>(null)
-    private val _likedStudentIds = MutableStateFlow<Set<String>>(emptySet())
     private val _feedbackMessage = MutableStateFlow<String?>(null)
     private val _isCreateChannelSheetOpen = MutableStateFlow(false)
     private val _isRulesSheetOpen = MutableStateFlow(false)
@@ -353,19 +322,54 @@ class ChannelsViewModel(
 
     private val _serversList = MutableStateFlow<List<ServerItem>>(emptyList())
 
-    // Master Course-Mates Catalog
-    private val sampleCourseMates = emptyList<CourseMate>()
-
-    private val allEngineeringCourses = emptyList<CareerCourse>()
-
-    private val companiesList = emptyList<InDemandCompany>()
-
     init {
         _channelMessages.value = emptyMap()
         loadDefaultRules()
         seedDefaultServerMembers()
         // Push any offline-queued channel messages as soon as the VM is alive
         flushPendingChannelMessages()
+
+        realtimeClient.start(listOf("campus_server_channel_messages", "campus_channel_typing"))
+        viewModelScope.launch {
+            var wasConnected = false
+            realtimeClient.isConnected.collect { connected ->
+                if (connected && !wasConnected) {
+                    val activeId = _activeChatChannel.value?.id
+                    if (!activeId.isNullOrBlank() && _viewMode.value == ChannelViewMode.CHANNEL_CHAT) {
+                        pullChannelMessages(activeId, fullHistory = false)
+                    }
+                }
+                wasConnected = connected
+            }
+        }
+        viewModelScope.launch {
+            realtimeClient.changes.collect { change ->
+                val payloadJson = change.recordJson ?: change.oldRecordJson ?: return@collect
+                val obj = runCatching { org.json.JSONObject(payloadJson) }.getOrNull() ?: return@collect
+                when (change.table) {
+                    "campus_server_channel_messages" -> {
+                        val channelId = obj.optString("channel_id", "").trim()
+                        if (channelId.isBlank()) return@collect
+                        val isKnownChannel = _activeChatChannel.value?.id == channelId ||
+                            _serversList.value.any { srv -> srv.channels.any { it.id == channelId } }
+                        if (isKnownChannel && change.eventType != RealtimeEventType.DELETE) {
+                            pullChannelMessages(channelId, fullHistory = false)
+                        }
+                    }
+                    "campus_channel_typing" -> {
+                        val channelId = obj.optString("channel_id", "").trim().takeIf { it.isNotBlank() }
+                        val serverId = obj.optString("server_id", "").trim()
+                        val focusId = _activeChatChannel.value?.id
+                        if (channelId == focusId || (serverId.isNotBlank() && serverId == _selectedServerId.value)) {
+                            refreshChannelTypingOnce(
+                                serverId = serverId.ifBlank { _selectedServerId.value },
+                                focusChannelId = if (_viewMode.value == ChannelViewMode.CHANNEL_CHAT) focusId else null
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         viewModelScope.launch {
             studentProfileRepository.getProfile().collect { profile ->
@@ -694,34 +698,15 @@ class ChannelsViewModel(
                 typingByChannelId = typingMap
             )
         },
+        _feedbackMessage,
         combine(
-            _selectedFaculty,
-            _selectedDepartment,
-            _isCoursesExpanded,
-            _searchQuery
-        ) { fac, dept, exp, q ->
-            AcademicFilterSlice(fac, dept, exp, q)
-        },
-        combine(
-            combine(
-                _selectedCourseForDiscovery,
-                _selectedStudentForProfile,
-                _likedStudentIds,
-                _feedbackMessage
-            ) { cDisc, sProf, liked, fb ->
-                PeerSlice(cDisc, sProf, liked, fb)
-            },
-            combine(
-                _serverMembers,
-                _perServerProfiles,
-                _selectedMemberForProfile,
-                _isEditServerProfileOpen,
-                _isServerMembersSheetOpen
-            ) { members, profiles, selMember, editOpen, membersSheetOpen ->
-                ServerMemberSlice(members, profiles, selMember, editOpen, membersSheetOpen, _currentMemberFilterChannelId.value)
-            }
-        ) { peerSlice, memberSlice ->
-            Pair(peerSlice, memberSlice)
+            _serverMembers,
+            _perServerProfiles,
+            _selectedMemberForProfile,
+            _isEditServerProfileOpen,
+            _isServerMembersSheetOpen
+        ) { members, profiles, selMember, editOpen, membersSheetOpen ->
+            ServerMemberSlice(members, profiles, selMember, editOpen, membersSheetOpen, _currentMemberFilterChannelId.value)
         },
         combine(
             combine(
@@ -750,30 +735,9 @@ class ChannelsViewModel(
                 currentServers
             )
         }
-    ) { slice1, slice2, academicSlice, peerAndMember, mgmtAndServers ->
-        val peerSlice = peerAndMember.first
-        val memberSlice = peerAndMember.second
+    ) { slice1, slice2, feedback, memberSlice, mgmtAndServers ->
         val mgmtSlice = mgmtAndServers.first
         val currentServers = mgmtAndServers.second
-        val rawCourses = allEngineeringCourses
-        val departments = listOf("All") + rawCourses.map { it.department }.distinct()
-
-        val filteredCourses = rawCourses.filter { course ->
-            val matchesDept = academicSlice.department == "All" || course.department == academicSlice.department
-            val matchesQuery = academicSlice.query.isBlank() ||
-                    course.title.contains(academicSlice.query, ignoreCase = true) ||
-                    course.courseCode.contains(academicSlice.query, ignoreCase = true) ||
-                    course.department.contains(academicSlice.query, ignoreCase = true)
-            matchesDept && matchesQuery
-        }
-
-        val displayCourses = if (academicSlice.isExpanded || filteredCourses.size <= 3) {
-            filteredCourses
-        } else {
-            filteredCourses.take(3)
-        }
-
-        val discoverMates = peerSlice.selectedCourse?.enrolledMates ?: sampleCourseMates
 
         val allServers = currentServers
         val profile = slice1.studentProfile?.copy(fullName = currentSupabaseProfileName().orEmpty())
@@ -886,18 +850,7 @@ class ChannelsViewModel(
             isEditServerProfileOpen = memberSlice.isEditServerProfileOpen,
             isServerMembersSheetOpen = memberSlice.isServerMembersSheetOpen,
             currentMemberFilterChannelId = memberSlice.filterChannelId,
-            selectedFaculty = academicSlice.faculty,
-            selectedDepartment = academicSlice.department,
-            departments = departments,
-            courses = displayCourses,
-            isCoursesExpanded = academicSlice.isExpanded,
-            companies = companiesList,
-            selectedCourseForDiscovery = peerSlice.selectedCourse,
-            selectedStudentForProfile = peerSlice.selectedStudent,
-            discoverMates = discoverMates,
-            likedStudentIds = peerSlice.likedIds,
-            searchQuery = academicSlice.query,
-            feedbackMessage = peerSlice.feedback
+            feedbackMessage = feedback
         )
     }.stateIn(
         scope = viewModelScope,
@@ -986,6 +939,7 @@ class ChannelsViewModel(
                     // Hydrate from Room first so history survives logout / process death
                     hydrateChannelMessagesFromLocal(event.channel.id)
                 }
+                realtimeClient.start(listOf("campus_server_channel_messages", "campus_channel_typing"))
                 startChannelMessageStream(event.channel.id)
                 startTypingPresencePoll(serverId = _selectedServerId.value, focusChannelId = event.channel.id)
                 flushPendingChannelMessages()
@@ -1456,44 +1410,6 @@ class ChannelsViewModel(
                     }
                 }
             }
-            is ChannelsEvent.SelectFaculty -> {
-                _selectedFaculty.value = event.facultyName
-                _selectedDepartment.value = "All"
-                _isCoursesExpanded.value = false
-            }
-            is ChannelsEvent.SelectDepartment -> {
-                _selectedDepartment.value = event.departmentName
-            }
-            is ChannelsEvent.ToggleCoursesExpanded -> {
-                _isCoursesExpanded.value = !_isCoursesExpanded.value
-            }
-            is ChannelsEvent.Search -> _searchQuery.value = event.query
-            is ChannelsEvent.SelectCourse -> {
-                val dummyChannel = AcademicChannel(
-                    id = event.course.id,
-                    courseCode = event.course.courseCode,
-                    courseTitle = event.course.title,
-                    faculty = event.course.faculty,
-                    department = event.course.department,
-                    unreadCount = 0,
-                    lastMessageSnippet = event.course.activeDiscussionSnippet,
-                    lastMessageTime = "Just now",
-                    activeStudentsCount = event.course.enrolledMatesCount,
-                    isPinned = true
-                )
-                _selectedChannel.value = dummyChannel
-                viewModelScope.launch {
-                    repository.markChannelRead(event.course.id)
-                }
-            }
-            is ChannelsEvent.OpenDiscovery -> {
-                _selectedCourseForDiscovery.value = event.course
-                _viewMode.value = ChannelViewMode.DISCOVER_CAROUSEL
-            }
-            is ChannelsEvent.OpenStudentProfile -> {
-                _selectedStudentForProfile.value = event.student
-                _viewMode.value = ChannelViewMode.STUDENT_PROFILE
-            }
             is ChannelsEvent.BackToPreviousMode -> {
                 if (_isServerProfileDrawerOpen.value) {
                     _isServerProfileDrawerOpen.value = false
@@ -1513,26 +1429,8 @@ class ChannelsViewModel(
                             focusChannelId = null
                         )
                     }
-                    ChannelViewMode.STUDENT_PROFILE -> {
-                        _viewMode.value = ChannelViewMode.DISCOVER_CAROUSEL
-                    }
-                    ChannelViewMode.DISCOVER_CAROUSEL -> {
-                        _viewMode.value = ChannelViewMode.CHANNELS_HUB
-                        _selectedCourseForDiscovery.value = null
-                    }
                     ChannelViewMode.CHANNELS_HUB -> Unit
                 }
-            }
-            is ChannelsEvent.ToggleLikeStudent -> {
-                val current = _likedStudentIds.value.toMutableSet()
-                if (current.contains(event.studentId)) {
-                    current.remove(event.studentId)
-                    _feedbackMessage.value = "Removed from your study connections"
-                } else {
-                    current.add(event.studentId)
-                    _feedbackMessage.value = "Study connection request sent!"
-                }
-                _likedStudentIds.value = current
             }
             is ChannelsEvent.ShowFeedback -> _feedbackMessage.value = event.message
             is ChannelsEvent.ClearFeedback -> _feedbackMessage.value = null
@@ -1991,7 +1889,8 @@ class ChannelsViewModel(
             // Initial history pull
             pullChannelMessages(channelId, fullHistory = true)
             while (isActive) {
-                delay(2_500L)
+                // Fast poll only when WebSocket Realtime is disconnected; slow safety reconciliation otherwise.
+                delay(if (realtimeClient.isConnected.value) 45_000L else 3_500L)
                 pullChannelMessages(channelId, fullHistory = false)
             }
         }
@@ -2103,44 +2002,55 @@ class ChannelsViewModel(
         )
     }
 
+    private suspend fun refreshChannelTypingOnce(serverId: String, focusChannelId: String?) {
+        val me = _currentProfile.value?.stableUserId().orEmpty()
+        val remote = when {
+            !focusChannelId.isNullOrBlank() ->
+                channelChatRepository.fetchTypingForChannel(focusChannelId).getOrNull().orEmpty()
+            serverId.isNotBlank() ->
+                channelChatRepository.fetchTypingForServer(serverId).getOrNull().orEmpty()
+            else -> emptyList()
+        }
+        val grouped = remote
+            .filter { !it.userId.equals(me, ignoreCase = true) }
+            .groupBy { it.channelId }
+            .mapValues { (_, users) ->
+                users.distinctBy { it.userId }.map {
+                    ChannelTypingUser(
+                        userId = it.userId,
+                        displayName = it.displayName,
+                        avatarUrl = it.avatarUrl
+                    )
+                }
+            }
+        _typingByChannelId.value = if (focusChannelId.isNullOrBlank()) {
+            grouped
+        } else {
+            val base = _typingByChannelId.value.toMutableMap()
+            base.keys.filter { it != focusChannelId && it !in grouped }.forEach { base.remove(it) }
+            grouped.forEach { (k, v) -> base[k] = v }
+            if (focusChannelId !in grouped) base.remove(focusChannelId)
+            base
+        }
+    }
+
     private fun startTypingPresencePoll(serverId: String, focusChannelId: String?) {
         channelTypingPollJob?.cancel()
         if (serverId.isBlank() && focusChannelId.isNullOrBlank()) return
         channelTypingPollJob = viewModelScope.launch {
             while (isActive) {
-                val me = _currentProfile.value?.stableUserId().orEmpty()
-                val remote = when {
-                    !focusChannelId.isNullOrBlank() ->
-                        channelChatRepository.fetchTypingForChannel(focusChannelId).getOrNull().orEmpty()
-                    serverId.isNotBlank() ->
-                        channelChatRepository.fetchTypingForServer(serverId).getOrNull().orEmpty()
-                    else -> emptyList()
-                }
-                val grouped = remote
-                    .filter { !it.userId.equals(me, ignoreCase = true) }
-                    .groupBy { it.channelId }
-                    .mapValues { (_, users) ->
-                        users.distinctBy { it.userId }.map {
-                            ChannelTypingUser(
-                                userId = it.userId,
-                                displayName = it.displayName,
-                                avatarUrl = it.avatarUrl
-                            )
-                        }
-                    }
-                _typingByChannelId.value = if (focusChannelId.isNullOrBlank()) {
-                    grouped
-                } else {
-                    // Keep other channel typing labels from server poll when focused; merge focus
-                    val base = _typingByChannelId.value.toMutableMap()
-                    base.keys.filter { it != focusChannelId && it !in grouped }.forEach { base.remove(it) }
-                    grouped.forEach { (k, v) -> base[k] = v }
-                    if (focusChannelId !in grouped) base.remove(focusChannelId)
-                    base
-                }
-                delay(1_500L)
+                refreshChannelTypingOnce(serverId, focusChannelId)
+                delay(if (realtimeClient.isConnected.value) 15_000L else 2_500L)
             }
         }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        channelMessagePollJob?.cancel()
+        channelTypingPollJob?.cancel()
+        typingHeartbeatJob?.cancel()
+        realtimeClient.stop()
     }
 }
 
@@ -2183,20 +2093,6 @@ private data class Quintuple<A, B, C, D, E>(
     val third: C,
     val fourth: D,
     val fifth: E
-)
-
-private data class AcademicFilterSlice(
-    val faculty: String,
-    val department: String,
-    val isExpanded: Boolean,
-    val query: String
-)
-
-private data class PeerSlice(
-    val selectedCourse: CareerCourse?,
-    val selectedStudent: CourseMate?,
-    val likedIds: Set<String>,
-    val feedback: String?
 )
 
 private data class ServerManagementFlags(

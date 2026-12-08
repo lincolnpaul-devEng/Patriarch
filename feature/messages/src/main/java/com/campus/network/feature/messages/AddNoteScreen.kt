@@ -47,11 +47,22 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 
 /**
  * Dedicated Share a Note screen matching the server light theme:
@@ -78,9 +89,12 @@ fun AddNoteScreen(
             .background(HomescreenPurple).homescreenDotGrid()
             .statusBarsPadding()
             .navigationBarsPadding()
+            .imePadding()
     ) {
         Column(
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
         ) {
             // Top App Bar
             Row(
@@ -92,9 +106,11 @@ fun AddNoteScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .accessibleTouchTarget()
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(Color(0xFFF2F3F5))
+                        .semantics(mergeDescendants = true) { role = Role.Button }
                         .clickable(onClick = onBack),
                     contentAlignment = Alignment.Center
                 ) {
@@ -110,7 +126,8 @@ fun AddNoteScreen(
                     text = "New Note",
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF1E1F22)
+                    color = Color(0xFF1E1F22),
+                    modifier = Modifier.accessibleHeading()
                 )
 
                 Button(
@@ -118,9 +135,10 @@ fun AddNoteScreen(
                     enabled = noteText.isNotBlank(),
                     shape = RoundedCornerShape(20.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF5865F2),
-                        disabledContainerColor = Color(0xFF5865F2).copy(alpha = 0.35f)
-                    )
+                        containerColor = Color(0xFF4F46E5),
+                        disabledContainerColor = Color(0xFF4F46E5).copy(alpha = 0.35f)
+                    ),
+                    modifier = Modifier.accessibleTouchTarget()
                 ) {
                     Text(
                         text = "Share",
@@ -163,21 +181,24 @@ fun AddNoteScreen(
                                     Text(
                                         text = "Share a thought...",
                                         fontSize = 15.sp,
-                                        color = Color(0xFF80848E),
+                                        color = Color(0xFF475569),
                                         textAlign = TextAlign.Center
                                     )
                                 }
                                 BasicTextField(
                                     value = noteText,
                                     onValueChange = { if (it.length <= 60) noteText = it },
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                     textStyle = TextStyle(
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = Color(0xFF1E1F22),
                                         textAlign = TextAlign.Center
                                     ),
-                                    cursorBrush = SolidColor(Color(0xFF5865F2)),
-                                    modifier = Modifier.fillMaxWidth()
+                                    cursorBrush = SolidColor(Color(0xFF4F46E5)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .semantics { contentDescription = "Status note input, maximum 60 characters" }
                                 )
                             }
                         }
@@ -217,7 +238,7 @@ fun AddNoteScreen(
                         text = "${noteText.length} / 60",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = Color(0xFF80848E)
+                        color = Color(0xFF334155)
                     )
                 }
 
@@ -275,14 +296,14 @@ fun AddNoteScreen(
                             Icon(
                                 imageVector = Icons.Default.Lock,
                                 contentDescription = null,
-                                tint = Color(0xFF80848E),
-                                modifier = Modifier.size(13.dp)
+                                tint = Color(0xFF475569),
+                                modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "Replies to your note will start a direct chat with you.",
-                                fontSize = 11.5.sp,
-                                color = Color(0xFF80848E)
+                                fontSize = 12.sp,
+                                color = Color(0xFF475569)
                             )
                         }
                     }

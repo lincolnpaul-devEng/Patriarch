@@ -162,6 +162,17 @@ private data class SetMediaAssetBytesParams(
 )
 
 @Serializable
+private data class CheckEmailParams(
+    val p_email: String
+)
+
+@Serializable
+internal data class EnsureProfileParams(
+    val p_full_name: String? = null,
+    val p_avatar_url: String? = null
+)
+
+@Serializable
 private data class UpgradeStorageParams(
     val p_additional_bytes: Long = AccountStorageUsage.DEFAULT_QUOTA_BYTES
 )
@@ -436,7 +447,25 @@ class StudentProfileRepository(
 
     private suspend fun persistToDatabase(profile: StudentProfile): Result<Unit> {
         val syncId = java.util.UUID.randomUUID().toString()
+        val session = SupabaseSessionStore.session()
+        val sessionUserId = session?.optString("user_id")?.takeIf(String::isNotBlank)
+        val sessionEmail = session?.optString("email")?.trim().orEmpty()
+        val sessionName = session?.optString("full_name")?.trim().orEmpty()
+
+        val resolvedEmail = profile.universityEmail.trim().ifBlank { sessionEmail }
+        val resolvedName = when {
+            profile.fullName.isRealProfileDisplayName() -> profile.fullName.trim()
+            sessionName.isRealProfileDisplayName() -> sessionName
+            resolvedEmail.contains("@") -> resolvedEmail.substringBefore("@")
+                .replace(Regex("[._+-]+"), " ")
+                .trim()
+                .takeIf { it.isRealProfileDisplayName() } ?: "Patriarch Member"
+            else -> "Patriarch Member"
+        }
+
         val pendingProfile = profile.copy(
+            fullName = resolvedName,
+            universityEmail = resolvedEmail,
             syncStatus = com.campus.network.core.model.SyncStatus.PENDING.name,
             syncId = syncId
         )
@@ -447,7 +476,6 @@ class StudentProfileRepository(
         }
         _studentProfile.value = pendingProfile
 
-        val sessionUserId = SupabaseSessionStore.session()?.optString("user_id")?.takeIf(String::isNotBlank)
         if (sessionUserId == null) {
             return Result.failure(
                 IllegalStateException("Could not verify your cloud session. Please sign in and try again.")
@@ -455,16 +483,26 @@ class StudentProfileRepository(
         }
 
         val remoteResult = runCatching {
-            if (profile.universityEmail.isBlank()) {
+            if (resolvedEmail.isBlank()) {
                 throw IllegalArgumentException("A verified profile email is required before saving changes.")
             }
-            if (!profile.fullName.isRealProfileDisplayName()) {
+            if (!resolvedName.isRealProfileDisplayName()) {
                 throw IllegalArgumentException("A real profile name is required before saving profile changes.")
             }
-            sdkClient.from("campusprofile").upsert(
+            runCatching { SupabaseSdkClientProvider.ensureSessionLoaded() }
+            runCatching {
+                sdkClient.postgrest.rpc(
+                    "ensure_campusprofile_for_auth_user",
+                    EnsureProfileParams(
+                        p_full_name = resolvedName,
+                        p_avatar_url = profile.avatarUrl
+                    )
+                )
+            }
+            sdkClient.from("campusprofile").update(
                 CampusProfileWriteRow(
                     user_id = sessionUserId,
-                    full_name = profile.fullName,
+                    full_name = resolvedName,
                     university_name = profile.universityName,
                     avatar_url = profile.avatarUrl,
                     degree_program = profile.degreeProgram,
@@ -483,9 +521,10 @@ class StudentProfileRepository(
                     activity_ledger_visibility = profile.activityLedgerVisibility,
                     location_privacy_scope = profile.locationPrivacyScope.name,
                     onboarding_preferences = OnboardingPreferencesRow.fromDomain(profile.onboardingPreferences)
-                ),
-                onConflict = "user_id"
-            )
+                )
+            ) {
+                filter { eq("user_id", sessionUserId) }
+            }
         }
 
         val status = syncStatusFor(remoteResult)
@@ -536,16 +575,33 @@ class StudentProfileRepository(
 
     suspend fun syncProfileWithRemote(email: String): Boolean = withContext(ioDispatcher) {
         runCatching {
-            val cleanEmail = email.trim()
+            val cleanEmail = email.trim().lowercase()
             if (cleanEmail.isBlank()) return@runCatching false
-            val rows: List<CampusProfileRow> = sdkClient.from("campusprofile")
-                .select(columns = Columns.ALL) {
-                    filter {
-                        eq("university_email", cleanEmail)
+            val sessionUserId = SupabaseSessionStore.session()?.optString("user_id")?.takeIf(String::isNotBlank)
+            val rowsByUserId: List<CampusProfileRow> = if (sessionUserId != null) {
+                runCatching {
+                    sdkClient.from("campusprofile")
+                        .select(columns = Columns.ALL) {
+                            filter {
+                                eq("user_id", sessionUserId)
+                            }
+                            limit(1)
+                        }
+                        .decodeList<CampusProfileRow>()
+                }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            val rows: List<CampusProfileRow> = rowsByUserId.ifEmpty {
+                sdkClient.from("campusprofile")
+                    .select(columns = Columns.ALL) {
+                        filter {
+                            ilike("university_email", cleanEmail)
+                        }
+                        limit(1)
                     }
-                    limit(1)
-                }
-                .decodeList()
+                    .decodeList()
+            }
             if (rows.isNotEmpty()) {
                 val row = rows.first()
                 val existingProfile = _studentProfile.value
@@ -604,16 +660,26 @@ class StudentProfileRepository(
     }
 
     /**
-     * Verifies against Supabase whether a user record exists in the remote database.
+     * Verifies against Supabase (auth.users + campusprofile) whether a user record
+     * exists in the remote database, normalized case-insensitively.
      */
     suspend fun validateUserExistsInDatabase(email: String): Result<Boolean> = withContext(ioDispatcher) {
         runCatching {
-            val cleanEmail = email.trim()
+            val cleanEmail = email.trim().lowercase()
             if (cleanEmail.isBlank()) return@runCatching false
+            val rpcResult = runCatching {
+                sdkClient.postgrest.rpc(
+                    "check_email_registered",
+                    CheckEmailParams(p_email = cleanEmail)
+                ).decodeAs<Boolean>()
+            }.getOrNull()
+            if (rpcResult != null) {
+                return@runCatching rpcResult
+            }
             val rows: List<CampusProfileRow> = sdkClient.from("campusprofile")
                 .select(columns = Columns.ALL) {
                     filter {
-                        eq("university_email", cleanEmail)
+                        ilike("university_email", cleanEmail)
                     }
                     limit(1)
                 }
@@ -648,21 +714,10 @@ class StudentProfileRepository(
     }
 
     suspend fun isEmailRegistered(email: String): Boolean = withContext(ioDispatcher) {
-        val cleanEmail = email.trim()
+        val cleanEmail = email.trim().lowercase()
         if (cleanEmail.isBlank()) return@withContext false
 
-        val remoteCheck = runCatching {
-            val rows: List<CampusProfileRow> = sdkClient.from("campusprofile")
-                .select(columns = Columns.ALL) {
-                    filter {
-                        eq("university_email", cleanEmail)
-                    }
-                    limit(1)
-                }
-                .decodeList()
-            rows.isNotEmpty()
-        }.getOrNull()
-
+        val remoteCheck = validateUserExistsInDatabase(cleanEmail).getOrNull()
         if (remoteCheck != null) {
             return@withContext remoteCheck
         }
@@ -733,13 +788,6 @@ class StudentProfileRepository(
     suspend fun saveOnboardingPreferences(preferences: OnboardingPreferences): Result<Unit> = withContext(ioDispatcher) {
         val dao = profileDao
             ?: return@withContext Result.failure(IllegalStateException("Local profile database is unavailable"))
-        if (preferences.personalizedNewsConsent &&
-            (preferences.intents.isEmpty() || preferences.favoriteCategories.isEmpty())
-        ) {
-            return@withContext Result.failure(
-                IllegalArgumentException("Choose at least one goal and one content category to enable personalized recommendations.")
-            )
-        }
         val current = _studentProfile.value
         val updatedDegree = if (preferences.faculty.isNotBlank()) {
             preferences.faculty

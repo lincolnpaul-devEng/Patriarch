@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,6 +42,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -48,6 +54,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.campus.network.R
+import com.campus.network.core.ui.accessibility.accessibleFocusIndicator
+import com.campus.network.core.ui.accessibility.accessibleLiveRegion
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import com.campus.network.core.ui.accessibility.decorativeMedia
+import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -289,6 +300,8 @@ fun OnboardingTransitionScreen(
     // Dynamic Loading Text Sequence
     var loadingText by remember { mutableStateOf("") }
 
+    val reducedMotion = rememberReducedMotionEnabled()
+
     // Master Animation State Controllers
     val cascadeProgress = remember { Animatable(0f) }
     val clusterProgress = remember { Animatable(0f) }
@@ -296,28 +309,39 @@ fun OnboardingTransitionScreen(
     val textAlpha = remember { Animatable(0f) }
     val cloudClosingProgress = remember { Animatable(0f) }
 
-    // Ambient floating harmonic oscillation
-    val infiniteTransition = rememberInfiniteTransition(label = "SkyDynamics")
-    val ambientBob by infiniteTransition.animateFloat(
-        initialValue = -1f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "AmbientBob"
-    )
+    // Ambient floating harmonic oscillation (disabled when reduced motion is enabled)
+    val ambientBob = if (reducedMotion) {
+        0f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "SkyDynamics")
+        val bob by infiniteTransition.animateFloat(
+            initialValue = -1f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "AmbientBob"
+        )
+        bob
+    }
 
     // Parallax continuous cloud drift
-    val cloudOffsetFactor by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 35000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "CloudDrift"
-    )
+    val cloudOffsetFactor = if (reducedMotion) {
+        0f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "SkyDrift")
+        val drift by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 35000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "CloudDrift"
+        )
+        drift
+    }
 
     var hasCompleted by remember { mutableStateOf(false) }
 
@@ -329,7 +353,14 @@ fun OnboardingTransitionScreen(
     }
 
     // Sequence Choreography strictly matching the 8 reference frames (>= 8 seconds duration)
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) {
+            loadingText = "loading your new map..."
+            textAlpha.snapTo(1f)
+            delay(800)
+            completeOnce()
+            return@LaunchedEffect
+        }
         // --- Frames 0 & 1: Initial Ambient State (0ms to 2400ms = 2.4s) ---
         // Clean sky, intact "PATRIARCH" balloon typography floats with initial satellites, captivating the viewer
         delay(2400)
@@ -392,16 +423,38 @@ fun OnboardingTransitionScreen(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
-                // Instant bypass tap
-                completeOnce()
-            }
     ) {
         val screenWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
         val screenHeightPx = with(LocalDensity.current) { maxHeight.toPx() }
+
+        // Accessible, focusable Skip button (48dp+) for switch / keyboard / screen reader users
+        androidx.compose.material3.Surface(
+            onClick = { completeOnce() },
+            shape = androidx.compose.foundation.shape.CircleShape,
+            color = Color.White,
+            shadowElevation = 4.dp,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 44.dp, end = 16.dp)
+                .accessibleTouchTarget()
+                .accessibleFocusIndicator(shape = androidx.compose.foundation.shape.CircleShape)
+                .zIndex(20f)
+                .semantics {
+                    role = Role.Button
+                    contentDescription = "Skip map loading animation"
+                }
+        ) {
+            Text(
+                text = "Skip",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF0B0612),
+                modifier = Modifier.padding(
+                    horizontal = 18.dp,
+                    vertical = 12.dp
+                )
+            )
+        }
 
         // 1. Realistic Sky Blue Gradient Canvas
         Box(
@@ -472,6 +525,7 @@ fun OnboardingTransitionScreen(
 
                 Box(
                     modifier = Modifier
+                        .decorativeMedia()
                         .offset {
                             IntOffset(
                                 x = (currentX + floatOffsetX).roundToInt(),
@@ -542,7 +596,9 @@ fun OnboardingTransitionScreen(
                             )
                         ),
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.alpha(textAlpha.value)
+                        modifier = Modifier
+                            .alpha(textAlpha.value)
+                            .accessibleLiveRegion(assertive = false)
                     )
                 }
             }
@@ -590,7 +646,7 @@ fun OnboardingTransitionScreen(
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .fillMaxWidth(1.4f)
+                    .requiredWidth(maxWidth * 1.4f)
                     .height(maxHeight * 0.85f)
                     .offset {
                         IntOffset(frontOffsetX.roundToInt(), frontOffsetY.roundToInt())

@@ -15,14 +15,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -64,11 +67,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.campus.network.core.network.CloudinaryUploader
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import kotlinx.coroutines.launch
 
 /**
@@ -178,7 +189,7 @@ fun CreateYourServerContent(
         ) {
             IconButton(
                 onClick = onDismiss,
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.accessibleTouchTarget()
             ) {
                 Icon(
                     imageVector = Icons.Default.Close,
@@ -198,7 +209,8 @@ fun CreateYourServerContent(
             fontWeight = FontWeight.ExtraBold,
             color = Color(0xFF1E1F22),
             textAlign = TextAlign.Center,
-            letterSpacing = (-0.4).sp
+            letterSpacing = (-0.4).sp,
+            modifier = Modifier.accessibleHeading()
         )
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -219,7 +231,9 @@ fun CreateYourServerContent(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .accessibleTouchTarget(minHeight = 56.dp)
                 .clip(RoundedCornerShape(16.dp))
+                .semantics(mergeDescendants = true) { role = Role.Button }
                 .clickable { onSelectTemplate("My", "Custom") },
             shape = RoundedCornerShape(16.dp),
             color = Color(0xFFF2F3F5)
@@ -441,7 +455,7 @@ fun CustomizeServerContent(
         ) {
             IconButton(
                 onClick = onBackClick,
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.accessibleTouchTarget()
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -453,7 +467,7 @@ fun CustomizeServerContent(
 
             IconButton(
                 onClick = onDismiss,
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.accessibleTouchTarget()
             ) {
                 Icon(
                     imageVector = Icons.Default.Close,
@@ -472,7 +486,8 @@ fun CustomizeServerContent(
             fontWeight = FontWeight.ExtraBold,
             color = Color(0xFF1E1F22),
             textAlign = TextAlign.Center,
-            letterSpacing = (-0.4).sp
+            letterSpacing = (-0.4).sp,
+            modifier = Modifier.accessibleHeading()
         )
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -822,23 +837,26 @@ fun CustomizeServerContent(
                         value = serverName,
                         onValueChange = { serverName = it },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                         textStyle = TextStyle(
                             fontSize = 15.5.sp,
                             color = Color(0xFF1E1F22),
                             fontWeight = FontWeight.Medium
                         ),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics { contentDescription = "Server name" }
                     )
 
                     if (serverName.isNotEmpty()) {
                         IconButton(
                             onClick = { serverName = "" },
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.accessibleTouchTarget()
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
-                                contentDescription = "Clear",
-                                tint = Color(0xFF5C6470),
+                                contentDescription = "Clear server name",
+                                tint = Color(0xFF475569),
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -871,15 +889,21 @@ fun CustomizeServerContent(
                     val isCatSelected = selectedCategory.equals(cat, ignoreCase = true)
                     Surface(
                         shape = RoundedCornerShape(100.dp),
-                        color = if (isCatSelected) Color(0xFF5865F2) else Color(0xFFF2F3F5),
-                        modifier = Modifier.clickable { selectedCategory = cat }
+                        color = if (isCatSelected) Color(0xFF4F46E5) else Color(0xFFF2F3F5),
+                        modifier = Modifier
+                            .accessibleTouchTarget(minHeight = 48.dp)
+                            .selectable(
+                                selected = isCatSelected,
+                                role = Role.RadioButton,
+                                onClick = { selectedCategory = cat }
+                            )
                     ) {
                         Text(
                             text = cat,
                             fontSize = 13.sp,
                             fontWeight = if (isCatSelected) FontWeight.Bold else FontWeight.Medium,
                             color = if (isCatSelected) Color.White else Color(0xFF1E1F22),
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                         )
                     }
                 }
@@ -916,7 +940,7 @@ fun CustomizeServerContent(
                         Text(
                             text = "What is this server about? Share your community vision...",
                             fontSize = 14.sp,
-                            color = Color(0xFF949BA4)
+                            color = Color(0xFF475569)
                         )
                     }
                     BasicTextField(
@@ -927,7 +951,9 @@ fun CustomizeServerContent(
                             color = Color(0xFF1E1F22),
                             fontWeight = FontWeight.Normal
                         ),
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .semantics { contentDescription = "Server topic and guidelines" }
                     )
                 }
             }
@@ -1088,7 +1114,7 @@ fun JoinExistingServerContent(
         ) {
             IconButton(
                 onClick = onBackClick,
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.accessibleTouchTarget()
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -1119,7 +1145,9 @@ fun JoinExistingServerContent(
             fontWeight = FontWeight.ExtraBold,
             color = Color(0xFF1E1F22),
             textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .accessibleHeading(),
             letterSpacing = (-0.4).sp
         )
 
@@ -1159,7 +1187,7 @@ fun JoinExistingServerContent(
             if (inviteLink.isEmpty()) {
                 Text(
                     text = "https://patriarch.gg/hTKzmak",
-                    color = Color(0xFF949BA4),
+                    color = Color(0xFF475569),
                     fontSize = 15.sp
                 )
             }
@@ -1167,13 +1195,16 @@ fun JoinExistingServerContent(
             BasicTextField(
                 value = inviteLink,
                 onValueChange = { inviteLink = it },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 textStyle = TextStyle(
                     fontSize = 15.sp,
                     color = Color(0xFF1E1F22),
                     fontWeight = FontWeight.Normal
                 ),
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { contentDescription = "Server invite link" }
             )
         }
 

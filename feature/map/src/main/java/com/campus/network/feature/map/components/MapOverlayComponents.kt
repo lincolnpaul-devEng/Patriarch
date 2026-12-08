@@ -30,7 +30,6 @@ import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Computer
-import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.NearMe
@@ -57,6 +56,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontStyle
@@ -78,7 +85,7 @@ val EmeraldLiveGreen = BrandGreen
 val AmberPinDot = Color(0xFFF59E0B)
 
 /**
- * Top floating bar: Add Friend on the left, Events center pill, Send + Notification Bell on the right.
+ * Top floating bar: Host Flash Meet on the left, Share Location + Direct Messages + Notification Bell on the right.
  */
 @Composable
 fun MapTopControls(
@@ -86,7 +93,6 @@ fun MapTopControls(
     onShareLocationClick: () -> Unit,
     onMessagesClick: () -> Unit,
     onNotificationsClick: () -> Unit,
-    onEventsClick: () -> Unit = {},
     isSharingLocation: Boolean = false,
     hasUnreadNotifications: Boolean = false,
     modifier: Modifier = Modifier
@@ -101,48 +107,21 @@ fun MapTopControls(
     ) {
         // Left: Host Flash Meet / Radar Pin trigger
         Surface(
-            modifier = Modifier.size(46.dp),
+            modifier = Modifier.accessibleTouchTarget().size(46.dp),
             shape = CircleShape,
             color = Color.White.copy(alpha = 0.95f),
             shadowElevation = 6.dp,
             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.8f))
         ) {
-            IconButton(onClick = onFlashMeetClick) {
+            IconButton(
+                onClick = onFlashMeetClick,
+                modifier = Modifier.accessibleTouchTarget()
+            ) {
                 Icon(
                     imageVector = Icons.Default.AddLocationAlt,
                     contentDescription = "Host Flash Meet",
                     tint = Color(0xFF0F172A),
                     modifier = Modifier.size(20.dp)
-                )
-            }
-        }
-
-        // Center: Events Screen Trigger Pill
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = Color.White.copy(alpha = 0.95f),
-            shadowElevation = 6.dp,
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.8f)),
-            modifier = Modifier.clickable(onClick = onEventsClick)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Event,
-                    contentDescription = "Events",
-                    tint = BrandBluePrimary,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "Campus Events",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF0F172A),
-                    maxLines = 1,
-                    softWrap = false
                 )
             }
         }
@@ -155,10 +134,17 @@ fun MapTopControls(
             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.8f))
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onShareLocationClick, modifier = Modifier.size(36.dp)) {
+                IconButton(
+                    onClick = onShareLocationClick,
+                    modifier = Modifier
+                        .accessibleTouchTarget()
+                        .semantics {
+                            stateDescription = if (isSharingLocation) "Sharing live" else "Off"
+                        }
+                ) {
                     Icon(
                         imageVector = Icons.Default.ShareLocation,
                         contentDescription = "Share Live Location",
@@ -174,7 +160,10 @@ fun MapTopControls(
                         .background(Color(0xFFE2E8F0))
                 )
 
-                IconButton(onClick = onMessagesClick, modifier = Modifier.size(36.dp)) {
+                IconButton(
+                    onClick = onMessagesClick,
+                    modifier = Modifier.accessibleTouchTarget()
+                ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.Send,
                         contentDescription = "Direct Messages",
@@ -190,8 +179,15 @@ fun MapTopControls(
                         .background(Color(0xFFE2E8F0))
                 )
 
-                Box(modifier = Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-                    IconButton(onClick = onNotificationsClick, modifier = Modifier.size(36.dp)) {
+                Box(modifier = Modifier.accessibleTouchTarget(), contentAlignment = Alignment.Center) {
+                    IconButton(
+                        onClick = onNotificationsClick,
+                        modifier = Modifier
+                            .accessibleTouchTarget()
+                            .semantics {
+                                if (hasUnreadNotifications) stateDescription = "Unread notifications"
+                            }
+                    ) {
                         Icon(
                             imageVector = Icons.Default.Notifications,
                             contentDescription = "Notifications",
@@ -253,7 +249,13 @@ fun MapFilterRow(
                     color = Color.White.copy(alpha = 0.95f),
                     shadowElevation = 4.dp,
                     border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
-                    modifier = Modifier.clickable { isRegionMenuOpen = true }
+                    modifier = Modifier
+                        .accessibleTouchTarget(minHeight = 48.dp)
+                        .clickable { isRegionMenuOpen = true }
+                        .semantics(mergeDescendants = true) {
+                            role = Role.DropdownList
+                            contentDescription = "Campus region: $selectedRegion"
+                        }
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -307,7 +309,13 @@ fun MapFilterRow(
                     color = Color.White.copy(alpha = 0.95f),
                     shadowElevation = 4.dp,
                     border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
-                    modifier = Modifier.clickable { isAudienceMenuOpen = true }
+                    modifier = Modifier
+                        .accessibleTouchTarget(minHeight = 48.dp)
+                        .clickable { isAudienceMenuOpen = true }
+                        .semantics(mergeDescendants = true) {
+                            role = Role.DropdownList
+                            contentDescription = "Audience filter: ${audienceFilter.label}"
+                        }
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -356,7 +364,13 @@ fun MapFilterRow(
                     1.dp,
                     if (isOpenNowOnly) EmeraldLiveGreen else Color(0xFFE2E8F0)
                 ),
-                modifier = Modifier.clickable { onToggleOpenNow() }
+                modifier = Modifier
+                    .accessibleTouchTarget(minHeight = 48.dp)
+                    .toggleable(
+                        value = isOpenNowOnly,
+                        role = Role.Switch,
+                        onValueChange = { onToggleOpenNow() }
+                    )
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -386,7 +400,7 @@ fun MapFilterRow(
         // 4. Re-Center Dynamic Device Location FAB
         FloatingActionButton(
             onClick = onRecenterClick,
-            modifier = Modifier.size(42.dp),
+            modifier = Modifier.accessibleTouchTarget().size(48.dp),
             shape = CircleShape,
             containerColor = Color.White.copy(alpha = 0.95f),
             contentColor = BrandOnboardingNavy,
@@ -437,13 +451,13 @@ fun CategoryDock(
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
+                        .accessibleTouchTarget(minHeight = 48.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
-                            onCategorySelected(category)
-                        }
+                        .selectable(
+                            selected = isSelected,
+                            role = Role.Tab,
+                            onClick = { onCategorySelected(category) }
+                        )
                         .padding(horizontal = 6.dp, vertical = 4.dp)
                 ) {
                     Box(
@@ -463,8 +477,8 @@ fun CategoryDock(
                     ) {
                         Icon(
                             imageVector = iconVector,
-                            contentDescription = category.label,
-                            tint = if (isSelected) iconTint else Color(0xFF64748B),
+                            contentDescription = null,
+                            tint = if (isSelected) iconTint else Color(0xFF475569),
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -510,7 +524,6 @@ fun PlaceMarkerCallout(
         place.isVerifiedSafeTrade -> Color(0xFF007AFF)
         place.category == PlaceCategory.STUDY_ZONES -> Color(0xFF16A34A)
         place.category == PlaceCategory.ACADEMIC_LABS -> Color(0xFF8B5CF6)
-        place.category == PlaceCategory.EVENTS -> Color(0xFFEC4899)
         else -> BrandOnboardingNavy
     }
 
@@ -519,17 +532,22 @@ fun PlaceMarkerCallout(
         place.category == PlaceCategory.STUDY_ZONES -> Icons.AutoMirrored.Filled.MenuBook
         place.category == PlaceCategory.ACADEMIC_LABS -> Icons.Default.Computer
         place.category == PlaceCategory.GUILD_SERVICES -> Icons.Default.AccountBalance
-        place.category == PlaceCategory.EVENTS -> Icons.Default.Event
         else -> Icons.Default.Star
     }
 
     Row(
         modifier = modifier
+            .accessibleTouchTarget(minHeight = 48.dp)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onClick
-            ),
+            )
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                val safeTradeTag = if (place.isVerifiedSafeTrade) ", Verified SafeTrade spot" else ""
+                contentDescription = "${place.name}$safeTradeTag"
+            },
         verticalAlignment = Alignment.CenterVertically
     ) {
         // Circular White Badge with Activity Dot
@@ -612,7 +630,6 @@ private fun getCategoryVector(category: PlaceCategory): ImageVector {
         PlaceCategory.RENDEZVOUS -> Icons.Default.Security
         PlaceCategory.ACADEMIC_LABS -> Icons.Default.Computer
         PlaceCategory.GUILD_SERVICES -> Icons.Default.AccountBalance
-        PlaceCategory.EVENTS -> Icons.Default.Event
     }
 }
 
@@ -623,7 +640,6 @@ private fun getCategoryColor(category: PlaceCategory): Color {
         PlaceCategory.RENDEZVOUS -> Color(0xFF007AFF) // Royal Blue SafeTrade
         PlaceCategory.ACADEMIC_LABS -> Color(0xFF8B5CF6) // Violet
         PlaceCategory.GUILD_SERVICES -> Color(0xFF0D9488) // Teal
-        PlaceCategory.EVENTS -> Color(0xFFEC4899) // Rose
     }
 }
 

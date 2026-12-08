@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -32,13 +33,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.campus.network.core.model.BadgeLevel
 import com.campus.network.core.model.ConsistencyQuest
 import com.campus.network.core.model.VerifiedSkillBadge
-import com.campus.network.core.ui.theme.CampusAccentGold
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import com.campus.network.core.ui.theme.BrandGoldText
+import com.campus.network.core.ui.theme.BrandGreen
 import com.campus.network.core.ui.theme.CampusPrimary
 import com.campus.network.core.ui.theme.CampusSecondary
 
@@ -51,18 +55,19 @@ fun VerifiedSkillBadgeChip(
     modifier: Modifier = Modifier
 ) {
     val (badgeColor, borderColor) = when (badge.level) {
-        BadgeLevel.BRONZE -> Color(0xFFCD7F32) to Color(0xFF8C531B)
-        BadgeLevel.SILVER -> Color(0xFFC0C0C0) to Color(0xFF7F8C8D)
-        BadgeLevel.GOLD -> CampusAccentGold to Color(0xFFD4AC0D)
-        BadgeLevel.CAMPUS_MASTER -> CampusPrimary to Color(0xFF007038)
+        BadgeLevel.BRONZE -> Color(0xFF9A3412) to Color(0xFF9A3412)
+        BadgeLevel.SILVER -> Color(0xFF475569) to Color(0xFF475569)
+        BadgeLevel.GOLD -> BrandGoldText to BrandGoldText
+        BadgeLevel.CAMPUS_MASTER -> BrandGreen to BrandGreen
     }
 
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
             .background(badgeColor.copy(alpha = 0.12f))
-            .border(1.dp, borderColor.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .border(1.dp, borderColor.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+            .semantics(mergeDescendants = true) {}
+            .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -78,12 +83,12 @@ fun VerifiedSkillBadgeChip(
                 Text(
                     text = badge.name,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
                     text = "${badge.level.name.replace('_', ' ')} • Endorsed by ${badge.endorsementCount}",
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -110,11 +115,12 @@ fun BehavioralConsistencyCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .semantics(mergeDescendants = true) {}
                 .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = Icons.Default.Lock,
@@ -125,7 +131,7 @@ fun BehavioralConsistencyCard(
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = "Private Consistency Health",
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -139,17 +145,20 @@ fun BehavioralConsistencyCard(
                 )
                 Text(
                     text = "Zero social vanity. Measured via real campus actions.",
-                    fontSize = 11.sp,
+                    fontSize = 12.5.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
+            Spacer(modifier = Modifier.width(12.dp))
+
             Box(
                 modifier = Modifier
-                    .size(56.dp)
+                    .defaultMinSize(minWidth = 60.dp, minHeight = 60.dp)
                     .clip(CircleShape)
                     .background(CampusPrimary.copy(alpha = 0.15f))
-                    .border(2.dp, CampusPrimary, CircleShape),
+                    .border(2.dp, CampusPrimary, CircleShape)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -161,7 +170,7 @@ fun BehavioralConsistencyCard(
                     )
                     Text(
                         text = "TRUST",
-                        fontSize = 8.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = CampusPrimary
                     )
@@ -197,20 +206,22 @@ fun PrivateQuestCard(
                 Text(
                     text = quest.title,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurface
+                    fontSize = 15.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
                 )
+                Spacer(modifier = Modifier.width(8.dp))
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(CampusAccentGold.copy(alpha = 0.2f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .background(Color(0xFFFEF08A))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Text(
                         text = "+${quest.xpReward} XP",
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = CampusAccentGold
+                        color = BrandGoldText
                     )
                 }
             }
@@ -218,13 +229,13 @@ fun PrivateQuestCard(
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = quest.description,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             Spacer(modifier = Modifier.height(10.dp))
             LinearProgressIndicator(
-                progress = quest.progressPercentage,
+                progress = { quest.progressPercentage },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(6.dp)
@@ -241,7 +252,7 @@ fun PrivateQuestCard(
             ) {
                 Text(
                     text = "Progress: ${quest.currentProgress}/${quest.targetProgress}",
-                    fontSize = 11.sp,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -252,12 +263,12 @@ fun PrivateQuestCard(
                             imageVector = Icons.Default.CheckCircle,
                             contentDescription = "Completed",
                             tint = CampusPrimary,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "Completed",
-                            fontSize = 11.sp,
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = CampusPrimary
                         )
@@ -270,9 +281,9 @@ fun PrivateQuestCard(
                             contentColor = Color.White
                         ),
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.height(28.dp)
+                        modifier = Modifier.accessibleTouchTarget()
                     ) {
-                        Text("Claim", fontSize = 11.sp, color = Color.White)
+                        Text("Claim ${quest.title}", fontSize = 12.5.sp, color = Color.White)
                     }
                 }
             }

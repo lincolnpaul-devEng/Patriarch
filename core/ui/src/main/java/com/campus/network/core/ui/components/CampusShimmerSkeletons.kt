@@ -43,12 +43,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
+import com.campus.network.core.ui.accessibility.accessibleLiveRegion
+import com.campus.network.core.ui.accessibility.decorativeMedia
+import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -62,16 +67,22 @@ fun Modifier.campusShimmer(
     baseColor: Color = Color(0xFFE2E8F0),
     highlightColor: Color = Color(0xFFF8FAFC)
 ): Modifier = composed {
-    val transition = rememberInfiniteTransition(label = "CampusShimmerTransition")
-    val translateProgress by transition.animateFloat(
-        initialValue = -1f,
-        targetValue = 2f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1150, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "CampusShimmerSweep"
-    )
+    val reducedMotion = rememberReducedMotionEnabled()
+    val translateProgress = if (reducedMotion) {
+        0.2f
+    } else {
+        val transition = rememberInfiniteTransition(label = "CampusShimmerTransition")
+        val anim by transition.animateFloat(
+            initialValue = -1f,
+            targetValue = 2f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1150, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "CampusShimmerSweep"
+        )
+        anim
+    }
 
     this
         .clip(shape)
@@ -79,11 +90,15 @@ fun Modifier.campusShimmer(
             val width = size.width.coerceAtLeast(1f)
             val height = size.height.coerceAtLeast(1f)
             val startX = translateProgress * width
-            val brush = Brush.linearGradient(
-                colors = listOf(baseColor, highlightColor, baseColor),
-                start = Offset(startX, 0f),
-                end = Offset(startX + width * 0.75f, height)
-            )
+            val brush = if (reducedMotion) {
+                Brush.linearGradient(colors = listOf(baseColor, baseColor))
+            } else {
+                Brush.linearGradient(
+                    colors = listOf(baseColor, highlightColor, baseColor),
+                    start = Offset(startX, 0f),
+                    end = Offset(startX + width * 0.75f, height)
+                )
+            }
             onDrawBehind {
                 drawRect(brush = brush)
             }
@@ -137,34 +152,44 @@ fun StreamCogLoaderOverlay(
     modifier: Modifier = Modifier
 ) {
     val spokeCount = 10
-    val infiniteTransition = rememberInfiniteTransition(label = "StreamCogTransition")
-    val activeStepFloat by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = spokeCount.toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "StreamCogActiveStep"
-    )
+    val reducedMotion = rememberReducedMotionEnabled()
+    val activeStepFloat = if (reducedMotion) {
+        0f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "StreamCogTransition")
+        val anim by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = spokeCount.toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "StreamCogActiveStep"
+        )
+        anim
+    }
     val activeIndex = activeStepFloat.toInt() % spokeCount
 
     Box(
         modifier = modifier
             .then(
                 if (dimBackground) {
-                    Modifier.background(Color.Black.copy(alpha = 0.48f))
+                    Modifier.background(Color.Black.copy(alpha = 0.62f))
                 } else {
                     Modifier
                 }
-            ),
+            )
+            .accessibleLiveRegion(assertive = false)
+            .semantics(mergeDescendants = true) {
+                contentDescription = message.ifBlank { "Loading video stream" }
+            },
         contentAlignment = Alignment.Center
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Canvas(modifier = Modifier.size(spokeSize)) {
+            Canvas(modifier = Modifier.size(spokeSize).decorativeMedia()) {
                 val center = Offset(size.width / 2f, size.height / 2f)
                 val outerRadius = size.minDimension * 0.46f
                 val innerRadius = size.minDimension * 0.22f

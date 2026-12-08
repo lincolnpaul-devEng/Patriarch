@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- Fail the build on static Android Accessibility & RTL safety rules -->
+    <issue id="ContentDescription" severity="error" />
+    <issue id="ClickableViewAccessibility" severity="error" />
+    <issue id="KeyboardInaccessibleWidget" severity="error" />
+    <issue id="LabelFor" severity="error" />
+    <issue id="SmallSp" severity="error" />
+    <issue id="GetContentDescriptionOverride" severity="error" />
+
+    <!-- Surface RTL layout issues visibly as warnings while migrating legacy constraints -->
+    <issue id="RtlSymmetry" severity="warning" />
+    <issue id="RtlHardcoded" severity="warning" />
+    <issue id="RtlEnabled" severity="warning" />
+</lint>

@@ -38,6 +38,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleLiveRegion
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -111,6 +120,7 @@ fun MySellingScreen(
                 IconButton(
                     onClick = onBack,
                     modifier = Modifier
+                        .accessibleTouchTarget()
                         .size(38.dp)
                         .clip(CircleShape)
                         .background(Color.White)
@@ -123,7 +133,7 @@ fun MySellingScreen(
                     )
                 }
                 Spacer(Modifier.width(10.dp))
-                DText(text = "MY SELLING", size = 28f, color = HomescreenInk, modifier = Modifier.weight(1f))
+                DText(text = "MY SELLING", size = 28f, color = HomescreenInk, modifier = Modifier.weight(1f).accessibleHeading())
             }
             Row(
                 modifier = Modifier
@@ -138,9 +148,14 @@ fun MySellingScreen(
                     Box(
                         modifier = Modifier
                             .weight(1f)
+                            .accessibleTouchTarget(minHeight = 48.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .background(if (selectedTab == index) Color.White else Color.Transparent)
-                            .clickable { selectedTab = index }
+                            .selectable(
+                                selected = selectedTab == index,
+                                role = Role.Tab,
+                                onClick = { selectedTab = index }
+                            )
                             .padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -159,7 +174,12 @@ fun MySellingScreen(
                 state.isLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("Loading your selling data…", color = Color.White, fontSize = 13.sp)
                 }
-                state.error != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                state.error != null -> Box(
+                    Modifier
+                        .fillMaxSize()
+                        .accessibleLiveRegion(assertive = true),
+                    contentAlignment = Alignment.Center
+                ) {
                     Text(state.error ?: "", color = Color.White, fontSize = 13.sp, modifier = Modifier.padding(24.dp))
                 }
                 selectedTab == 0 -> ListingsTab(
@@ -172,18 +192,28 @@ fun MySellingScreen(
             }
         }
         feedback?.let { message ->
-            Text(
-                message,
-                color = Color.White,
-                fontSize = 13.sp,
+            Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 22.dp)
+                    .accessibleTouchTarget(minHeight = 48.dp)
+                    .accessibleLiveRegion()
                     .clip(RoundedCornerShape(999.dp))
                     .background(HomescreenInk.copy(alpha = 0.85f))
                     .clickable { viewModel.onEvent(HubEvent.ClearFeedback) }
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-            )
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        contentDescription = "$message. Dismiss"
+                    }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    message,
+                    color = Color.White,
+                    fontSize = 13.sp
+                )
+            }
         }
         qrItem?.let { item ->
             ReleaseCodeDialog(item = item, onDismiss = { qrItem = null })
@@ -200,10 +230,18 @@ private fun ReleaseCodeDialog(item: MarketItem, onDismiss: () -> Unit) {
             modifier = Modifier
                 .clip(RoundedCornerShape(20.dp))
                 .background(Color.White)
+                .accessiblePane("Seller release code")
                 .padding(18.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("SELLER RELEASE CODE", fontFamily = SquadaOne, color = HomescreenInk, fontSize = 15.sp, letterSpacing = 1.sp)
+            Text(
+                "SELLER RELEASE CODE",
+                fontFamily = SquadaOne,
+                color = HomescreenInk,
+                fontSize = 15.sp,
+                letterSpacing = 1.sp,
+                modifier = Modifier.accessibleHeading()
+            )
             Spacer(Modifier.height(10.dp))
             if (item.requiresQrReleaseCode && code.isNotBlank()) {
                 val bitmap = remember(code) {
@@ -219,27 +257,35 @@ private fun ReleaseCodeDialog(item: MarketItem, onDismiss: () -> Unit) {
                 Text("This listing does not require a release code.", color = HomescreenInk.copy(alpha = 0.6f), fontSize = 12.sp)
             }
             if (code.isNotBlank()) {
-                Text(code, fontFamily = SquadaOne, color = HomescreenOrange, fontSize = 20.sp, letterSpacing = 2.sp)
+                Text(code, fontFamily = SquadaOne, color = Color(0xFFC2410C), fontSize = 20.sp, letterSpacing = 2.sp)
             }
             Spacer(Modifier.height(12.dp))
             Text(
                 "Show this to the buyer at the meetup. Scanning it releases your M-Pesa payout.",
-                color = HomescreenInk.copy(alpha = 0.65f),
+                color = HomescreenInk.copy(alpha = 0.72f),
                 fontSize = 11.sp,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
             Spacer(Modifier.height(12.dp))
-            Text(
-                "CLOSE",
-                fontFamily = SquadaOne,
-                color = HomescreenInk,
-                fontSize = 13.sp,
+            Box(
                 modifier = Modifier
+                    .accessibleTouchTarget(minHeight = 48.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(HomescreenPurple.copy(alpha = 0.2f))
+                    .background(HomescreenPurple.copy(alpha = 0.25f))
                     .clickable { onDismiss() }
-                    .padding(horizontal = 22.dp, vertical = 8.dp)
-            )
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                    }
+                    .padding(horizontal = 22.dp, vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "CLOSE",
+                    fontFamily = SquadaOne,
+                    color = HomescreenInk,
+                    fontSize = 13.sp
+                )
+            }
         }
     }
 }
@@ -304,23 +350,35 @@ private fun ListingsTab(
                                 onClick = { onMarkSold(item.id) },
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = HomescreenInk, contentColor = Color.White),
+                                modifier = Modifier.accessibleTouchTarget(minHeight = 48.dp),
                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                             ) {
                                 Text("SOLD", fontFamily = SquadaOne, fontSize = 12.sp)
                             }
                             Spacer(Modifier.height(4.dp))
-                            Text(
-                                "SHOW QR",
-                                fontFamily = SquadaOne,
-                                color = HomescreenOrange,
-                                fontSize = 12.sp,
+                            Box(
                                 modifier = Modifier
+                                    .accessibleTouchTarget(minHeight = 48.dp)
                                     .clip(RoundedCornerShape(999.dp))
                                     .clickable { onShowQr(item) }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
+                                    .semantics(mergeDescendants = true) {
+                                        role = Role.Button
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "SHOW QR",
+                                    fontFamily = SquadaOne,
+                                    color = Color(0xFFC2410C),
+                                    fontSize = 12.sp
+                                )
+                            }
                         }
-                        TextButton(onClick = { onDelete(item.id) }) {
+                        TextButton(
+                            onClick = { onDelete(item.id) },
+                            modifier = Modifier.accessibleTouchTarget(minHeight = 48.dp)
+                        ) {
                             Text("Delete", color = Color(0xFFB3261E), fontSize = 12.sp)
                         }
                     }

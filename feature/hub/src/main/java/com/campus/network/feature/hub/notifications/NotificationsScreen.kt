@@ -1,8 +1,17 @@
 package com.campus.network.feature.hub.notifications
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -328,7 +337,9 @@ fun NotificationsScreen(
                     // Left Back Arrow
                     IconButton(
                         onClick = onNavigateBack,
-                        modifier = Modifier.align(Alignment.CenterStart)
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .accessibleTouchTarget()
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -345,7 +356,9 @@ fun NotificationsScreen(
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFF14171A),
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.align(Alignment.Center)
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .accessibleHeading()
                     )
 
                     // Right Settings Gear Icon
@@ -354,7 +367,9 @@ fun NotificationsScreen(
                             showTooltip = false
                             onNavigateToSettings()
                         },
-                        modifier = Modifier.align(Alignment.CenterEnd)
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .accessibleTouchTarget()
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Settings,
@@ -365,11 +380,13 @@ fun NotificationsScreen(
                     }
                 }
 
+                val reducedMotion = rememberReducedMotionEnabled()
+
                 // Tooltip Popover positioned underneath the Settings gear (Image 1)
                 AnimatedVisibility(
                     visible = showTooltip,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
+                    enter = if (reducedMotion) EnterTransition.None else fadeIn(),
+                    exit = if (reducedMotion) ExitTransition.None else fadeOut(),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Box(
@@ -380,12 +397,16 @@ fun NotificationsScreen(
                         Column(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
+                                .accessibleTouchTarget(minHeight = 48.dp)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null
                                 ) {
                                     showTooltip = false
                                     onNavigateToSettings()
+                                }
+                                .semantics(mergeDescendants = true) {
+                                    role = Role.Button
                                 },
                             horizontalAlignment = Alignment.End
                         ) {
@@ -603,20 +624,28 @@ fun NotificationsScreen(
                                 color = Color(0xFF14171A)
                             )
                             Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Go to historical notifications.",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Color(0xFF007AFF),
+                            Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
+                                    .accessibleTouchTarget(minHeight = 48.dp)
                                     .clickable {
                                         scope.launch {
                                             snackbarHostState.showSnackbar("All historical campus archives loaded.")
                                         }
                                     }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
+                                    .semantics(mergeDescendants = true) {
+                                        role = Role.Button
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Go to historical notifications.",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color(0xFF005EC4)
+                                )
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(48.dp))
@@ -667,8 +696,15 @@ private fun NotificationCard(
             )
             .clip(RoundedCornerShape(20.dp))
             .background(Color.White)
-            .border(0.6.dp, Color(0xFFE5E7EB), RoundedCornerShape(20.dp))
+            .border(0.6.dp, Color(0xFFD1D5DB), RoundedCornerShape(20.dp))
             .clickable(enabled = friendRequest == null) { onClick() }
+            .semantics(mergeDescendants = friendRequest == null) {
+                if (friendRequest == null) {
+                    role = Role.Button
+                    val unreadPrefix = if (notification.isUnread) "Unread. " else ""
+                    contentDescription = "$unreadPrefix${notification.title}, ${notification.date}. ${notification.description}"
+                }
+            }
             .padding(16.dp)
     ) {
         Row(
@@ -716,7 +752,7 @@ private fun NotificationCard(
                         text = " • ${notification.date}",
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Normal,
-                        color = Color(0xFF657786),
+                        color = Color(0xFF536471),
                         maxLines = 1
                     )
 
@@ -726,7 +762,7 @@ private fun NotificationCard(
                             modifier = Modifier
                                 .size(8.dp)
                                 .clip(CircleShape)
-                                .background(Color(0xFF007AFF))
+                                .background(Color(0xFF005EC4))
                         )
                     }
                 }
@@ -752,9 +788,13 @@ private fun NotificationCard(
                             onClick = {
                                 onAcceptFriend(friendRequest.peerUserId, friendRequest.peerName)
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF23A55A)),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF047857)),
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.height(36.dp)
+                            modifier = Modifier
+                                .accessibleTouchTarget(minHeight = 48.dp)
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = "Accept friend request from ${friendRequest.peerName}"
+                                }
                         ) {
                             Text(
                                 text = "Accept",
@@ -768,13 +808,17 @@ private fun NotificationCard(
                                 onDeclineFriend(friendRequest.peerUserId, friendRequest.peerName)
                             },
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.height(36.dp)
+                            modifier = Modifier
+                                .accessibleTouchTarget(minHeight = 48.dp)
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = "Decline friend request from ${friendRequest.peerName}"
+                                }
                         ) {
                             Text(
                                 text = "Decline",
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 13.sp,
-                                color = Color(0xFFE11D48)
+                                color = Color(0xFFBE123C)
                             )
                         }
                     }

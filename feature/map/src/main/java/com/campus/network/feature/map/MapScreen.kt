@@ -3,14 +3,19 @@
 package com.campus.network.feature.map
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -51,18 +56,26 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CropFree
+import androidx.compose.material.icons.filled.LocationOff
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import com.campus.network.core.ui.accessibility.accessibleLiveRegion
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -89,6 +102,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -100,6 +114,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.campus.network.core.model.CampusPlace
 import com.campus.network.core.model.FlashMeet
@@ -125,11 +141,6 @@ import com.campus.network.feature.map.domain.GeoCoordinate
 import com.campus.network.feature.map.domain.GeoSpatialMath
 import com.campus.network.feature.map.domain.SearchSuggestionItem
 import com.campus.network.feature.map.domain.TiltSwitchPolicy
-import com.campus.network.feature.map.events.CreateEventDrawerSheet
-import com.campus.network.feature.map.events.EventDetailScreen
-import com.campus.network.feature.map.events.EventsScreen
-import com.campus.network.feature.map.events.MapNavigationMode
-import com.campus.network.feature.map.events.formatCoordinateHemisphere
 import com.campus.network.feature.map.ui.ar.ArNavigationCameraView
 import com.campus.network.feature.map.ui.ar.CheckeredFlagVectorIcon
 import com.campus.network.feature.map.ui.ar.HyperSquareIconButton
@@ -137,12 +148,16 @@ import com.campus.network.feature.map.ui.ar.IsometricDestinationBoxIllustration
 import com.campus.network.feature.map.ui.ar.formatHyperArManeuver
 import com.campus.network.feature.map.ui.ar.iconForManeuver
 import com.campus.network.feature.map.ui.mapbox.MapboxCampusMapView
+import com.mapbox.common.MapboxOptions
 import com.mapbox.geojson.Point
 import com.mapbox.maps.CameraOptions
 import com.mapbox.maps.extension.compose.animation.viewport.rememberMapViewportState
 import com.mapbox.maps.plugin.animation.MapAnimationOptions
 import com.mapbox.maps.plugin.animation.flyTo
+import com.mapbox.navigation.base.options.NavigationOptions
+import com.mapbox.navigation.core.lifecycle.MapboxNavigationApp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 
 enum class MyLocationSheetStep {
@@ -160,7 +175,7 @@ private fun findNearestPlaceAddress(lat: Double, lng: Double, places: List<Campu
         .minByOrNull { (_, distanceMeters) -> distanceMeters }
         ?.first
     return nearestWithin500m?.let { "${it.name}, ${it.address}" }
-        ?: formatCoordinateHemisphere(lat, lng)
+        ?: GeoSpatialMath.formatCoordinateHemisphere(lat, lng)
 }
 
 private fun formatUpdatedAgo(updatedAtEpochMs: Long): String {
@@ -188,7 +203,7 @@ private fun initialsForName(name: String): String {
  *  - Mapbox Search v2 POI & Campus Landmark Autocomplete
  *  - Mapbox Navigation v3 Turn-by-Turn Walking Engine
  *  - ARCore Geospatial API + SceneView 3D GLB Overlay (`> 45 deg` pitch tilt-to-switch)
- *  - Live Friend Streaming, Flash Meets, Verified SafeTrade Spots & Events Hub.
+ *  - Live Friend Streaming, Flash Meets, Verified SafeTrade Spots & Live Location Sharing.
  */
 @Composable
 fun MapScreen(
@@ -199,14 +214,12 @@ fun MapScreen(
     onOpenDirectChat: (peerId: String, peerName: String) -> Unit = { _, _ -> onNavigateToMessages() },
     onNavigateToProfile: () -> Unit = {},
     onNavigateToNotifications: () -> Unit = {},
-    onToggleBottomBar: (Boolean) -> Unit = {},
     onRetrySync: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
-    var prefilledPlace by remember { mutableStateOf<CampusPlace?>(null) }
-    val mapContext = androidx.compose.ui.platform.LocalContext.current
+    val mapContext = LocalContext.current
 
     // Session dwell tracker: queues vibe check if user actively explores the map and leaves
     com.campus.network.core.ui.components.MoodSessionTracker(
@@ -236,114 +249,18 @@ fun MapScreen(
         }
     }
 
-    BackHandler(enabled = isActivePage && uiState.navigationMode != MapNavigationMode.MAP) {
-        when (uiState.navigationMode) {
-            MapNavigationMode.EVENT_DETAIL -> viewModel.onEvent(MapEvent.BackToEvents)
-            MapNavigationMode.EVENTS_LIST -> viewModel.onEvent(MapEvent.ShowMap)
-            MapNavigationMode.MAP -> Unit
-        }
-    }
-
     Box(modifier = modifier.fillMaxSize()) {
-        AnimatedContent(
-            targetState = uiState.navigationMode,
-            transitionSpec = { fadeIn().togetherWith(fadeOut()) },
-            label = "MapNavigationModeTransition"
-        ) { mode ->
-            when (mode) {
-                MapNavigationMode.EVENTS_LIST -> {
-                    EventsScreen(
-                        events = uiState.events,
-                        onEventClick = { viewModel.onEvent(MapEvent.SelectEvent(it)) },
-                        onNavigateToMap = { viewModel.onEvent(MapEvent.ShowMap) },
-                        onCreateEventClick = {
-                            prefilledPlace = null
-                            viewModel.onEvent(MapEvent.ToggleCreateDialog(true))
-                        },
-                        onNotificationsClick = onNavigateToNotifications,
-                        avatarUrl = uiState.studentAvatarUrl,
-                        userName = uiState.studentName
-                    )
-                }
-
-                MapNavigationMode.EVENT_DETAIL -> {
-                    val currentEvent = uiState.selectedEvent
-                    if (currentEvent != null) {
-                        EventDetailScreen(
-                            event = currentEvent,
-                            currentUserId = uiState.stableCurrentUserId,
-                            isActivePage = isActivePage,
-                            onBackClick = { viewModel.onEvent(MapEvent.BackToEvents) },
-                            onNavigateToLocationOnMap = {
-                                viewModel.onEvent(
-                                    MapEvent.StartWalkingNavigation(
-                                        destination = GeoCoordinate(it.latitude, it.longitude),
-                                        title = it.title,
-                                        subtitle = it.locationName
-                                    )
-                                )
-                            },
-                            onToggleRegister = { viewModel.onEvent(MapEvent.ToggleRegisterEvent(it)) },
-                            onContactHost = { hostId, hostName ->
-                                onOpenDirectChat(hostId, hostName)
-                            },
-                            onDeleteEvent = { eventId ->
-                                viewModel.onEvent(MapEvent.DeleteCampusEvent(eventId))
-                            }
-                        )
-                    } else {
-                        LaunchedEffect(Unit) {
-                            viewModel.onEvent(MapEvent.BackToEvents)
-                        }
-                    }
-                }
-
-                MapNavigationMode.MAP -> {
-                    MapExplorationContent(
-                        viewModel = viewModel,
-                        uiState = uiState,
-                        isActivePage = isActivePage,
-                        hasUnreadNotifications = hasUnreadNotifications,
-                        onNavigateToMessages = onNavigateToMessages,
-                        onOpenDirectChat = onOpenDirectChat,
-                        onNavigateToNotifications = onNavigateToNotifications,
-                        onToggleBottomBar = onToggleBottomBar,
-                        snackbarHostState = snackbarHostState,
-                        onRetrySync = onRetrySync,
-                        onOpenCreateAtPlace = { place ->
-                            prefilledPlace = place
-                            if (place != null) {
-                                viewModel.onEvent(MapEvent.SelectPlace(null))
-                            }
-                            viewModel.onEvent(MapEvent.ToggleCreateDialog(true))
-                        }
-                    )
-                }
-            }
-        }
-
-        if (uiState.isCreateDialogVisible) {
-            CreateEventDrawerSheet(
-                prefilledPlace = prefilledPlace,
-                userLocation = uiState.userLocation,
-                locationClient = viewModel.liveLocationClient,
-                onDismiss = {
-                    prefilledPlace = null
-                    viewModel.onEvent(MapEvent.ToggleCreateDialog(false))
-                },
-                onPublish = { newEvent, isFlashMeet, category, durationMins ->
-                    viewModel.onEvent(
-                        MapEvent.CreateCampusEvent(
-                            event = newEvent,
-                            alsoPublishAsFlashMeet = isFlashMeet,
-                            flashMeetCategory = category,
-                            durationMinutes = durationMins
-                        )
-                    )
-                    prefilledPlace = null
-                }
-            )
-        }
+        MapExplorationContent(
+            viewModel = viewModel,
+            uiState = uiState,
+            isActivePage = isActivePage,
+            hasUnreadNotifications = hasUnreadNotifications,
+            onNavigateToMessages = onNavigateToMessages,
+            onOpenDirectChat = onOpenDirectChat,
+            onNavigateToNotifications = onNavigateToNotifications,
+            snackbarHostState = snackbarHostState,
+            onRetrySync = onRetrySync
+        )
 
         SnackbarHost(
             hostState = snackbarHostState,
@@ -369,24 +286,25 @@ private fun MapExplorationContent(
     onNavigateToMessages: () -> Unit,
     onOpenDirectChat: (peerId: String, peerName: String) -> Unit,
     onNavigateToNotifications: () -> Unit,
-    onToggleBottomBar: (Boolean) -> Unit = {},
     snackbarHostState: SnackbarHostState,
-    onRetrySync: () -> Unit,
-    onOpenCreateAtPlace: (CampusPlace?) -> Unit
+    onRetrySync: () -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val locationClient = viewModel.liveLocationClient
     val latestUiState by rememberUpdatedState(uiState)
+    val reducedMotion = rememberReducedMotionEnabled()
 
-    var hasLocationPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        )
+    fun checkLocationPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
     }
 
-    val initialCoord = uiState.userLocation ?: uiState.focusedEventLocation
+    var hasLocationPermission by remember { mutableStateOf(checkLocationPermission()) }
+    var isLocationEnabled by remember { mutableStateOf(locationClient.isLocationEnabled()) }
+
+    val initialCoord = uiState.userLocation ?: uiState.focusedMapLocation
     val mapViewportState = rememberMapViewportState {
         setCameraOptions {
             if (initialCoord != null) {
@@ -404,27 +322,104 @@ private fun MapExplorationContent(
     var currentMapCenter by remember {
         mutableStateOf(initialCoord ?: GeoCoordinate(0.0, 0.0))
     }
-    var hasCenteredOnUser by rememberSaveable { mutableStateOf(false) }
+    var hasCenteredOnUser by rememberSaveable { mutableStateOf(uiState.userLocation != null) }
+    var hasAutoPromptedLocationSettings by rememberSaveable { mutableStateOf(false) }
 
     suspend fun recenterToDeviceLocation(zoomLevel: Double = 17.2): Boolean {
-        if (!hasLocationPermission) return false
-        val loc = locationClient.getLastOrCurrentLocation()
+        isLocationEnabled = locationClient.isLocationEnabled()
+        if (!hasLocationPermission || !isLocationEnabled) return false
+        val loc = runCatching { locationClient.getLastOrCurrentLocation() }.getOrNull()
+        val cachedUserLoc = latestUiState.userLocation
         val target = when {
-            loc != null -> GeoCoordinate(loc.latitude, loc.longitude)
-            latestUiState.userLocation != null -> latestUiState.userLocation!!
+            loc != null && LiveLocationClient.isValidCoordinate(loc.latitude, loc.longitude) ->
+                GeoCoordinate(loc.latitude, loc.longitude)
+            cachedUserLoc != null && LiveLocationClient.isValidCoordinate(
+                cachedUserLoc.latitude,
+                cachedUserLoc.longitude
+            ) -> cachedUserLoc
             else -> return false
         }
         currentMapCenter = target
+        hasCenteredOnUser = true
         viewModel.onEvent(MapEvent.UpdateUserLocation(target.latitude, target.longitude))
-        mapViewportState.flyTo(
-            cameraOptions = CameraOptions.Builder()
-                .center(Point.fromLngLat(target.longitude, target.latitude))
-                .zoom(zoomLevel)
-                .pitch(if (latestUiState.activeNavigation != null) 48.0 else 38.0)
-                .build(),
-            animationOptions = MapAnimationOptions.Builder().duration(650L).build()
-        )
+        runCatching {
+            mapViewportState.flyTo(
+                cameraOptions = CameraOptions.Builder()
+                    .center(Point.fromLngLat(target.longitude, target.latitude))
+                    .zoom(zoomLevel)
+                    .pitch(if (latestUiState.activeNavigation != null) 48.0 else 38.0)
+                    .build(),
+                animationOptions = MapAnimationOptions.Builder().duration(650L).build()
+            )
+        }
         return true
+    }
+
+    fun adjustMapZoom(delta: Double) {
+        val currentZoom = mapViewportState.cameraState?.zoom ?: 16.0
+        val targetZoom = (currentZoom + delta).coerceIn(2.0, 20.0)
+        coroutineScope.launch {
+            runCatching {
+                mapViewportState.flyTo(
+                    cameraOptions = CameraOptions.Builder().zoom(targetZoom).build(),
+                    animationOptions = MapAnimationOptions.Builder()
+                        .duration(if (reducedMotion) 0L else 280L)
+                        .build()
+                )
+            }
+        }
+    }
+
+    val locationSettingsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        isLocationEnabled = (result.resultCode == Activity.RESULT_OK) || locationClient.isLocationEnabled()
+        if (isLocationEnabled) {
+            coroutineScope.launch {
+                repeat(3) { attempt ->
+                    if (recenterToDeviceLocation(zoomLevel = 16.8)) return@launch
+                    if (attempt < 2) delay(1_200L)
+                }
+            }
+        }
+    }
+
+    suspend fun promptEnableLocationServices() {
+        when (val status = locationClient.checkLocationSettings()) {
+            is LocationSettingsStatus.Enabled -> {
+                isLocationEnabled = true
+                recenterToDeviceLocation(zoomLevel = 16.8)
+            }
+            is LocationSettingsStatus.ResolutionRequired -> {
+                val launched = runCatching {
+                    locationSettingsLauncher.launch(
+                        IntentSenderRequest.Builder(status.exception.resolution).build()
+                    )
+                }.isSuccess
+                if (!launched) {
+                    val openedSettings = runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }.isSuccess
+                    if (!openedSettings) {
+                        snackbarHostState.showSnackbar("Turn on Location in your phone settings to center the map")
+                    }
+                }
+            }
+            is LocationSettingsStatus.Unavailable -> {
+                val openedSettings = runCatching {
+                    context.startActivity(
+                        Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }.isSuccess
+                if (!openedSettings) {
+                    snackbarHostState.showSnackbar("Turn on Location in your phone settings to center the map")
+                }
+            }
+        }
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -432,11 +427,45 @@ private fun MapExplorationContent(
     ) { permissions ->
         val fine = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true
         val coarse = permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        hasLocationPermission = fine || coarse
+        hasLocationPermission = fine || coarse || checkLocationPermission()
         if (hasLocationPermission) {
+            isLocationEnabled = locationClient.isLocationEnabled()
             coroutineScope.launch {
-                recenterToDeviceLocation()
+                if (!isLocationEnabled) {
+                    hasAutoPromptedLocationSettings = true
+                    promptEnableLocationServices()
+                } else {
+                    recenterToDeviceLocation()
+                }
             }
+        }
+    }
+
+    LaunchedEffect(locationClient) {
+        locationClient.observeLocationServiceEnabled()
+            .catch { }
+            .collect { enabled ->
+                isLocationEnabled = enabled
+            }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val permitted = checkLocationPermission()
+                val serviceEnabled = locationClient.isLocationEnabled()
+                hasLocationPermission = permitted
+                isLocationEnabled = serviceEnabled
+                if (permitted && serviceEnabled && !hasCenteredOnUser && latestUiState.focusedMapLocation == null) {
+                    coroutineScope.launch {
+                        recenterToDeviceLocation(zoomLevel = 16.5)
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -451,41 +480,71 @@ private fun MapExplorationContent(
         }
     }
 
-    val isHighAccuracyNeeded = uiState.activeNavigation != null || uiState.arViewMode == ArViewMode.AR_CAMERA
-    LaunchedEffect(hasLocationPermission, isHighAccuracyNeeded) {
-        if (!hasLocationPermission) return@LaunchedEffect
-        locationClient.observeLocationUpdates(highAccuracy = isHighAccuracyNeeded).collect { loc ->
-            val target = GeoCoordinate(loc.latitude, loc.longitude)
-            currentMapCenter = target
-            viewModel.onEvent(MapEvent.UpdateUserLocation(target.latitude, target.longitude))
-            if (!hasCenteredOnUser && latestUiState.focusedEventLocation == null) {
-                hasCenteredOnUser = true
-                coroutineScope.launch {
-                    mapViewportState.flyTo(
-                        cameraOptions = CameraOptions.Builder()
-                            .center(Point.fromLngLat(target.longitude, target.latitude))
-                            .zoom(16.5)
-                            .pitch(40.0)
-                            .build(),
-                        animationOptions = MapAnimationOptions.Builder().duration(600L).build()
-                    )
-                }
-            }
-            if (latestUiState.isSharingLocation && latestUiState.locationPrivacyScope.allowsCoordinatesBroadcast) {
-                viewModel.onEvent(
-                    MapEvent.PublishLiveCoordinates(
-                        latitude = loc.latitude,
-                        longitude = loc.longitude,
-                        accuracyMeters = if (loc.hasAccuracy()) loc.accuracy else null,
-                        heading = if (loc.hasBearing()) loc.bearing else null
-                    )
+    LaunchedEffect(isActivePage, hasLocationPermission, isLocationEnabled) {
+        if (isActivePage && hasLocationPermission && !isLocationEnabled && !hasAutoPromptedLocationSettings) {
+            hasAutoPromptedLocationSettings = true
+            promptEnableLocationServices()
+        }
+    }
+
+    LaunchedEffect(uiState.userLocation) {
+        val target = uiState.userLocation ?: return@LaunchedEffect
+        if (!LiveLocationClient.isValidCoordinate(target.latitude, target.longitude)) return@LaunchedEffect
+        currentMapCenter = target
+        if (!hasCenteredOnUser && latestUiState.focusedMapLocation == null) {
+            hasCenteredOnUser = true
+            runCatching {
+                mapViewportState.flyTo(
+                    cameraOptions = CameraOptions.Builder()
+                        .center(Point.fromLngLat(target.longitude, target.latitude))
+                        .zoom(16.5)
+                        .pitch(40.0)
+                        .build(),
+                    animationOptions = MapAnimationOptions.Builder().duration(600L).build()
                 )
             }
         }
     }
 
-    LaunchedEffect(uiState.focusedEventLocation) {
-        uiState.focusedEventLocation?.let { target ->
+    val isHighAccuracyNeeded = uiState.activeNavigation != null || uiState.arViewMode == ArViewMode.AR_CAMERA
+    LaunchedEffect(hasLocationPermission, isLocationEnabled, isHighAccuracyNeeded) {
+        if (!hasLocationPermission || !isLocationEnabled) return@LaunchedEffect
+        locationClient.observeLocationUpdates(highAccuracy = isHighAccuracyNeeded)
+            .catch { }
+            .collect { loc ->
+                val target = GeoCoordinate(loc.latitude, loc.longitude)
+                currentMapCenter = target
+                viewModel.onEvent(MapEvent.UpdateUserLocation(target.latitude, target.longitude))
+                if (!hasCenteredOnUser && latestUiState.focusedMapLocation == null) {
+                    hasCenteredOnUser = true
+                    coroutineScope.launch {
+                        runCatching {
+                            mapViewportState.flyTo(
+                                cameraOptions = CameraOptions.Builder()
+                                    .center(Point.fromLngLat(target.longitude, target.latitude))
+                                    .zoom(16.5)
+                                    .pitch(40.0)
+                                    .build(),
+                                animationOptions = MapAnimationOptions.Builder().duration(600L).build()
+                            )
+                        }
+                    }
+                }
+                if (latestUiState.isSharingLocation && latestUiState.locationPrivacyScope.allowsCoordinatesBroadcast) {
+                    viewModel.onEvent(
+                        MapEvent.PublishLiveCoordinates(
+                            latitude = loc.latitude,
+                            longitude = loc.longitude,
+                            accuracyMeters = if (loc.hasAccuracy()) loc.accuracy else null,
+                            heading = if (loc.hasBearing()) loc.bearing else null
+                        )
+                    )
+                }
+            }
+    }
+
+    LaunchedEffect(uiState.focusedMapLocation) {
+        uiState.focusedMapLocation?.let { target ->
             currentMapCenter = target
             mapViewportState.flyTo(
                 cameraOptions = CameraOptions.Builder()
@@ -523,7 +582,11 @@ private fun MapExplorationContent(
 
     LaunchedEffect(showShareLocationSheet) {
         if (showShareLocationSheet && hasLocationPermission) {
-            recenterToDeviceLocation(zoomLevel = 17.8)
+            if (isLocationEnabled) {
+                recenterToDeviceLocation(zoomLevel = 17.8)
+            } else {
+                promptEnableLocationServices()
+            }
         }
     }
 
@@ -575,22 +638,6 @@ private fun MapExplorationContent(
         }
     }
 
-    val isFullOverlayActive = (uiState.arViewMode == ArViewMode.AR_CAMERA) ||
-        (uiState.activeNavigation != null) ||
-        isMyLocationMode ||
-        (uiState.selectedPlace != null) ||
-        showShareLocationSheet
-
-    LaunchedEffect(isFullOverlayActive) {
-        onToggleBottomBar(!isFullOverlayActive)
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            onToggleBottomBar(true)
-        }
-    }
-
     var isMapPulseLoading by remember { mutableStateOf(true) }
     var isMapboxTilesLoaded by remember { mutableStateOf(false) }
     var minimumPulseElapsed by remember { mutableStateOf(false) }
@@ -616,9 +663,21 @@ private fun MapExplorationContent(
         !showShareLocationSheet &&
         uiState.selectedPlace == null
 
+    LaunchedEffect(uiState.activeNavigation != null) {
+        if (uiState.activeNavigation != null && MapboxOptions.accessToken.isNotBlank()) {
+            runCatching {
+                if (!MapboxNavigationApp.isSetup()) {
+                    MapboxNavigationApp.setup {
+                        NavigationOptions.Builder(context.applicationContext).build()
+                    }
+                }
+            }
+        }
+    }
+
     Crossfade(
         targetState = showArCamera,
-        animationSpec = tween(durationMillis = 360),
+        animationSpec = tween(durationMillis = if (reducedMotion) 0 else 360),
         label = "ArVsMapCrossfade",
         modifier = Modifier.fillMaxSize()
     ) { inArMode ->
@@ -649,84 +708,89 @@ private fun MapExplorationContent(
             )
         } else {
             Box(modifier = Modifier.fillMaxSize()) {
-                // 1. Mapbox 2D/3D Standard Vector Map
-                MapboxCampusMapView(
-                    places = uiState.places,
-                    liveMeets = uiState.liveMeets,
-                    liveFriendLocations = uiState.liveFriendLocations,
-                    selectedFriendUserId = uiState.selectedFriendLocation?.userId,
-                    activeNavigation = uiState.activeNavigation,
-                    isMyLocationMode = isMyLocationMode,
-                    hasLocationPermission = hasLocationPermission,
-                    viewportState = mapViewportState,
-                    onMapLoaded = { isMapboxTilesLoaded = true },
-                    onCameraCenterIdle = { centerCoord ->
-                        currentMapCenter = centerCoord
-                        if (isMyLocationMode) {
-                            coroutineScope.launch {
-                                val resolved = locationClient.reverseGeocode(centerCoord.latitude, centerCoord.longitude)
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?: findNearestPlaceAddress(centerCoord.latitude, centerCoord.longitude, uiState.places)
-                                myLocationAddress = resolved
+                // 1. Mapbox 2D/3D Standard Vector Map (mounted only when Map tab is active to save RAM)
+                if (isActivePage) {
+                    MapboxCampusMapView(
+                        places = uiState.places,
+                        liveMeets = uiState.liveMeets,
+                        liveFriendLocations = uiState.liveFriendLocations,
+                        selectedFriendUserId = uiState.selectedFriendLocation?.userId,
+                        activeNavigation = uiState.activeNavigation,
+                        isMyLocationMode = isMyLocationMode,
+                        hasLocationPermission = hasLocationPermission,
+                        isLocationEnabled = isLocationEnabled,
+                        viewportState = mapViewportState,
+                        onMapLoaded = { isMapboxTilesLoaded = true },
+                        onCameraCenterIdle = { centerCoord ->
+                            currentMapCenter = centerCoord
+                            if (isMyLocationMode) {
+                                coroutineScope.launch {
+                                    val resolved = locationClient.reverseGeocode(centerCoord.latitude, centerCoord.longitude)
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?: findNearestPlaceAddress(centerCoord.latitude, centerCoord.longitude, uiState.places)
+                                    myLocationAddress = resolved
+                                }
                             }
-                        }
-                    },
-                    onMapClick = { tappedCoord ->
-                        if (uiState.isSearchBarActive) {
-                            viewModel.onEvent(MapEvent.SetSearchBarActive(false))
-                        } else if (isMyLocationMode) {
-                            currentMapCenter = tappedCoord
+                        },
+                        onMapClick = { tappedCoord ->
+                            if (uiState.isSearchBarActive) {
+                                viewModel.onEvent(MapEvent.SetSearchBarActive(false))
+                            } else if (isMyLocationMode) {
+                                currentMapCenter = tappedCoord
+                                coroutineScope.launch {
+                                    mapViewportState.flyTo(
+                                        cameraOptions = CameraOptions.Builder()
+                                            .center(Point.fromLngLat(tappedCoord.longitude, tappedCoord.latitude))
+                                            .build(),
+                                        animationOptions = MapAnimationOptions.Builder().duration(450L).build()
+                                    )
+                                }
+                            } else {
+                                viewModel.onEvent(MapEvent.SelectPlace(null))
+                                viewModel.onEvent(MapEvent.SelectMeet(null))
+                                viewModel.onEvent(MapEvent.SelectFriendLocation(null))
+                            }
+                        },
+                        onPlaceClick = { place ->
+                            viewModel.onEvent(MapEvent.SelectFriendLocation(null))
+                            viewModel.onEvent(MapEvent.SelectMeet(null))
+                            viewModel.onEvent(MapEvent.SelectPlace(place))
                             coroutineScope.launch {
                                 mapViewportState.flyTo(
                                     cameraOptions = CameraOptions.Builder()
-                                        .center(Point.fromLngLat(tappedCoord.longitude, tappedCoord.latitude))
+                                        .center(Point.fromLngLat(place.longitude, place.latitude - 0.002))
+                                        .zoom(16.4)
+                                        .pitch(45.0)
                                         .build(),
-                                    animationOptions = MapAnimationOptions.Builder().duration(450L).build()
+                                    animationOptions = MapAnimationOptions.Builder().duration(600L).build()
                                 )
                             }
-                        } else {
+                        },
+                        onMeetClick = { meet ->
+                            viewModel.onEvent(MapEvent.SelectPlace(null))
+                            viewModel.onEvent(MapEvent.SelectFriendLocation(null))
+                            viewModel.onEvent(MapEvent.SelectMeet(meet))
+                        },
+                        onFriendClick = { friendLoc ->
                             viewModel.onEvent(MapEvent.SelectPlace(null))
                             viewModel.onEvent(MapEvent.SelectMeet(null))
-                            viewModel.onEvent(MapEvent.SelectFriendLocation(null))
-                        }
-                    },
-                    onPlaceClick = { place ->
-                        viewModel.onEvent(MapEvent.SelectFriendLocation(null))
-                        viewModel.onEvent(MapEvent.SelectMeet(null))
-                        viewModel.onEvent(MapEvent.SelectPlace(place))
-                        coroutineScope.launch {
-                            mapViewportState.flyTo(
-                                cameraOptions = CameraOptions.Builder()
-                                    .center(Point.fromLngLat(place.longitude, place.latitude - 0.002))
-                                    .zoom(16.4)
-                                    .pitch(45.0)
-                                    .build(),
-                                animationOptions = MapAnimationOptions.Builder().duration(600L).build()
-                            )
-                        }
-                    },
-                    onMeetClick = { meet ->
-                        viewModel.onEvent(MapEvent.SelectPlace(null))
-                        viewModel.onEvent(MapEvent.SelectFriendLocation(null))
-                        viewModel.onEvent(MapEvent.SelectMeet(meet))
-                    },
-                    onFriendClick = { friendLoc ->
-                        viewModel.onEvent(MapEvent.SelectPlace(null))
-                        viewModel.onEvent(MapEvent.SelectMeet(null))
-                        viewModel.onEvent(MapEvent.SelectFriendLocation(friendLoc))
-                        coroutineScope.launch {
-                            mapViewportState.flyTo(
-                                cameraOptions = CameraOptions.Builder()
-                                    .center(Point.fromLngLat(friendLoc.longitude, friendLoc.latitude))
-                                    .zoom(16.8)
-                                    .pitch(0.0)
-                                    .build(),
-                                animationOptions = MapAnimationOptions.Builder().duration(600L).build()
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
+                            viewModel.onEvent(MapEvent.SelectFriendLocation(friendLoc))
+                            coroutineScope.launch {
+                                mapViewportState.flyTo(
+                                    cameraOptions = CameraOptions.Builder()
+                                        .center(Point.fromLngLat(friendLoc.longitude, friendLoc.latitude))
+                                        .zoom(16.8)
+                                        .pitch(0.0)
+                                        .build(),
+                                    animationOptions = MapAnimationOptions.Builder().duration(600L).build()
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(modifier = Modifier.fillMaxSize().background(Color(0xFFEFF3F8)))
+                }
 
                 // Loading Pulse Overlay
                 AnimatedVisibility(
@@ -761,18 +825,19 @@ private fun MapExplorationContent(
                                 onFlashMeetClick = {
                                     isMyLocationMode = true
                                     myLocationStep = MyLocationSheetStep.LOCATION_REVIEW
-                                    if (hasLocationPermission) {
-                                        coroutineScope.launch { recenterToDeviceLocation(zoomLevel = 17.8) }
-                                    } else {
+                                    if (!hasLocationPermission) {
                                         permissionLauncher.launch(
                                             arrayOf(
                                                 Manifest.permission.ACCESS_FINE_LOCATION,
                                                 Manifest.permission.ACCESS_COARSE_LOCATION
                                             )
                                         )
+                                    } else if (!isLocationEnabled) {
+                                        coroutineScope.launch { promptEnableLocationServices() }
+                                    } else {
+                                        coroutineScope.launch { recenterToDeviceLocation(zoomLevel = 17.8) }
                                     }
                                 },
-                                onEventsClick = { viewModel.onEvent(MapEvent.ShowEventsList) },
                                 onShareLocationClick = {
                                     showShareLocationSheet = true
                                     if (!hasLocationPermission) {
@@ -805,6 +870,27 @@ private fun MapExplorationContent(
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp)
                             )
+
+                            if (!uiState.isSearchBarActive && (!hasLocationPermission || !isLocationEnabled)) {
+                                LocationStatusPromptBanner(
+                                    hasPermission = hasLocationPermission,
+                                    onResolveClick = {
+                                        if (!hasLocationPermission) {
+                                            permissionLauncher.launch(
+                                                arrayOf(
+                                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                                )
+                                            )
+                                        } else {
+                                            coroutineScope.launch { promptEnableLocationServices() }
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -829,15 +915,17 @@ private fun MapExplorationContent(
                             onOpenListClick = { viewModel.onEvent(MapEvent.SetSearchBarActive(true)) },
                             onLaunchArClick = { viewModel.onEvent(MapEvent.ToggleArManualMode) },
                             onRecenterClick = {
-                                if (hasLocationPermission) {
-                                    coroutineScope.launch { recenterToDeviceLocation(zoomLevel = 17.5) }
-                                } else {
+                                if (!hasLocationPermission) {
                                     permissionLauncher.launch(
                                         arrayOf(
                                             Manifest.permission.ACCESS_FINE_LOCATION,
                                             Manifest.permission.ACCESS_COARSE_LOCATION
                                         )
                                     )
+                                } else if (!isLocationEnabled) {
+                                    coroutineScope.launch { promptEnableLocationServices() }
+                                } else {
+                                    coroutineScope.launch { recenterToDeviceLocation(zoomLevel = 17.5) }
                                 }
                             },
                             onGotItClick = {
@@ -901,22 +989,26 @@ private fun MapExplorationContent(
                                 }
                             },
                             onRecenterClick = {
-                                if (hasLocationPermission) {
-                                    coroutineScope.launch {
-                                        val centered = recenterToDeviceLocation(zoomLevel = 17.2)
-                                        if (centered) {
-                                            snackbarHostState.showSnackbar("Centered on your device GPS location")
-                                        } else {
-                                            snackbarHostState.showSnackbar("Waiting for GPS fix — check that Location is turned on")
-                                        }
-                                    }
-                                } else {
+                                if (!hasLocationPermission) {
                                     permissionLauncher.launch(
                                         arrayOf(
                                             Manifest.permission.ACCESS_FINE_LOCATION,
                                             Manifest.permission.ACCESS_COARSE_LOCATION
                                         )
                                     )
+                                } else if (!isLocationEnabled) {
+                                    coroutineScope.launch {
+                                        promptEnableLocationServices()
+                                    }
+                                } else {
+                                    coroutineScope.launch {
+                                        val centered = recenterToDeviceLocation(zoomLevel = 17.2)
+                                        if (centered) {
+                                            snackbarHostState.showSnackbar("Centered on your device GPS location")
+                                        } else {
+                                            snackbarHostState.showSnackbar("Acquiring GPS signal — wait a moment or step near a window")
+                                        }
+                                    }
                                 }
                             }
                         )
@@ -930,7 +1022,7 @@ private fun MapExplorationContent(
                     }
                 }
 
-                // 4. Floating "AR Camera" + Quick Add Event FABs (Bottom Right, hidden during active 2D navigation deck)
+                // 4. Floating Zoom & "AR Camera" Controls (Bottom Right, hidden during active 2D navigation deck)
                 AnimatedVisibility(
                     visible = !isMapPulseLoading &&
                         uiState.activeNavigation == null &&
@@ -940,8 +1032,8 @@ private fun MapExplorationContent(
                         uiState.selectedFriendLocation == null &&
                         !isMyLocationMode &&
                         !isHostingLiveMeet,
-                    enter = fadeIn(tween(300)),
-                    exit = fadeOut(),
+                    enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(300)),
+                    exit = if (reducedMotion) ExitTransition.None else fadeOut(),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .navigationBarsPadding()
@@ -953,20 +1045,63 @@ private fun MapExplorationContent(
                     ) {
                         Surface(
                             shape = CircleShape,
+                            shadowElevation = 6.dp,
+                            border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                            color = Color.White.copy(alpha = 0.96f),
+                            modifier = Modifier.accessibleTouchTarget().size(48.dp)
+                        ) {
+                            IconButton(
+                                onClick = { adjustMapZoom(1.0) },
+                                modifier = Modifier.accessibleTouchTarget()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "Zoom in map",
+                                    tint = Color(0xFF0F172A)
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = CircleShape,
+                            shadowElevation = 6.dp,
+                            border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                            color = Color.White.copy(alpha = 0.96f),
+                            modifier = Modifier.accessibleTouchTarget().size(48.dp)
+                        ) {
+                            IconButton(
+                                onClick = { adjustMapZoom(-1.0) },
+                                modifier = Modifier.accessibleTouchTarget()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Remove,
+                                    contentDescription = "Zoom out map",
+                                    tint = Color(0xFF0F172A)
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = CircleShape,
                             shadowElevation = 8.dp,
                             border = BorderStroke(1.5.dp, Color(0xFF00D4FF)),
                             color = Color(0xFF0A66FF),
-                            modifier = Modifier.clickable {
-                                viewModel.onEvent(MapEvent.ToggleArManualMode)
-                            }
+                            modifier = Modifier
+                                .accessibleTouchTarget(minHeight = 48.dp)
+                                .clickable {
+                                    viewModel.onEvent(MapEvent.ToggleArManualMode)
+                                }
+                                .semantics(mergeDescendants = true) {
+                                    role = Role.Button
+                                }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.ViewInAr,
-                                    contentDescription = "Launch AR View",
+                                    contentDescription = null,
                                     tint = Color.White,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -978,21 +1113,6 @@ private fun MapExplorationContent(
                                     fontSize = 12.5.sp
                                 )
                             }
-                        }
-
-                        FloatingActionButton(
-                            onClick = { onOpenCreateAtPlace(null) },
-                            shape = CircleShape,
-                            containerColor = BrandOnboardingNavy,
-                            contentColor = Color.White,
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = "Create Campus Event or Flash Meet",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
                         }
                     }
                 }
@@ -1195,7 +1315,14 @@ private fun MapExplorationContent(
                                     )
                                 )
                             },
-                            onHostMeetHere = { onOpenCreateAtPlace(place) }
+                            onHostMeetHere = {
+                                currentMapCenter = GeoCoordinate(place.latitude, place.longitude)
+                                myLocationName = place.name
+                                myLocationAddress = place.address
+                                myLocationStep = MyLocationSheetStep.SELECT_FRIENDS
+                                isMyLocationMode = true
+                                viewModel.onEvent(MapEvent.SelectPlace(null))
+                            }
                         )
                     }
                 }
@@ -1298,22 +1425,27 @@ private fun MapboxDestinationSearchBar(
                 border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .accessibleTouchTarget(minHeight = 48.dp)
                     .clickable(onClick = onActivate)
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        contentDescription = "Search destinations"
+                    }
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
                         imageVector = Icons.Default.Search,
-                        contentDescription = "Search destinations",
-                        tint = Color(0xFF0A66FF),
+                        contentDescription = null,
+                        tint = Color(0xFF005EC4),
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "Search any place, address, or landmark...",
-                        color = Color(0xFF64748B),
+                        color = Color(0xFF475569),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
@@ -1338,8 +1470,11 @@ private fun MapboxDestinationSearchBar(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { onSubmitSearch(query) }),
                         leadingIcon = {
-                            IconButton(onClick = { onSubmitSearch(query) }) {
-                                Icon(Icons.Default.Search, contentDescription = "Search", tint = Color(0xFF0A66FF))
+                            IconButton(
+                                onClick = { onSubmitSearch(query) },
+                                modifier = Modifier.accessibleTouchTarget()
+                            ) {
+                                Icon(Icons.Default.Search, contentDescription = "Search", tint = Color(0xFF005EC4))
                             }
                         },
                         trailingIcon = {
@@ -1349,7 +1484,10 @@ private fun MapboxDestinationSearchBar(
                                     strokeWidth = 2.dp
                                 )
                             } else {
-                                IconButton(onClick = onClear) {
+                                IconButton(
+                                    onClick = onClear,
+                                    modifier = Modifier.accessibleTouchTarget()
+                                ) {
                                     Icon(Icons.Default.Close, contentDescription = "Close Search")
                                 }
                             }
@@ -1374,7 +1512,11 @@ private fun MapboxDestinationSearchBar(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .accessibleTouchTarget(minHeight = 48.dp)
                                         .clickable { onSelectSuggestion(item) }
+                                        .semantics(mergeDescendants = true) {
+                                            role = Role.Button
+                                        }
                                         .padding(horizontal = 14.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -1516,8 +1658,12 @@ private fun Hyper2dTopManeuverOverlay(
             color = Color(0xE6E8EEF8),
             shadowElevation = 3.dp,
             modifier = Modifier
-                .size(42.dp)
+                .accessibleTouchTarget()
+                .size(48.dp)
                 .clickable(onClick = onCancelNavigation)
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                }
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
@@ -1629,11 +1775,15 @@ private fun Hyper2dBottomNavigationDeck(
 
                 Surface(
                     shape = RoundedCornerShape(24.dp),
-                    color = if (session.hasArrived) Color(0xFF16A34A) else Color(0xFF1264D8),
+                    color = if (session.hasArrived) Color(0xFF047857) else Color(0xFF1264D8),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
+                        .accessibleTouchTarget(minHeight = 48.dp)
+                        .height(48.dp)
                         .clickable(onClick = onGotItClick)
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Button
+                        }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
@@ -1712,15 +1862,15 @@ private fun FriendLocationDetailCard(
                     }
                 }
 
-                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color(0xFF64748B))
+                IconButton(onClick = onDismiss, modifier = Modifier.accessibleTouchTarget()) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color(0xFF475569))
                 }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
 
             Text(
-                text = formatCoordinateHemisphere(location.latitude, location.longitude),
+                text = GeoSpatialMath.formatCoordinateHemisphere(location.latitude, location.longitude),
                 fontSize = 12.sp,
                 color = Color(0xFF64748B)
             )
@@ -1794,7 +1944,7 @@ private fun MeetDetailCard(
                             text = meet.category.name.replace('_', ' '),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF007AFF),
+                            color = Color(0xFF005EC4),
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                             maxLines = 1,
                             softWrap = false
@@ -1813,11 +1963,11 @@ private fun MeetDetailCard(
                     )
                 }
 
-                IconButton(onClick = onDismiss, modifier = Modifier.size(26.dp)) {
+                IconButton(onClick = onDismiss, modifier = Modifier.accessibleTouchTarget()) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Close",
-                        tint = Color(0xFF64748B)
+                        tint = Color(0xFF475569)
                     )
                 }
             }
@@ -1953,6 +2103,71 @@ private fun MeetDetailCard(
                         fontSize = 12.sp,
                         maxLines = 1,
                         softWrap = false
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocationStatusPromptBanner(
+    hasPermission: Boolean,
+    onResolveClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = BrandOnboardingNavy.copy(alpha = 0.94f),
+        border = BorderStroke(1.dp, Color(0xFFFBBF24).copy(alpha = 0.55f)),
+        shadowElevation = 6.dp,
+        modifier = modifier.accessibleLiveRegion()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.LocationOff,
+                contentDescription = null,
+                tint = Color(0xFFFBBF24),
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = if (!hasPermission) {
+                    "Location permission is off"
+                } else {
+                    "Device Location is off — map can't zoom to you"
+                },
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                shape = CircleShape,
+                color = Color(0xFFFBBF24),
+                modifier = Modifier
+                    .accessibleTouchTarget(minHeight = 48.dp)
+                    .clickable(onClick = onResolveClick)
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                    }
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = if (!hasPermission) "Allow" else "Turn on",
+                        color = BrandOnboardingNavy,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                     )
                 }
             }

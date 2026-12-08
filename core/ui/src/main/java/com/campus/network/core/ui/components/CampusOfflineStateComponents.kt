@@ -57,6 +57,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -66,8 +70,14 @@ import com.airbnb.lottie.compose.LottieCompositionSpec
 import com.airbnb.lottie.compose.LottieConstants
 import com.airbnb.lottie.compose.rememberLottieComposition
 import com.campus.network.core.ui.R
-import com.campus.network.core.ui.theme.BrandBlueMid
+import com.campus.network.core.ui.accessibility.accessibleFocusIndicator
+import com.campus.network.core.ui.accessibility.accessibleLiveRegion
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import com.campus.network.core.ui.accessibility.decorativeMedia
+import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
+import com.campus.network.core.ui.theme.BorderStrong
 import com.campus.network.core.ui.theme.BrandBluePrimary
+import com.campus.network.core.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -228,24 +238,26 @@ fun CampusOfflineTopBanner(
             color = if (!isOnline) Color(0xFFFFFBEB) else Color(0xFFF0FDF4),
             shadowElevation = 10.dp,
             border = BorderStroke(
-                width = 1.dp,
-                color = if (!isOnline) Color(0xFFFDE68A) else Color(0xFFBBF7D0)
+                width = 1.2.dp,
+                color = if (!isOnline) Color(0xFFD97706) else Color(0xFF047857)
             ),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .accessibleLiveRegion(assertive = !isOnline)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 15.dp),
-                verticalAlignment = Alignment.Top
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                // Leading Exclamation / Check Circle Badge drawn in Canvas
+                // Leading Exclamation / Check Circle Badge drawn in Canvas (state conveyed by text)
                 Canvas(
                     modifier = Modifier
-                        .padding(top = 2.dp)
+                        .decorativeMedia()
                         .size(22.dp)
                 ) {
-                    val badgeColor = if (!isOnline) Color(0xFF78716C) else Color(0xFF15803D)
+                    val badgeColor = if (!isOnline) Color(0xFF92400E) else Color(0xFF047857)
                     drawCircle(
                         color = badgeColor,
                         style = Stroke(width = 1.8.dp.toPx())
@@ -306,17 +318,24 @@ fun CampusOfflineTopBanner(
                     Spacer(modifier = Modifier.width(10.dp))
                     Surface(
                         shape = CircleShape,
-                        color = BrandBluePrimary.copy(alpha = 0.10f),
+                        color = BrandBluePrimary.copy(alpha = 0.12f),
                         modifier = Modifier
                             .align(Alignment.CenterVertically)
-                            .clickable(onClick = onRetryClick)
+                            .accessibleTouchTarget()
+                            .accessibleFocusIndicator(shape = CircleShape)
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "Retry network connection",
+                                onClick = onRetryClick
+                            )
+                            .semantics { contentDescription = "Retry network connection" }
                     ) {
                         Text(
                             text = "Retry",
-                            fontSize = 12.5.sp,
+                            fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = BrandBluePrimary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                         )
                     }
                 }
@@ -341,6 +360,7 @@ fun CampusNoInternetEmptyState(
     val composition by rememberLottieComposition(
         LottieCompositionSpec.RawRes(R.raw.no_internet)
     )
+    val reducedMotion = rememberReducedMotionEnabled()
 
     Column(
         modifier = modifier
@@ -351,8 +371,11 @@ fun CampusNoInternetEmptyState(
     ) {
         LottieAnimation(
             composition = composition,
-            iterations = LottieConstants.IterateForever,
-            modifier = Modifier.size(210.dp)
+            iterations = if (reducedMotion) 1 else LottieConstants.IterateForever,
+            isPlaying = !reducedMotion,
+            modifier = Modifier
+                .size(210.dp)
+                .decorativeMedia()
         )
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -362,7 +385,8 @@ fun CampusNoInternetEmptyState(
             fontSize = 21.sp,
             fontWeight = FontWeight.Bold,
             color = Color(0xFF0F172A),
-            textAlign = TextAlign.Center
+            textAlign = TextAlign.Center,
+            modifier = Modifier.semantics { heading() }
         )
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -370,7 +394,7 @@ fun CampusNoInternetEmptyState(
         Text(
             text = subtitle,
             fontSize = 15.sp,
-            color = Color(0xFF64748B),
+            color = TextSecondary,
             textAlign = TextAlign.Center,
             lineHeight = 22.sp
         )
@@ -380,16 +404,17 @@ fun CampusNoInternetEmptyState(
         OutlinedButton(
             onClick = onTryAgainClick,
             shape = CircleShape,
-            border = BorderStroke(1.2.dp, Color(0xFFCBD5E1)),
+            border = BorderStroke(1.2.dp, BorderStrong),
             colors = ButtonDefaults.outlinedButtonColors(
                 containerColor = Color.White,
                 contentColor = Color(0xFF0F172A)
             ),
-            contentPadding = PaddingValues(horizontal = 28.dp, vertical = 12.dp)
+            contentPadding = PaddingValues(horizontal = 28.dp, vertical = 14.dp),
+            modifier = Modifier.accessibleTouchTarget()
         ) {
             Text(
                 text = "Try again",
-                fontSize = 15.sp,
+                fontSize = 15.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Color(0xFF0F172A)
             )
@@ -421,8 +446,10 @@ fun CampusInlineNetworkAlertCard(
         Surface(
             shape = RoundedCornerShape(14.dp),
             color = Color(0xFFFFF5F5),
-            border = BorderStroke(1.2.dp, Color(0xFFFCA5A5)),
-            modifier = Modifier.fillMaxWidth()
+            border = BorderStroke(1.2.dp, Color(0xFFDC2626)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .accessibleLiveRegion(assertive = true)
         ) {
             Row(
                 modifier = Modifier
@@ -433,6 +460,7 @@ fun CampusInlineNetworkAlertCard(
                 // Solid crimson exclamation circle icon
                 Canvas(
                     modifier = Modifier
+                        .decorativeMedia()
                         .padding(top = 2.dp)
                         .size(22.dp)
                 ) {

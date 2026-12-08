@@ -244,7 +244,7 @@ class ServerChannelChatRepository(
         limit: Int = 120
     ): Result<List<RemoteChannelChatMessage>> = withContext(ioDispatcher) {
         runCatching {
-            val rows: List<ServerChannelMessageRow> = supabase.from("campus_server_channel_messages")
+            val rawRows: List<ServerChannelMessageRow> = supabase.from("campus_server_channel_messages")
                 .select(columns = Columns.ALL) {
                     filter {
                         eq("channel_id", channelId)
@@ -252,10 +252,14 @@ class ServerChannelChatRepository(
                             gt("timestamp_epoch_ms", afterEpochMs)
                         }
                     }
-                    order("timestamp_epoch_ms", order = Order.ASCENDING)
+                    order(
+                        "timestamp_epoch_ms",
+                        order = if (afterEpochMs > 0L) Order.ASCENDING else Order.DESCENDING
+                    )
                     limit(limit.toLong())
                 }
                 .decodeList<ServerChannelMessageRow>()
+            val rows = if (afterEpochMs > 0L) rawRows else rawRows.reversed()
 
             val names = try {
                 profileNameResolver.resolve(rows.map { it.sender_id })

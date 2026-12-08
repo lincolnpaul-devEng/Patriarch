@@ -8,11 +8,30 @@ import com.campus.network.core.model.stableUserId
 import com.campus.network.core.network.SupabaseSdkClientProvider
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
+import io.github.jan.supabase.postgrest.rpc
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import org.json.JSONArray
 import java.io.IOException
+
+@Serializable
+private data class PendingDirectChatMessageRow(
+    val id: String,
+    val channel_id: String,
+    val sender_id: String,
+    val sender_name: String,
+    val text: String,
+    val timestamp_epoch_ms: Long,
+    val is_optimistic: Boolean = false,
+    val image_url: String? = null,
+    val gif_url: String? = null,
+    val reply_to_text: String? = null,
+    val is_delivered: Boolean = false,
+    val is_read: Boolean = false
+)
 
 /** Coordinates remote delta reads and local-first pending writes. */
 class DeltaSyncManager private constructor(
@@ -22,7 +41,6 @@ class DeltaSyncManager private constructor(
     private val liveStreamRepository: LiveStreamRepository,
     private val profileRepository: StudentProfileRepository,
     private val placesRepository: PlacesRepository,
-    private val campusEventsRepository: CampusEventsRepository,
     private val database: CampusDatabase,
     private val supabase: SupabaseClient = SupabaseSdkClientProvider.defaultClient,
     private val watermarkStore: SyncWatermarkStore,
@@ -43,7 +61,6 @@ class DeltaSyncManager private constructor(
                     liveStreamRepository = LiveStreamRepository(database, supabase),
                     profileRepository = StudentProfileRepository(database, supabase),
                     placesRepository = PlacesRepository(database, supabase),
-                    campusEventsRepository = CampusEventsRepository(database, supabase),
                     database = database,
                     supabase = supabase,
                     watermarkStore = SyncWatermarkStore.apply { initialize(appContext) }
@@ -60,7 +77,6 @@ class DeltaSyncManager private constructor(
             "campus_market_items" to syncMarketItems(),
             "campus_micro_gigs" to syncMicroGigs(),
             "campus_flash_meets" to syncFlashMeets(),
-            "campus_events" to syncCampusEvents(),
             "campus_places" to syncCampusPlaces(),
             "campus_live_streams" to syncLiveStreams()
         )
@@ -87,6 +103,7 @@ class DeltaSyncManager private constructor(
         database.liveStreamDao().getPendingStreams().forEach { accept(uploadLiveStream(it)) }
         database.streamCommentDao().getPendingComments().forEach { accept(uploadComment(it)) }
         database.flashMeetDao().getPendingMeets().forEach { accept(uploadFlashMeet(it)) }
+        database.chatMessageDao().getPendingMessages().forEach { accept(uploadDirectMessage(it)) }
         database.serverChannelMessageDao().getPendingSyncMessages().forEach { accept(uploadChannelMessage(it)) }
         shouldRetry
     }
@@ -126,6 +143,9 @@ class DeltaSyncManager private constructor(
         database.flashMeetDao().getFailedMeets().forEach {
             database.flashMeetDao().updateSyncStatus(it.id, it.syncId, SyncStatus.PENDING.name)
         }
+        database.chatMessageDao().getFailedChatMessages().forEach {
+            database.chatMessageDao().updateChatMessageSyncStatus(it.id, SyncStatus.PENDING.name, it.syncId)
+        }
         database.serverChannelMessageDao().getFailedSyncMessages().forEach {
             database.serverChannelMessageDao().updateSyncStatus(it.id, it.syncId, SyncStatus.PENDING.name)
         }
@@ -150,13 +170,6 @@ class DeltaSyncManager private constructor(
 
     private suspend fun syncFlashMeets(): Long = runDelta("campus_flash_meets") {
         flashMeetRepository.syncRemoteFlashMeets(it)
-    }
-
-    private suspend fun syncCampusEvents(): Long = runDelta("campus_events") {
-        val currentId = profileRepository.getProfile().value.stableUserId()
-            .ifBlank { com.campus.network.core.network.SupabaseSessionStore.session()?.optString("user_id").orEmpty() }
-            .ifBlank { null }
-        campusEventsRepository.syncRemoteEvents(currentId)
     }
 
     private suspend fun syncCampusPlaces(): Long = runDelta("campus_places") {
@@ -220,9 +233,19 @@ class DeltaSyncManager private constructor(
             Result.failure(SecurityException("Sign in before syncing profile changes"))
         } else {
             runCatching {
-                // Upsert (not update) so a missing provisioned row is created instead of a
-                // silent 0-row no-op, and the client's PK id is never sent (server-owned).
-                supabase.from("campusprofile").upsert(
+                SupabaseSdkClientProvider.ensureSessionLoaded()
+                runCatching {
+                    supabase.postgrest.rpc(
+                        "ensure_campusprofile_for_auth_user",
+                        EnsureProfileParams(
+                            p_full_name = row.fullName,
+                            p_avatar_url = row.avatarUrl
+                        )
+                    )
+                }
+                // Update by user_id after ensuring the row exists so client writes never trigger
+                // synthetic INSERT UUID self-conflicts against the email uniqueness trigger.
+                supabase.from("campusprofile").update(
                     CampusProfileWriteRow(
                         user_id = userId,
                         full_name = row.fullName,
@@ -246,9 +269,10 @@ class DeltaSyncManager private constructor(
                         onboarding_preferences = OnboardingPreferencesRow.fromDomain(
                             com.campus.network.core.database.entity.StudentProfileEntity.deserializeOnboardingPreferences(row.onboardingPreferencesJson)
                         )
-                    ),
-                    onConflict = "user_id"
-                )
+                    )
+                ) {
+                    filter { eq("user_id", userId) }
+                }
                 Unit
             }
         }
@@ -504,6 +528,36 @@ class DeltaSyncManager private constructor(
         }
         return updateStatus(result) {
             database.serverChannelMessageDao().updateSyncStatus(row.id, row.syncId, it)
+        }
+    }
+
+    private suspend fun uploadDirectMessage(row: ChatMessageEntity): Boolean {
+        val result = runCatching {
+            val remoteImage = (row.imageUrl ?: row.imageUri)
+                ?.takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+            supabase.from("campus_chat_messages").upsert(
+                PendingDirectChatMessageRow(
+                    id = row.id,
+                    channel_id = row.channelId,
+                    sender_id = row.senderId,
+                    sender_name = row.senderName.ifBlank { "Student" },
+                    text = row.text,
+                    timestamp_epoch_ms = row.timestampEpochMs,
+                    is_optimistic = false,
+                    image_url = remoteImage,
+                    gif_url = row.gifUrl?.takeIf { it.isNotBlank() },
+                    reply_to_text = row.replyToText?.takeIf { it.isNotBlank() },
+                    is_delivered = false,
+                    is_read = false
+                )
+            )
+            Unit
+        }
+        if (result.isSuccess) {
+            database.chatMessageDao().markMessageSynced(row.id)
+        }
+        return updateStatus(result) {
+            database.chatMessageDao().updateChatMessageSyncStatus(row.id, it, row.syncId)
         }
     }
 }

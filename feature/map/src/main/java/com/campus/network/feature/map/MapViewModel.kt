@@ -3,7 +3,6 @@ package com.campus.network.feature.map
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.campus.network.core.data.CampusEventsRepository
 import com.campus.network.core.data.CampusInboxNotifier
 import com.campus.network.core.data.FlashMeetRepository
 import com.campus.network.core.data.LiveLocationRepository
@@ -12,7 +11,6 @@ import com.campus.network.core.data.StudentProfileRepository
 import com.campus.network.core.database.dao.FriendDao
 import com.campus.network.core.database.entity.FriendEntity
 import com.campus.network.core.model.AudienceFilter
-import com.campus.network.core.model.CampusEventRecord
 import com.campus.network.core.model.CampusPlace
 import com.campus.network.core.model.FlashMeet
 import com.campus.network.core.model.FriendLiveLocation
@@ -35,12 +33,6 @@ import com.campus.network.feature.map.domain.GeoSpatialMath
 import com.campus.network.feature.map.domain.GeospatialAnchorMode
 import com.campus.network.feature.map.domain.SearchSuggestionItem
 import com.campus.network.feature.map.domain.TiltSwitchPolicy
-import com.campus.network.feature.map.events.CampusEvent
-import com.campus.network.feature.map.events.EventBadgeType
-import com.campus.network.feature.map.events.MapNavigationMode
-import com.campus.network.feature.map.events.artworkKeyForRes
-import com.campus.network.feature.map.events.artworkResForKey
-import com.campus.network.feature.map.events.formatEventDateTime
 import com.campus.network.feature.map.sensor.DeviceOrientationSensor
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -82,14 +74,10 @@ data class MapUiState(
     val selectedMeet: FlashMeet? = null,
     val activeHostedMeet: FlashMeet? = null,
     val joinedMeetIds: Set<String> = emptySet(),
-    val isCreateDialogVisible: Boolean = false,
     val savedPlaceIds: Set<String> = emptySet(),
     val beenPlaceIds: Set<String> = emptySet(),
     val feedbackMessage: String? = null,
-    val navigationMode: MapNavigationMode = MapNavigationMode.MAP,
-    val events: List<CampusEvent> = emptyList(),
-    val selectedEvent: CampusEvent? = null,
-    val focusedEventLocation: GeoCoordinate? = null,
+    val focusedMapLocation: GeoCoordinate? = null,
     val studentProfile: StudentProfile? = null,
     val stableCurrentUserId: String = "",
     val friends: List<CampusFriend> = emptyList(),
@@ -163,14 +151,6 @@ sealed interface MapEvent {
         val longitude: Double? = null,
         val invitedFriendIds: List<String> = emptyList()
     ) : MapEvent
-    data class CreateCampusEvent(
-        val event: CampusEvent,
-        val alsoPublishAsFlashMeet: Boolean = false,
-        val flashMeetCategory: MeetCategory = MeetCategory.PROJECT_HACK,
-        val durationMinutes: Int = 60
-    ) : MapEvent
-    data class DeleteCampusEvent(val eventId: String) : MapEvent
-    data class ToggleCreateDialog(val show: Boolean) : MapEvent
 
     // Live friend location sharing events
     data class StartLocationSharing(val ttlMinutes: Int = 30) : MapEvent
@@ -199,13 +179,6 @@ sealed interface MapEvent {
     ) : MapEvent
     data object StopWalkingNavigation : MapEvent
 
-    // Events screen UI flow events
-    data object ShowEventsList : MapEvent
-    data class SelectEvent(val event: CampusEvent) : MapEvent
-    data object BackToEvents : MapEvent
-    data object ShowMap : MapEvent
-    data class ToggleRegisterEvent(val eventId: String) : MapEvent
-    data class FocusEventLocationOnMap(val event: CampusEvent) : MapEvent
     data class FocusCoordinatesOnMap(val latitude: Double, val longitude: Double) : MapEvent
     data object RefreshMapData : MapEvent
 }
@@ -225,7 +198,6 @@ class MapViewModel @Inject constructor(
     private val flashMeetRepository: FlashMeetRepository,
     private val placesRepository: PlacesRepository,
     private val studentProfileRepository: StudentProfileRepository,
-    private val campusEventsRepository: CampusEventsRepository,
     private val liveLocationRepository: LiveLocationRepository,
     private val campusInboxNotifier: CampusInboxNotifier,
     private val friendDao: FriendDao,
@@ -244,14 +216,13 @@ class MapViewModel @Inject constructor(
     private val _searchSuggestions = MutableStateFlow<List<SearchSuggestionItem>>(emptyList())
     private val _isSearchingDestinations = MutableStateFlow(false)
     private val _isSearchBarActive = MutableStateFlow(false)
-    private val _userLocation = MutableStateFlow<GeoCoordinate?>(null)
+    private val _userLocation = MutableStateFlow<GeoCoordinate?>(
+        liveLocationClient.getPersistedLastRealLocation()
+    )
     private val _selectedMeetId = MutableStateFlow<String?>(null)
     private val _selectedMeetCategory = MutableStateFlow<MeetCategory?>(null)
-    private val _isCreateDialogVisible = MutableStateFlow(false)
     private val _feedbackMessage = MutableStateFlow<String?>(null)
-    private val _navigationMode = MutableStateFlow(MapNavigationMode.MAP)
-    private val _selectedEventId = MutableStateFlow<String?>(null)
-    private val _focusedEventLocation = MutableStateFlow<GeoCoordinate?>(null)
+    private val _focusedMapLocation = MutableStateFlow<GeoCoordinate?>(null)
     private val _selectedFriendUserId = MutableStateFlow<String?>(null)
     private val _currentProfile = MutableStateFlow<StudentProfile?>(null)
     private val _latestAllPlaces = MutableStateFlow<List<CampusPlace>>(emptyList())
@@ -279,7 +250,6 @@ class MapViewModel @Inject constructor(
         val friendIds = uiState.value.friends.map { it.id }.toSet()
         viewModelScope.launch { flashMeetRepository.syncRemoteFlashMeets() }
         viewModelScope.launch { flashMeetRepository.syncJoinedMeetIds(userId) }
-        viewModelScope.launch { campusEventsRepository.syncRemoteEvents(userId) }
         viewModelScope.launch { liveLocationRepository.syncVisibleFriendLocations(userId) }
         viewModelScope.launch { placesRepository.syncPlaces(userId, friendIds) }
     }
@@ -297,7 +267,6 @@ class MapViewModel @Inject constructor(
         val selectedPlaceId: String?,
         val selectedMeetId: String?,
         val selectedFriendUserId: String?,
-        val isCreateDialogVisible: Boolean,
         val feedbackMessage: String?,
         val userLocation: GeoCoordinate?
     )
@@ -318,10 +287,7 @@ class MapViewModel @Inject constructor(
         val scope: LocationPrivacyScope
     )
 
-    private data class EventsAndProfileState(
-        val navMode: MapNavigationMode,
-        val events: List<CampusEvent>,
-        val selectedEventId: String?,
+    private data class ProfileAndFocusState(
         val focusedLocation: GeoCoordinate?,
         val currentProfile: StudentProfile?,
         val knownProfiles: Map<String, StudentProfile>,
@@ -353,11 +319,11 @@ class MapViewModel @Inject constructor(
         combine(_selectedPlaceId, _selectedMeetId, _selectedFriendUserId) { placeId, meetId, friendId ->
             Triple(placeId, meetId, friendId)
         },
-        combine(_isCreateDialogVisible, _feedbackMessage, _userLocation) { createVis, feedback, userLoc ->
-            Triple(createVis, feedback, userLoc)
+        combine(_feedbackMessage, _userLocation) { feedback, userLoc ->
+            feedback to userLoc
         }
-    ) { (placeId, meetId, friendId), (createVis, feedback, userLoc) ->
-        SelectionState(placeId, meetId, friendId, createVis, feedback, userLoc)
+    ) { (placeId, meetId, friendId), (feedback, userLoc) ->
+        SelectionState(placeId, meetId, friendId, feedback, userLoc)
     }
 
     private val placesAndMeetsFlow = combine(
@@ -386,32 +352,17 @@ class MapViewModel @Inject constructor(
         LocationShareState(liveLocs, isSharing, token, scope)
     }
 
-    private val eventsAndProfileFlow = combine(
-        combine(
-            _navigationMode,
-            campusEventsRepository.observeEvents(),
-            _selectedEventId
-        ) { navMode, eventRecords, selectedEventId ->
-            Triple(navMode, eventRecords.map { it.toUiEvent() }, selectedEventId)
-        },
-        combine(
-            _focusedEventLocation,
-            _currentProfile,
-            studentProfileRepository.knownProfiles,
-            acceptedFriendsFlow
-        ) { focusedLoc, currentProf, knownMap, friendEntities ->
-            listOf(focusedLoc, currentProf, knownMap, friendEntities)
-        }
-    ) { (navMode, uiEvents, selectedEventId), extras ->
-        @Suppress("UNCHECKED_CAST")
-        EventsAndProfileState(
-            navMode = navMode,
-            events = uiEvents,
-            selectedEventId = selectedEventId,
-            focusedLocation = extras[0] as GeoCoordinate?,
-            currentProfile = extras[1] as StudentProfile?,
-            knownProfiles = (extras[2] as? Map<String, StudentProfile>).orEmpty(),
-            acceptedFriendEntities = (extras[3] as? List<FriendEntity>).orEmpty()
+    private val profileAndFocusFlow = combine(
+        _focusedMapLocation,
+        _currentProfile,
+        studentProfileRepository.knownProfiles,
+        acceptedFriendsFlow
+    ) { focusedLoc, currentProf, knownMap, friendEntities ->
+        ProfileAndFocusState(
+            focusedLocation = focusedLoc,
+            currentProfile = currentProf,
+            knownProfiles = knownMap,
+            acceptedFriendEntities = friendEntities
         )
     }
 
@@ -448,9 +399,9 @@ class MapViewModel @Inject constructor(
         selectionStateFlow,
         placesAndMeetsFlow,
         locationShareFlow,
-        eventsAndProfileFlow
-    ) { filters, selection, data, locShare, evProf ->
-        listOf(filters, selection, data, locShare, evProf)
+        profileAndFocusFlow
+    ) { filters, selection, data, locShare, profFocus ->
+        listOf(filters, selection, data, locShare, profFocus)
     }
 
     val uiState: StateFlow<MapUiState> = combine(
@@ -461,15 +412,15 @@ class MapViewModel @Inject constructor(
         val selection = coreList[1] as SelectionState
         val data = coreList[2] as PlacesAndMeetsState
         val locShare = coreList[3] as LocationShareState
-        val evProf = coreList[4] as EventsAndProfileState
+        val profFocus = coreList[4] as ProfileAndFocusState
 
-        val currentProfile = evProf.currentProfile
-        val knownMap = evProf.knownProfiles
+        val currentProfile = profFocus.currentProfile
+        val knownMap = profFocus.knownProfiles
         val stableCurrentId = currentProfile?.stableUserId().orEmpty()
         val canonicalProfile = resolveCanonicalProfile(currentProfile, knownMap)
 
         val campusFriends = buildAcceptedCampusFriends(
-            acceptedEntities = evProf.acceptedFriendEntities,
+            acceptedEntities = profFocus.acceptedFriendEntities,
             knownProfiles = knownMap,
             liveLocations = locShare.liveLocations
         )
@@ -543,14 +494,10 @@ class MapViewModel @Inject constructor(
             selectedMeet = data.meets.firstOrNull { it.id == selection.selectedMeetId },
             activeHostedMeet = activeHostedMeet,
             joinedMeetIds = data.joinedMeetIds,
-            isCreateDialogVisible = selection.isCreateDialogVisible,
             savedPlaceIds = data.savedIds,
             beenPlaceIds = data.beenIds,
             feedbackMessage = selection.feedbackMessage,
-            navigationMode = evProf.navMode,
-            events = evProf.events,
-            selectedEvent = evProf.events.firstOrNull { it.id == evProf.selectedEventId },
-            focusedEventLocation = evProf.focusedLocation,
+            focusedMapLocation = profFocus.focusedLocation,
             studentProfile = canonicalProfile,
             stableCurrentUserId = stableCurrentId,
             friends = campusFriends,
@@ -574,10 +521,17 @@ class MapViewModel @Inject constructor(
     )
 
     init {
+        _userLocation.value?.let { cached ->
+            walkingNavigationController.updateUserLocationFallback(cached)
+        }
         viewModelScope.launch {
-            liveLocationClient.getLastOrCurrentLocation()?.let { loc ->
-                _userLocation.value = GeoCoordinate(loc.latitude, loc.longitude)
-            }
+            runCatching { liveLocationClient.getLastOrCurrentLocation() }
+                .getOrNull()
+                ?.let { loc ->
+                    val coord = GeoCoordinate(loc.latitude, loc.longitude)
+                    _userLocation.value = coord
+                    walkingNavigationController.updateUserLocationFallback(coord)
+                }
         }
         viewModelScope.launch {
             placesRepository.places.collect { list ->
@@ -611,9 +565,6 @@ class MapViewModel @Inject constructor(
             is MapEvent.SelectPlace -> _selectedPlaceId.value = event.place?.id
             is MapEvent.FilterCategory -> {
                 _selectedCategory.value = event.category
-                if (event.category == PlaceCategory.EVENTS) {
-                    _navigationMode.value = MapNavigationMode.EVENTS_LIST
-                }
             }
             is MapEvent.FilterAudience -> _audienceFilter.value = event.audience
             is MapEvent.FilterRegion -> _selectedRegion.value = event.region
@@ -753,7 +704,6 @@ class MapViewModel @Inject constructor(
             is MapEvent.FilterMeetCategory -> {
                 _selectedMeetCategory.value = event.category
             }
-            is MapEvent.ToggleCreateDialog -> _isCreateDialogVisible.value = event.show
             is MapEvent.CreateMeet -> {
                 viewModelScope.launch {
                     val creatorUserId = currentStableUserId()
@@ -803,95 +753,14 @@ class MapViewModel @Inject constructor(
                             if (res.isSuccess) notifiedCount++
                         }
 
-                        _isCreateDialogVisible.value = false
                         _feedbackMessage.value = if (notifiedCount > 0) {
                             "Flash Meet live! Invited $notifiedCount friend(s)."
                         } else {
                             "Campus Flash Meet published live!"
                         }
                     } else {
-                        _isCreateDialogVisible.value = false
                         _feedbackMessage.value = "Could not publish Flash Meet to the remote database. Please check your connection and tap to retry. Tap to Retry."
                     }
-                }
-            }
-            is MapEvent.CreateCampusEvent -> {
-                viewModelScope.launch {
-                    val creatorUserId = currentStableUserId()
-                    if (creatorUserId.isBlank()) {
-                        _feedbackMessage.value = "Sign in to publish a campus event."
-                        return@launch
-                    }
-                    val profileName = currentUiDisplayName()
-                    val resolvedHostName = event.event.hostName.trim().ifBlank { profileName }
-                    val resolvedStartIso = event.event.startTimeIso.ifBlank {
-                        java.time.Instant.now().toString()
-                    }
-                    val resolvedArtworkKey = event.event.artworkKey.ifBlank {
-                        artworkKeyForRes(event.event.artworkRes)
-                    }
-
-                    val eventResult = campusEventsRepository.createEvent(
-                        id = event.event.id,
-                        creatorUserId = creatorUserId,
-                        title = event.event.title,
-                        hostName = resolvedHostName,
-                        description = event.event.description,
-                        locationName = event.event.locationName,
-                        fullAddress = event.event.fullAddress,
-                        latitude = event.event.latitude,
-                        longitude = event.event.longitude,
-                        startTimeIso = resolvedStartIso,
-                        category = event.event.category,
-                        priceLabel = event.event.priceLabel,
-                        maxCapacity = event.event.maxCapacity,
-                        artworkKey = resolvedArtworkKey,
-                        bannerUrl = event.event.bannerUrl
-                    )
-
-                    if (eventResult.isFailure) {
-                        _isCreateDialogVisible.value = false
-                        _feedbackMessage.value = "Campus event was not published: ${
-                            eventResult.exceptionOrNull()?.localizedMessage ?: "sync failed"
-                        }"
-                        return@launch
-                    }
-
-                    var confirmation = "Campus Event published to Events Hub!"
-                    if (event.alsoPublishAsFlashMeet) {
-                        val meet = flashMeetRepository.createFlashMeet(
-                            title = event.event.title,
-                            description = event.event.description,
-                            category = event.flashMeetCategory,
-                            latitude = event.event.latitude,
-                            longitude = event.event.longitude,
-                            locationName = event.event.locationName,
-                            creatorUserId = creatorUserId,
-                            durationMinutes = event.durationMinutes,
-                            creatorDisplayName = resolvedHostName
-                        )
-                        if (meet.syncStatus != "SYNCED") {
-                            confirmation = "Campus event published, but the Flash Meet could not be synced to the remote database. Tap to Retry."
-                        } else {
-                            confirmation = "Flash Meet & Campus Event published live!"
-                        }
-                    }
-
-                    _isCreateDialogVisible.value = false
-                    _feedbackMessage.value = confirmation
-                }
-            }
-            is MapEvent.DeleteCampusEvent -> {
-                viewModelScope.launch {
-                    campusEventsRepository.deleteEvent(event.eventId)
-                        .onSuccess {
-                            _selectedEventId.value = null
-                            _navigationMode.value = MapNavigationMode.EVENTS_LIST
-                            _feedbackMessage.value = "Campus event cancelled."
-                        }
-                        .onFailure { err ->
-                            _feedbackMessage.value = err.localizedMessage ?: "Failed to cancel event."
-                        }
                 }
             }
             is MapEvent.StartLocationSharing -> {
@@ -984,8 +853,7 @@ class MapViewModel @Inject constructor(
                     liveLocationRepository.redeemShareToken(event.token, currentId)
                         .onSuccess { loc ->
                             _selectedFriendUserId.value = loc.userId
-                            _focusedEventLocation.value = GeoCoordinate(loc.latitude, loc.longitude)
-                            _navigationMode.value = MapNavigationMode.MAP
+                            _focusedMapLocation.value = GeoCoordinate(loc.latitude, loc.longitude)
                             _feedbackMessage.value = "Viewing ${loc.displayName}'s live location."
                         }
                         .onFailure { err ->
@@ -1036,9 +904,8 @@ class MapViewModel @Inject constructor(
                     _selectedPlaceId.value = null
                     _selectedMeetId.value = null
                     _selectedFriendUserId.value = null
-                    _navigationMode.value = MapNavigationMode.MAP
                     _isSearchBarActive.value = false
-                    _focusedEventLocation.value = event.destination
+                    _focusedMapLocation.value = event.destination
 
                     if (origin != null) {
                         walkingNavigationController.startWalkingRoute(
@@ -1064,51 +931,8 @@ class MapViewModel @Inject constructor(
                     _tiltSwitchPolicy.value = TiltSwitchPolicy.AUTO_TILT
                 }
             }
-
-            // Events screen UI flow event handling
-            is MapEvent.ShowEventsList -> {
-                _navigationMode.value = MapNavigationMode.EVENTS_LIST
-                viewModelScope.launch {
-                    campusEventsRepository.syncRemoteEvents(currentStableUserId().ifBlank { null })
-                }
-            }
-            is MapEvent.SelectEvent -> {
-                _selectedEventId.value = event.event.id
-                _navigationMode.value = MapNavigationMode.EVENT_DETAIL
-            }
-            is MapEvent.BackToEvents -> {
-                _navigationMode.value = MapNavigationMode.EVENTS_LIST
-            }
-            is MapEvent.ShowMap -> {
-                _navigationMode.value = MapNavigationMode.MAP
-            }
-            is MapEvent.ToggleRegisterEvent -> {
-                viewModelScope.launch {
-                    val userId = currentStableUserId()
-                    if (userId.isBlank()) {
-                        _feedbackMessage.value = "Sign in to RSVP for campus events."
-                        return@launch
-                    }
-                    campusEventsRepository.toggleRsvp(event.eventId, currentUiDisplayName())
-                        .onSuccess { (registered, _) ->
-                            _feedbackMessage.value = if (registered) {
-                                "RSVP confirmed! You're on the guest list."
-                            } else {
-                                "RSVP cancelled."
-                            }
-                        }
-                        .onFailure { err ->
-                            _feedbackMessage.value = err.localizedMessage ?: "Unable to update RSVP."
-                        }
-                }
-            }
-            is MapEvent.FocusEventLocationOnMap -> {
-                _focusedEventLocation.value = GeoCoordinate(event.event.latitude, event.event.longitude)
-                _navigationMode.value = MapNavigationMode.MAP
-            }
             is MapEvent.FocusCoordinatesOnMap -> {
-                _focusedEventLocation.value = GeoCoordinate(event.latitude, event.longitude)
-                _navigationMode.value = MapNavigationMode.MAP
+                _focusedMapLocation.value = GeoCoordinate(event.latitude, event.longitude)
             }
             is MapEvent.RefreshMapData -> {
                 viewModelScope.launch {
@@ -1254,7 +1078,7 @@ class MapViewModel @Inject constructor(
                 if (destItem.isCampusPlace && destItem.placeId != null) {
                     _selectedPlaceId.value = destItem.placeId
                 }
-                _focusedEventLocation.value = coord
+                _focusedMapLocation.value = coord
                 val origin = _userLocation.value
                     ?: liveLocationClient.getLastOrCurrentLocation()?.let {
                         GeoCoordinate(it.latitude, it.longitude).also { c -> _userLocation.value = c }
@@ -1285,37 +1109,6 @@ class MapViewModel @Inject constructor(
             ?.fullName
             ?.takeIf(String::isRealProfileDisplayName)
             .orEmpty()
-    }
-
-    private fun CampusEventRecord.toUiEvent(): CampusEvent {
-        return CampusEvent(
-            id = id,
-            creatorId = creatorId,
-            title = title,
-            hostName = hostName,
-            hostAvatarRes = 0,
-            artworkRes = artworkResForKey(artworkKey),
-            artworkKey = artworkKey,
-            bannerUrl = bannerUrl,
-            dateTimeFormatted = formatEventDateTime(startTimeIso, startTimeEpochMs),
-            startTimeIso = startTimeIso,
-            startTimeEpochMs = startTimeEpochMs,
-            locationName = locationName,
-            fullAddress = fullAddress,
-            statusBadge = if (isUserRegistered) EventBadgeType.GOING else null,
-            priceLabel = priceLabel,
-            maxCapacity = maxCapacity,
-            isFeatured = false,
-            featuredLabel = null,
-            description = description,
-            isUserRegistered = isUserRegistered,
-            category = category,
-            latitude = latitude,
-            longitude = longitude,
-            guestCount = attendeeCount,
-            attendeeNames = attendeeNames,
-            dateSection = if (isUserRegistered) "Your Events" else "Upcoming Events"
-        )
     }
 
     companion object {

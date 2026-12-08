@@ -53,6 +53,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -121,6 +131,8 @@ fun SellSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .imePadding()
+                    .accessiblePane("Sell on campus")
                     .verticalScroll(rememberScrollState())
                     .drawerDotGrid()
                     .padding(horizontal = 18.dp)
@@ -134,17 +146,19 @@ fun SellSheet(
                         fontFamily = SquadaOne,
                         color = HomescreenInk,
                         fontSize = 23.sp,
-                        letterSpacing = 1.5.sp
+                        letterSpacing = 1.5.sp,
+                        modifier = Modifier.accessibleHeading()
                     )
                     Text(
                         if (selectedTab == 0) "List an item with Safe Trade pickup" else "Post a gig students can join",
-                        color = HomescreenInk.copy(alpha = 0.7f),
+                        color = HomescreenInk.copy(alpha = 0.78f),
                         fontSize = 12.sp
                     )
                 }
                 IconButton(
                     onClick = onOpenMySelling,
                     modifier = Modifier
+                        .accessibleTouchTarget()
                         .size(38.dp)
                         .clip(CircleShape)
                         .background(HomescreenInk)
@@ -160,6 +174,7 @@ fun SellSheet(
                 IconButton(
                     onClick = onDismiss,
                     modifier = Modifier
+                        .accessibleTouchTarget()
                         .size(38.dp)
                         .clip(CircleShape)
                         .background(Color.White)
@@ -193,9 +208,14 @@ private fun SellTabSwitch(selected: Int, onSelect: (Int) -> Unit) {
             Box(
                 modifier = Modifier
                     .weight(1f)
+                    .accessibleTouchTarget(minHeight = 48.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(if (selected == index) HomescreenOrange else Color.Transparent)
-                    .clickable { onSelect(index) }
+                    .selectable(
+                        selected = selected == index,
+                        role = Role.Tab,
+                        onClick = { onSelect(index) }
+                    )
                     .padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -263,11 +283,15 @@ private fun SellItemTab(
                         photoPicker.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                         )
+                    }
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        contentDescription = "Add photos"
                     },
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(Icons.Outlined.AddAPhoto, contentDescription = "Add photos", tint = HomescreenInk, modifier = Modifier.size(22.dp))
+                    Icon(Icons.Outlined.AddAPhoto, contentDescription = null, tint = HomescreenInk, modifier = Modifier.size(22.dp))
                     Text("+ ADD", fontFamily = SquadaOne, color = HomescreenInk, fontSize = 11.sp)
                 }
             }
@@ -278,12 +302,13 @@ private fun SellItemTab(
                     .size(84.dp)
                     .clip(RoundedCornerShape(14.dp))
             ) {
-                AsyncImage(uri, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                AsyncImage(uri, contentDescription = "Listing photo preview", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 IconButton(
                     onClick = { photoUris = photoUris - uri },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(4.dp)
+                        .accessibleTouchTarget()
                         .size(22.dp)
                         .clip(CircleShape)
                         .background(HomescreenInk)
@@ -296,8 +321,8 @@ private fun SellItemTab(
     if (photoUris.isEmpty()) {
         Text(
             "Add up to 5 real photos. Listings without photos get ignored.",
-            color = HomescreenInk.copy(alpha = 0.65f),
-            fontSize = 11.sp
+            color = HomescreenInk.copy(alpha = 0.78f),
+            fontSize = 12.sp
         )
     }
 
@@ -336,12 +361,17 @@ private fun SellItemTab(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .accessibleTouchTarget(minHeight = 48.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(if (isChosen) HomescreenInk else Color.White)
-                        .clickable {
-                            selectedSpotId = if (isChosen) null else spot.id
-                            if (!isChosen) pinnedSpot = null
-                        }
+                        .selectable(
+                            selected = isChosen,
+                            role = Role.RadioButton,
+                            onClick = {
+                                selectedSpotId = if (isChosen) null else spot.id
+                                if (!isChosen) pinnedSpot = null
+                            }
+                        )
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -639,12 +669,16 @@ private fun SellGigTab(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .accessibleTouchTarget(minHeight = 48.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(Color.White)
             .clickable {
                 bannerPicker.launch(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                 )
+            }
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
             }
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -744,7 +778,9 @@ private fun SectionLabel(text: String) {
         color = HomescreenInk,
         fontSize = 13.sp,
         letterSpacing = 1.sp,
-        modifier = Modifier.padding(bottom = 6.dp)
+        modifier = Modifier
+            .padding(bottom = 6.dp)
+            .accessibleHeading()
     )
 }
 
@@ -774,7 +810,10 @@ private fun WhiteField(
             onValueChange = onValueChange,
             singleLine = singleLine,
             maxLines = maxLines,
-            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = keyboardType),
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                keyboardType = keyboardType,
+                imeAction = if (singleLine) ImeAction.Next else ImeAction.Default
+            ),
             shape = RoundedCornerShape(12.dp),
             colors = TextFieldDefaults.colors(
                 focusedContainerColor = Color.White,
@@ -788,7 +827,7 @@ private fun WhiteField(
             modifier = Modifier.fillMaxWidth()
         )
         supportingText?.let {
-            Text(it, color = HomescreenInk.copy(alpha = 0.6f), fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
+            Text(it, color = HomescreenInk.copy(alpha = 0.78f), fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
         }
     }
 }
@@ -802,10 +841,16 @@ private fun ChipRow(options: List<String>, selected: String?, onSelect: (String?
                 val isChosen = selected == option
                 Box(
                     modifier = Modifier
+                        .accessibleTouchTarget(minHeight = 48.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .background(if (isChosen) HomescreenInk else Color.White)
-                        .clickable { onSelect(if (isChosen) null else option) }
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                        .selectable(
+                            selected = isChosen,
+                            role = Role.Checkbox,
+                            onClick = { onSelect(if (isChosen) null else option) }
+                        )
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
                         option,

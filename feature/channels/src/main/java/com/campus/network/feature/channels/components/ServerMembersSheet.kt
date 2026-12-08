@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -50,11 +52,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import com.campus.network.feature.channels.model.FriendRequestStatus
 import com.campus.network.feature.channels.model.ServerMemberItem
 import com.campus.network.feature.channels.model.ServerRoleType
@@ -114,6 +124,8 @@ fun ServerMembersSheet(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .accessiblePane(if (channelName != null) "#$channelName Members" else "$serverName Members")
+                .imePadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
@@ -123,28 +135,29 @@ fun ServerMembersSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = if (channelName != null) "#$channelName Members" else "$serverName Members",
                         fontSize = 19.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF1E1F22)
+                        color = Color(0xFF1E1F22),
+                        modifier = Modifier.accessibleHeading()
                     )
                     Text(
                         text = "${filteredMembers.size} members in roster",
                         fontSize = 12.5.sp,
-                        color = Color(0xFF5C6470)
+                        color = Color(0xFF475569)
                     )
                 }
 
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.accessibleTouchTarget()
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = "Close",
-                        tint = Color(0xFF5C6470),
+                        contentDescription = "Close members sheet",
+                        tint = Color(0xFF475569),
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -177,23 +190,26 @@ fun ServerMembersSheet(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         textStyle = TextStyle(
                             fontSize = 14.sp,
                             color = Color(0xFF1E1F22),
                             fontWeight = FontWeight.Normal
                         ),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics { contentDescription = "Search server members" }
                     )
                     if (searchQuery.isNotEmpty()) {
                         IconButton(
                             onClick = { searchQuery = "" },
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.accessibleTouchTarget()
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
-                                contentDescription = "Clear",
-                                tint = Color(0xFF5C6470),
-                                modifier = Modifier.size(14.dp)
+                                contentDescription = "Clear search",
+                                tint = Color(0xFF475569),
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
@@ -277,9 +293,11 @@ fun ServerMemberRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .accessibleTouchTarget(minHeight = 52.dp)
             .clip(RoundedCornerShape(8.dp))
+            .semantics(mergeDescendants = true) { role = Role.Button }
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -327,7 +345,7 @@ fun ServerMemberRow(
                     ) {
                         Text(
                             text = member.serverTag.uppercase(),
-                            fontSize = 9.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color(member.serverTagColorHex),
                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)

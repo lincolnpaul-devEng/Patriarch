@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -39,6 +40,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -64,6 +66,8 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,8 +79,15 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -88,6 +99,11 @@ import com.campus.network.core.data.StudentProfileRepository
 import com.campus.network.core.model.CountryDirectoryEntry
 import com.campus.network.core.model.OnboardingPreferences
 import com.campus.network.core.model.UniversityDirectoryEntry
+import com.campus.network.core.ui.accessibility.accessibleFocusIndicator
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleLiveRegion
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import com.campus.network.core.ui.theme.BorderStrong
 import com.campus.network.core.ui.theme.BorderSubtle
 import com.campus.network.core.ui.theme.BrandBlueAction
@@ -106,19 +122,20 @@ import kotlinx.coroutines.launch
 
 // Global Theme Color Tokens from Patriarch Design System (Color.kt / Theme.kt)
 private val PureWhite = SurfaceWhite
-private val InkBlack = TextPrimary               // Slate 900 (#0F172A)
+private val InkBlack = HomescreenInk             // Deep crisp ink (#0B0612)
 private val BrandPrimary = BrandBluePrimary      // Patriarch Brand Blue (#014784)
 private val BrandAction = BrandBlueAction        // Interactive CTA Blue (#2658B7)
-private val BrandSelectedBg = BrandBlueLight     // Subtle blue tint for active state (#E0EDFA)
-private val MutedText = TextSecondary            // Slate 500 (#64748B)
-private val SubtleGrey = TextMuted               // Slate 400 (#94A3B8)
+private val BrandSelectedBg = BrandBlueLight     // Solid blue tint for selected cards (#E0EDFA)
+private val OnPurpleSubtitle = Color(0xFF1F1233) // High-contrast dark violet ink directly on HomescreenPurple
+private val CardSubtitleInk = Color(0xFF334155)  // Dark Slate 700 on white cards (7.2:1+ contrast)
+private val MutedText = TextSecondary
+private val SubtleGrey = TextMuted
 private val UnselectedBorder = BorderStrong      // Slate 300 (#CBD5E1)
-private val DividerHairline = BorderSubtle       // Slate 200 (#E2E8F0)
-private val DisabledPillGrey = BorderStrong      // Disabled button fill (#CBD5E1)
-private val SkipLinkBlue = BrandBlueInteractive  // Interactive link blue (#0284C7)
-private val CalloutBubbleBg = SurfaceSubtle      // Slate 50 (#F8FAFC)
+private val DividerHairline = Color(0x330B0612)  // Visible subtle ink hairline on HomescreenPurple
+private val DisabledPillGrey = Color(0x73FFFFFF) // Frosted translucent white pill when disabled
+private val CalloutBubbleBg = PureWhite          // Crisp white bubble matching triangle tail
 private val VerifiedGreenBg = BrandGreenSoft
-private val VerifiedGreenText = BrandGreen
+private val VerifiedGreenText = Color(0xFF15803D) // Deeper emerald for sharp legibility on green pill
 
 enum class OnboardingStep {
     LANGUAGE,
@@ -146,33 +163,58 @@ fun OnboardingSurveyScreen(
     val profile by studentProfileRepository.getProfile().collectAsState(initial = null)
     val initialPrefs = profile?.onboardingPreferences ?: OnboardingPreferences()
 
-    var currentStep by remember { mutableStateOf(OnboardingStep.LANGUAGE) }
+    var currentStepName by rememberSaveable { mutableStateOf(OnboardingStep.LANGUAGE.name) }
+    val currentStep = runCatching { OnboardingStep.valueOf(currentStepName) }
+        .getOrDefault(OnboardingStep.LANGUAGE)
     var isSaving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
 
-    // Survey state
-    var languageCode by remember { mutableStateOf(initialPrefs.languageCode.ifBlank { "en" }) }
-    var selectedCountryCode by remember { mutableStateOf(initialPrefs.countryCode.ifBlank { "KE" }) }
-    var selectedCountryName by remember { mutableStateOf(initialPrefs.countryName.ifBlank { "Kenya" }) }
-    var selectedCurrencyCode by remember { mutableStateOf(initialPrefs.currencyCode.ifBlank { "KES" }) }
-    var selectedRegion by remember { mutableStateOf(initialPrefs.regionName) }
-    var selectedUniversityName by remember { mutableStateOf(initialPrefs.universityName) }
-    var selectedUniversityDomain by remember { mutableStateOf(initialPrefs.universityDomain) }
-    var isCustomUniversity by remember { mutableStateOf(initialPrefs.isCustomUniversity) }
-    var isVerifiedStudentEmail by remember { mutableStateOf(initialPrefs.isVerifiedStudentEmail) }
+    // Survey state preserved across configuration changes / process death
+    var languageCode by rememberSaveable { mutableStateOf(initialPrefs.languageCode.ifBlank { "en" }) }
+    var selectedCountryCode by rememberSaveable { mutableStateOf(initialPrefs.countryCode.ifBlank { "KE" }) }
+    var selectedCountryName by rememberSaveable { mutableStateOf(initialPrefs.countryName.ifBlank { "Kenya" }) }
+    var selectedCurrencyCode by rememberSaveable { mutableStateOf(initialPrefs.currencyCode.ifBlank { "KES" }) }
+    var selectedRegion by rememberSaveable { mutableStateOf(initialPrefs.regionName) }
+    var selectedUniversityName by rememberSaveable { mutableStateOf(initialPrefs.universityName) }
+    var selectedUniversityDomain by rememberSaveable { mutableStateOf(initialPrefs.universityDomain) }
+    var isCustomUniversity by rememberSaveable { mutableStateOf(initialPrefs.isCustomUniversity) }
+    var isVerifiedStudentEmail by rememberSaveable { mutableStateOf(initialPrefs.isVerifiedStudentEmail) }
 
-    var selectedFaculty by remember { mutableStateOf(initialPrefs.faculty.ifBlank { "Computing & Informatics" }) }
-    var selectedYear by remember { mutableStateOf(initialPrefs.yearOfStudy.ifBlank { "Year 3" }) }
-    val selectedIntents = remember { mutableStateListOf<String>().apply { addAll(initialPrefs.intents) } }
-    val selectedCategories = remember { mutableStateListOf<String>().apply { addAll(initialPrefs.favoriteCategories) } }
-    val selectedPriorities = remember { mutableStateListOf<String>().apply { addAll(initialPrefs.priorities) } }
-    var pushNotificationsOptIn by remember { mutableStateOf(initialPrefs.pushNotificationsOptIn) }
+    var selectedFaculty by rememberSaveable { mutableStateOf(initialPrefs.faculty) }
+    var selectedYear by rememberSaveable { mutableStateOf(initialPrefs.yearOfStudy) }
+    val selectedIntents = rememberSaveable(
+        saver = listSaver(
+            save = { it.toList() },
+            restore = { mutableStateListOf<String>().apply { addAll(it) } }
+        )
+    ) { mutableStateListOf<String>().apply { addAll(initialPrefs.intents) } }
+    val selectedCategories = rememberSaveable(
+        saver = listSaver(
+            save = { it.toList() },
+            restore = { mutableStateListOf<String>().apply { addAll(it) } }
+        )
+    ) { mutableStateListOf<String>().apply { addAll(initialPrefs.favoriteCategories) } }
+    val selectedPriorities = rememberSaveable(
+        saver = listSaver(
+            save = { it.toList() },
+            restore = { mutableStateListOf<String>().apply { addAll(it) } }
+        )
+    ) { mutableStateListOf<String>().apply { addAll(initialPrefs.priorities) } }
+    var pushNotificationsOptIn by rememberSaveable { mutableStateOf(initialPrefs.pushNotificationsOptIn) }
 
     // Directory data
     var countries by remember { mutableStateOf<List<CountryDirectoryEntry>>(emptyList()) }
     var regionsForCountry by remember { mutableStateOf<List<String>>(emptyList()) }
     var universitiesForSelection by remember { mutableStateOf<List<UniversityDirectoryEntry>>(emptyList()) }
-    var universitySearchQuery by remember { mutableStateOf("") }
+    var universitySearchQuery by rememberSaveable { mutableStateOf("") }
+
+    fun matchesSignedInEmailDomain(uniDomain: String): Boolean {
+        val cleanUniDomain = uniDomain.trim().lowercase()
+        val emailDomain = profile?.universityEmail?.trim()?.lowercase()?.substringAfter("@", "") ?: ""
+        return cleanUniDomain.isNotEmpty() &&
+            emailDomain.isNotEmpty() &&
+            (emailDomain == cleanUniDomain || emailDomain.endsWith(".$cleanUniDomain"))
+    }
 
     // Sync email-verified prefill if profile loads
     LaunchedEffect(profile?. onboardingPreferences) {
@@ -219,6 +261,8 @@ fun OnboardingSurveyScreen(
     val strings = remember(languageCode) { OnboardingSurveyCatalog.stringsFor(languageCode) }
 
     fun persistAndFinish(completedConsent: Boolean = true) {
+        val hasPersonalizationInputs = selectedIntents.isNotEmpty() || selectedCategories.isNotEmpty()
+        val effectiveConsent = completedConsent && hasPersonalizationInputs
         val finalPrefs = OnboardingPreferences(
             languageCode = languageCode,
             countryCode = selectedCountryCode,
@@ -235,7 +279,7 @@ fun OnboardingSurveyScreen(
             favoriteCategories = if (completedConsent) selectedCategories.toList() else emptyList(),
             priorities = if (completedConsent) selectedPriorities.toList() else emptyList(),
             pushNotificationsOptIn = pushNotificationsOptIn,
-            personalizedNewsConsent = completedConsent,
+            personalizedNewsConsent = effectiveConsent,
             hasCompletedSurvey = true
         )
         if (isSaving) return
@@ -264,7 +308,7 @@ fun OnboardingSurveyScreen(
     }
 
     fun stepBack() {
-        currentStep = when (currentStep) {
+        currentStepName = when (currentStep) {
             OnboardingStep.LANGUAGE -> OnboardingStep.LANGUAGE
             OnboardingStep.COUNTRY -> OnboardingStep.LANGUAGE
             OnboardingStep.REGION -> OnboardingStep.COUNTRY
@@ -276,7 +320,7 @@ fun OnboardingSurveyScreen(
             OnboardingStep.SURVEY_4_PRIORITIES -> OnboardingStep.SURVEY_3_CATEGORIES
             OnboardingStep.PUSH_OPT_IN -> OnboardingStep.SURVEY_4_PRIORITIES
             OnboardingStep.PERSONALIZED_NEWS -> OnboardingStep.PUSH_OPT_IN
-        }
+        }.name
     }
 
     BackHandler(enabled = currentStep != OnboardingStep.LANGUAGE) {
@@ -288,7 +332,7 @@ fun OnboardingSurveyScreen(
     ) { granted ->
         pushNotificationsOptIn = granted
         com.campus.network.core.ui.notifications.CampusSystemNotificationCenter.setPushEnabled(context, granted)
-        currentStep = OnboardingStep.PERSONALIZED_NEWS
+        currentStepName = OnboardingStep.PERSONALIZED_NEWS.name
     }
 
     Surface(
@@ -296,7 +340,8 @@ fun OnboardingSurveyScreen(
             .fillMaxSize()
             .background(com.campus.network.core.ui.components.HomescreenPurple)
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .imePadding(),
         color = com.campus.network.core.ui.components.HomescreenPurple
     ) {
         AnimatedContent(
@@ -309,7 +354,7 @@ fun OnboardingSurveyScreen(
                     strings = strings,
                     selectedLanguageCode = languageCode,
                     onSelectLanguage = { languageCode = it },
-                    onContinue = { currentStep = OnboardingStep.COUNTRY }
+                    onContinue = { currentStepName = OnboardingStep.COUNTRY.name }
                 )
 
                 OnboardingStep.COUNTRY -> CountrySelectionStep(
@@ -323,10 +368,10 @@ fun OnboardingSurveyScreen(
                     },
                     onBack = { stepBack() },
                     onContinue = {
-                        currentStep = if (regionsForCountry.isNotEmpty()) {
-                            OnboardingStep.REGION
+                        currentStepName = if (regionsForCountry.isNotEmpty()) {
+                            OnboardingStep.REGION.name
                         } else {
-                            OnboardingStep.UNIVERSITY
+                            OnboardingStep.UNIVERSITY.name
                         }
                     }
                 )
@@ -339,7 +384,7 @@ fun OnboardingSurveyScreen(
                     selectedRegion = selectedRegion,
                     onSelectRegion = { selectedRegion = it },
                     onBack = { stepBack() },
-                    onContinue = { currentStep = OnboardingStep.UNIVERSITY }
+                    onContinue = { currentStepName = OnboardingStep.UNIVERSITY.name }
                 )
 
                 OnboardingStep.UNIVERSITY -> UniversitySelectionStep(
@@ -356,22 +401,23 @@ fun OnboardingSurveyScreen(
                         selectedUniversityName = uni.name
                         selectedUniversityDomain = uni.domain
                         isCustomUniversity = false
+                        isVerifiedStudentEmail = matchesSignedInEmailDomain(uni.domain)
                     },
                     onSelectCustomUniversity = { customName ->
                         selectedUniversityName = customName
                         selectedUniversityDomain = ""
                         isCustomUniversity = true
-                        isVerifiedStudentEmail = true
+                        isVerifiedStudentEmail = false
                     },
                     onBack = { stepBack() },
-                    onContinue = { currentStep = OnboardingStep.WELCOME }
+                    onContinue = { currentStepName = OnboardingStep.WELCOME.name }
                 )
 
                 OnboardingStep.WELCOME -> WelcomeSurveyStep(
                     strings = strings,
                     universityName = selectedUniversityName,
-                    onContinue = { currentStep = OnboardingStep.SURVEY_1_ACADEMIC },
-                    onSkip = { currentStep = OnboardingStep.SURVEY_1_ACADEMIC }
+                    onContinue = { currentStepName = OnboardingStep.SURVEY_1_ACADEMIC.name },
+                    onSkip = { currentStepName = OnboardingStep.SURVEY_1_ACADEMIC.name }
                 )
 
                 OnboardingStep.SURVEY_1_ACADEMIC -> SurveyAcademicStep(
@@ -382,8 +428,12 @@ fun OnboardingSurveyScreen(
                     onSelectFaculty = { selectedFaculty = it },
                     onSelectYear = { selectedYear = it },
                     onBack = { stepBack() },
-                    onSkip = { currentStep = OnboardingStep.SURVEY_2_INTENT },
-                    onContinue = { currentStep = OnboardingStep.SURVEY_2_INTENT }
+                    onSkip = {
+                        selectedFaculty = ""
+                        selectedYear = ""
+                        currentStepName = OnboardingStep.SURVEY_2_INTENT.name
+                    },
+                    onContinue = { currentStepName = OnboardingStep.SURVEY_2_INTENT.name }
                 )
 
                 OnboardingStep.SURVEY_2_INTENT -> SurveyIntentStep(
@@ -394,8 +444,11 @@ fun OnboardingSurveyScreen(
                         if (id in selectedIntents) selectedIntents.remove(id) else selectedIntents.add(id)
                     },
                     onBack = { stepBack() },
-                    onSkip = { currentStep = OnboardingStep.SURVEY_3_CATEGORIES },
-                    onContinue = { currentStep = OnboardingStep.SURVEY_3_CATEGORIES }
+                    onSkip = {
+                        selectedIntents.clear()
+                        currentStepName = OnboardingStep.SURVEY_3_CATEGORIES.name
+                    },
+                    onContinue = { currentStepName = OnboardingStep.SURVEY_3_CATEGORIES.name }
                 )
 
                 OnboardingStep.SURVEY_3_CATEGORIES -> SurveyCategoriesStep(
@@ -406,8 +459,11 @@ fun OnboardingSurveyScreen(
                         if (id in selectedCategories) selectedCategories.remove(id) else selectedCategories.add(id)
                     },
                     onBack = { stepBack() },
-                    onSkip = { currentStep = OnboardingStep.SURVEY_4_PRIORITIES },
-                    onContinue = { currentStep = OnboardingStep.SURVEY_4_PRIORITIES }
+                    onSkip = {
+                        selectedCategories.clear()
+                        currentStepName = OnboardingStep.SURVEY_4_PRIORITIES.name
+                    },
+                    onContinue = { currentStepName = OnboardingStep.SURVEY_4_PRIORITIES.name }
                 )
 
                 OnboardingStep.SURVEY_4_PRIORITIES -> SurveyPrioritiesStep(
@@ -418,12 +474,16 @@ fun OnboardingSurveyScreen(
                         if (id in selectedPriorities) selectedPriorities.remove(id) else selectedPriorities.add(id)
                     },
                     onBack = { stepBack() },
-                    onSkip = { currentStep = OnboardingStep.PUSH_OPT_IN },
-                    onContinue = { currentStep = OnboardingStep.PUSH_OPT_IN }
+                    onSkip = {
+                        selectedPriorities.clear()
+                        currentStepName = OnboardingStep.PUSH_OPT_IN.name
+                    },
+                    onContinue = { currentStepName = OnboardingStep.PUSH_OPT_IN.name }
                 )
 
                 OnboardingStep.PUSH_OPT_IN -> PushOptInStep(
                     strings = strings,
+                    onBack = { stepBack() },
                     onContinue = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             val hasPerm = ContextCompat.checkSelfPermission(
@@ -434,16 +494,19 @@ fun OnboardingSurveyScreen(
                                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                             } else {
                                 pushNotificationsOptIn = true
-                                currentStep = OnboardingStep.PERSONALIZED_NEWS
+                                com.campus.network.core.ui.notifications.CampusSystemNotificationCenter.setPushEnabled(context, true)
+                                currentStepName = OnboardingStep.PERSONALIZED_NEWS.name
                             }
                         } else {
                             pushNotificationsOptIn = true
-                            currentStep = OnboardingStep.PERSONALIZED_NEWS
+                            com.campus.network.core.ui.notifications.CampusSystemNotificationCenter.setPushEnabled(context, true)
+                            currentStepName = OnboardingStep.PERSONALIZED_NEWS.name
                         }
                     },
                     onSkip = {
                         pushNotificationsOptIn = false
-                        currentStep = OnboardingStep.PERSONALIZED_NEWS
+                        com.campus.network.core.ui.notifications.CampusSystemNotificationCenter.setPushEnabled(context, false)
+                        currentStepName = OnboardingStep.PERSONALIZED_NEWS.name
                     }
                 )
 
@@ -513,11 +576,14 @@ private fun SurveyTopBar(
         if (showBack) {
             IconButton(
                 onClick = onBack,
-                modifier = Modifier.align(Alignment.CenterStart)
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .accessibleTouchTarget()
+                    .accessibleFocusIndicator(shape = CircleShape)
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                    contentDescription = "Back",
+                    contentDescription = "Navigate back",
                     tint = InkBlack,
                     modifier = Modifier.size(30.dp)
                 )
@@ -527,24 +593,33 @@ private fun SurveyTopBar(
         if (!stepText.isNullOrEmpty()) {
             Text(
                 text = stepText,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Normal,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
                 color = InkBlack,
-                modifier = Modifier.align(Alignment.Center)
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .semantics { contentDescription = "Survey step $stepText" }
             )
         }
 
         if (!skipLabel.isNullOrEmpty()) {
-            Text(
-                text = skipLabel,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Normal,
-                color = SkipLinkBlue,
+            Surface(
+                onClick = onSkip,
+                shape = CircleShape,
+                color = PureWhite,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .clickable(onClick = onSkip)
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            )
+                    .accessibleTouchTarget()
+                    .accessibleFocusIndicator(shape = CircleShape)
+            ) {
+                Text(
+                    text = skipLabel,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = InkBlack,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                )
+            }
         }
     }
 }
@@ -567,11 +642,13 @@ private fun QuestionHeaderWithMascot(prompt: String) {
         Spacer(modifier = Modifier.width(12.dp))
         Text(
             text = prompt,
-            fontSize = 16.sp,
-            lineHeight = 22.sp,
+            fontSize = 19.sp,
+            lineHeight = 26.sp,
             fontWeight = FontWeight.Bold,
             color = InkBlack,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .weight(1f)
+                .accessibleHeading()
         )
     }
 }
@@ -590,17 +667,23 @@ private fun SquareSurveyOptionCard(
     leadingBadge: (@Composable () -> Unit)? = null,
     trailingBadge: (@Composable () -> Unit)? = null
 ) {
-    val borderWidth = if (selected) 2.dp else 1.dp
-    val borderColor = if (selected) BrandPrimary else UnselectedBorder
-    val bgColor = if (selected) BrandSelectedBg.copy(alpha = 0.25f) else PureWhite
+    val borderWidth = if (selected) 2.5.dp else 1.dp
+    val borderColor = if (selected) InkBlack else UnselectedBorder
+    val bgColor = if (selected) BrandSelectedBg else PureWhite
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .border(width = borderWidth, color = borderColor, shape = RectangleShape)
             .background(bgColor)
+            .accessibleTouchTarget(minHeight = 52.dp)
+            .accessibleFocusIndicator(shape = RectangleShape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 18.dp),
+            .semantics(mergeDescendants = true) {
+                this.selected = selected
+                role = Role.RadioButton
+            }
+            .padding(horizontal = 18.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (leadingBadge != null) {
@@ -610,17 +693,18 @@ private fun SquareSurveyOptionCard(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = text,
-                fontSize = 15.5.sp,
-                lineHeight = 21.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                color = if (selected) BrandPrimary else InkBlack
+                fontSize = 16.5.sp,
+                lineHeight = 22.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = InkBlack
             )
             if (!subtitle.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = subtitle,
-                    fontSize = 12.5.sp,
-                    color = MutedText
+                    fontSize = 14.sp,
+                    lineHeight = 19.sp,
+                    color = CardSubtitleInk
                 )
             }
         }
@@ -660,17 +744,17 @@ private fun StickyContinueFooter(
                     containerColor = Color.White,
                     contentColor = com.campus.network.core.ui.components.HomescreenInk,
                     disabledContainerColor = DisabledPillGrey,
-                    disabledContentColor = PureWhite
+                    disabledContentColor = InkBlack.copy(alpha = 0.6f)
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp)
+                    .height(52.dp)
             ) {
                 Text(
                     text = label,
-                    fontSize = 15.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.5.sp
+                    letterSpacing = 0.4.sp
                 )
             }
         }
@@ -711,11 +795,11 @@ private fun DualActionFooter(
                 ),
                 modifier = Modifier
                     .weight(1f)
-                    .height(50.dp)
+                    .height(52.dp)
             ) {
                 Text(
                     text = continueLabel,
-                    fontSize = 15.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -724,18 +808,18 @@ private fun DualActionFooter(
                 onClick = onSkip,
                 enabled = enabled,
                 shape = CircleShape,
-                border = BorderStroke(1.25.dp, BrandPrimary),
+                border = BorderStroke(1.5.dp, InkBlack),
                 colors = ButtonDefaults.outlinedButtonColors(
                     containerColor = PureWhite,
-                    contentColor = BrandPrimary
+                    contentColor = InkBlack
                 ),
                 modifier = Modifier
                     .weight(1f)
-                    .height(50.dp)
+                    .height(52.dp)
             ) {
                 Text(
                     text = skipLabel,
-                    fontSize = 15.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -767,15 +851,16 @@ private fun RecommendationCalloutWithMascotRow(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .border(1.25.dp, InkBlack, RectangleShape)
-                    .background(com.campus.network.core.ui.components.HomescreenPurple)
+                    .border(1.5.dp, InkBlack, RectangleShape)
+                    .background(CalloutBubbleBg)
                     .padding(horizontal = 14.dp, vertical = 18.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = text,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.Medium,
                     color = InkBlack,
                     textAlign = TextAlign.Center
                 )
@@ -820,53 +905,68 @@ private fun SquareSearchField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    fieldLabel: String = placeholder
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .border(1.25.dp, BrandPrimary, RectangleShape)
-            .background(com.campus.network.core.ui.components.HomescreenPurple)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .border(1.5.dp, InkBlack, RectangleShape)
+            .background(PureWhite)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
             imageVector = Icons.Default.Search,
             contentDescription = null,
-            tint = BrandPrimary,
+            tint = InkBlack,
             modifier = Modifier.size(20.dp)
         )
         Spacer(modifier = Modifier.width(10.dp))
-        Box(modifier = Modifier.weight(1f)) {
-            if (value.isEmpty()) {
-                Text(
-                    text = placeholder,
-                    fontSize = 14.5.sp,
-                    color = SubtleGrey
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = fieldLabel,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = CardSubtitleInk
+            )
+            Box(modifier = Modifier.fillMaxWidth()) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        fontSize = 15.5.sp,
+                        color = Color(0xFF475569)
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    textStyle = TextStyle(
+                        fontSize = 16.sp,
+                        color = InkBlack,
+                        fontWeight = FontWeight.Normal
+                    ),
+                    cursorBrush = SolidColor(BrandPrimary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = fieldLabel }
                 )
             }
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                singleLine = true,
-                textStyle = TextStyle(
-                    fontSize = 15.sp,
-                    color = InkBlack,
-                    fontWeight = FontWeight.Normal
-                ),
-                cursorBrush = SolidColor(BrandPrimary),
-                modifier = Modifier.fillMaxWidth()
-            )
         }
         if (value.isNotEmpty()) {
-            Icon(
-                imageVector = Icons.Default.Close,
-                contentDescription = "Clear",
-                tint = SubtleGrey,
-                modifier = Modifier
-                    .size(18.dp)
-                    .clickable { onValueChange("") }
-            )
+            IconButton(
+                onClick = { onValueChange("") },
+                modifier = Modifier.accessibleTouchTarget()
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Clear search",
+                    tint = InkBlack,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }
@@ -894,9 +994,10 @@ private fun LanguageSelectionStep(
 
             Text(
                 text = strings.selectLanguageSubtitle,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                color = MutedText
+                fontSize = 15.5.sp,
+                lineHeight = 22.sp,
+                fontWeight = FontWeight.Medium,
+                color = OnPurpleSubtitle
             )
 
             Spacer(modifier = Modifier.height(4.dp))
@@ -958,8 +1059,10 @@ private fun CountrySelectionStep(
 
         Text(
             text = strings.selectCountrySubtitle,
-            fontSize = 13.5.sp,
-            color = MutedText,
+            fontSize = 15.sp,
+            lineHeight = 21.sp,
+            fontWeight = FontWeight.Medium,
+            color = OnPurpleSubtitle,
             modifier = Modifier.padding(horizontal = 20.dp)
         )
 
@@ -985,10 +1088,10 @@ private fun CountrySelectionStep(
                 item {
                     Text(
                         text = strings.featuredCountriesHeader,
-                        fontSize = 11.5.sp,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = BrandPrimary,
-                        letterSpacing = 0.8.sp,
+                        color = InkBlack,
+                        letterSpacing = 0.6.sp,
                         modifier = Modifier.padding(vertical = 4.dp)
                     )
                 }
@@ -1008,10 +1111,10 @@ private fun CountrySelectionStep(
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = strings.allCountriesHeader,
-                        fontSize = 11.5.sp,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = SubtleGrey,
-                        letterSpacing = 0.8.sp,
+                        color = InkBlack,
+                        letterSpacing = 0.6.sp,
                         modifier = Modifier.padding(vertical = 4.dp)
                     )
                 }
@@ -1064,8 +1167,10 @@ private fun RegionSelectionStep(
 
         Text(
             text = "$countryName — ${strings.selectRegionSubtitleFormat}",
-            fontSize = 13.5.sp,
-            color = MutedText,
+            fontSize = 15.sp,
+            lineHeight = 21.sp,
+            fontWeight = FontWeight.Medium,
+            color = OnPurpleSubtitle,
             modifier = Modifier.padding(horizontal = 20.dp)
         )
 
@@ -1137,8 +1242,10 @@ private fun UniversitySelectionStep(
 
         Text(
             text = String.format(strings.selectUniversitySubtitleFormat, locationContext),
-            fontSize = 13.5.sp,
-            color = MutedText,
+            fontSize = 15.sp,
+            lineHeight = 21.sp,
+            fontWeight = FontWeight.Medium,
+            color = OnPurpleSubtitle,
             modifier = Modifier.padding(horizontal = 20.dp)
         )
 
@@ -1210,10 +1317,10 @@ private fun UniversitySelectionStep(
                 item(key = "header_featured_unis") {
                     Text(
                         text = strings.featuredCampusesHeader,
-                        fontSize = 11.5.sp,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = BrandPrimary,
-                        letterSpacing = 0.8.sp,
+                        color = InkBlack,
+                        letterSpacing = 0.6.sp,
                         modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
                     )
                 }
@@ -1238,10 +1345,10 @@ private fun UniversitySelectionStep(
                 item(key = "header_other_unis") {
                     Text(
                         text = strings.allCampusesHeader,
-                        fontSize = 11.5.sp,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = SubtleGrey,
-                        letterSpacing = 0.8.sp,
+                        color = InkBlack,
+                        letterSpacing = 0.6.sp,
                         modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
                     )
                 }
@@ -1277,24 +1384,45 @@ private fun UniversitySelectionStep(
                 color = PureWhite,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(2.dp, BrandPrimary, RectangleShape)
+                    .accessiblePane("Add unlisted university")
+                    .border(2.dp, InkBlack, RectangleShape)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(22.dp)
                 ) {
-                    Text(
-                        text = strings.customUniversityDialogTitle,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = InkBlack
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = strings.customUniversityDialogTitle,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = InkBlack,
+                            modifier = Modifier
+                                .weight(1f)
+                                .accessibleHeading()
+                        )
+                        IconButton(
+                            onClick = { showCustomDialog = false },
+                            modifier = Modifier.accessibleTouchTarget()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close dialog",
+                                tint = InkBlack
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(14.dp))
                     SquareSearchField(
                         value = customInputText,
                         onValueChange = { customInputText = it },
-                        placeholder = strings.customUniversityInputPlaceholder
+                        placeholder = strings.customUniversityInputPlaceholder,
+                        fieldLabel = "University name"
                     )
                     Spacer(modifier = Modifier.height(18.dp))
                     Button(
@@ -1307,18 +1435,20 @@ private fun UniversitySelectionStep(
                         },
                         enabled = customInputText.trim().isNotEmpty(),
                         shape = CircleShape,
+                        border = BorderStroke(1.5.dp, InkBlack),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color.White,
                             contentColor = com.campus.network.core.ui.components.HomescreenInk,
-                            disabledContainerColor = DisabledPillGrey
+                            disabledContainerColor = Color(0xFFE2E8F0),
+                            disabledContentColor = Color(0xFF475569)
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(46.dp)
+                            .height(50.dp)
                     ) {
                         Text(
                             text = strings.customUniversityConfirmBtn,
-                            fontSize = 14.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -1352,7 +1482,8 @@ private fun WelcomeSurveyStep(
 
         Text(
             text = strings.welcomeTitle,
-            fontSize = 22.sp,
+            fontSize = 24.sp,
+            lineHeight = 31.sp,
             fontWeight = FontWeight.Bold,
             color = InkBlack,
             textAlign = TextAlign.Center,
@@ -1360,23 +1491,31 @@ private fun WelcomeSurveyStep(
         )
 
         if (universityName.isNotBlank()) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = universityName,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = BrandPrimary,
-                textAlign = TextAlign.Center,
+            Spacer(modifier = Modifier.height(10.dp))
+            Surface(
+                shape = CircleShape,
+                color = PureWhite,
+                border = BorderStroke(1.dp, InkBlack.copy(alpha = 0.12f)),
                 modifier = Modifier.padding(horizontal = 24.dp)
-            )
+            ) {
+                Text(
+                    text = universityName,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = InkBlack,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(16.dp))
 
         Text(
             text = strings.welcomeBody,
-            fontSize = 15.sp,
-            lineHeight = 23.sp,
+            fontSize = 16.5.sp,
+            lineHeight = 25.sp,
+            fontWeight = FontWeight.Medium,
             color = InkBlack,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(horizontal = 28.dp)
@@ -1431,10 +1570,10 @@ private fun SurveyAcademicStep(
 
             Text(
                 text = strings.q1YearSectionLabel,
-                fontSize = 12.sp,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.Bold,
-                color = BrandPrimary,
-                letterSpacing = 0.8.sp,
+                color = InkBlack,
+                letterSpacing = 0.6.sp,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
             )
 
@@ -1449,21 +1588,24 @@ private fun SurveyAcademicStep(
                     val isSelected = selectedYear == option.id
                     Box(
                         modifier = Modifier
+                            .accessibleTouchTarget(minHeight = 48.dp)
+                            .accessibleFocusIndicator(shape = RectangleShape)
                             .border(
-                                width = if (isSelected) 2.dp else 1.dp,
-                                color = if (isSelected) BrandPrimary else UnselectedBorder,
+                                width = if (isSelected) 2.5.dp else 1.dp,
+                                color = if (isSelected) InkBlack else UnselectedBorder,
                                 shape = RectangleShape
                             )
-                            .background(if (isSelected) BrandSelectedBg.copy(alpha = 0.25f) else PureWhite)
-                            .clickable { onSelectYear(option.id) }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .background(if (isSelected) BrandSelectedBg else PureWhite)
+                            .clickable(role = Role.RadioButton) { onSelectYear(option.id) }
+                            .semantics(mergeDescendants = true) { selected = isSelected }
+                            .padding(horizontal = 16.dp, vertical = 13.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = option.label(languageCode),
-                            fontSize = 14.5.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                            color = if (isSelected) BrandPrimary else InkBlack
+                            fontSize = 15.5.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = InkBlack
                         )
                     }
                 }
@@ -1473,10 +1615,10 @@ private fun SurveyAcademicStep(
 
             Text(
                 text = strings.q1FacultySectionLabel,
-                fontSize = 12.sp,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.Bold,
-                color = BrandPrimary,
-                letterSpacing = 0.8.sp,
+                color = InkBlack,
+                letterSpacing = 0.6.sp,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
             )
 
@@ -1616,21 +1758,24 @@ private fun SurveyCategoriesStep(
                     val isSelected = cat.id in selectedCategories
                     Box(
                         modifier = Modifier
+                            .accessibleTouchTarget(minHeight = 48.dp)
+                            .accessibleFocusIndicator(shape = RectangleShape)
                             .border(
-                                width = if (isSelected) 2.dp else 1.dp,
-                                color = if (isSelected) BrandPrimary else UnselectedBorder,
+                                width = if (isSelected) 2.5.dp else 1.dp,
+                                color = if (isSelected) InkBlack else UnselectedBorder,
                                 shape = RectangleShape
                             )
-                            .background(if (isSelected) BrandSelectedBg.copy(alpha = 0.25f) else PureWhite)
-                            .clickable { onToggleCategory(cat.id) }
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                            .background(if (isSelected) BrandSelectedBg else PureWhite)
+                            .clickable(role = Role.Checkbox) { onToggleCategory(cat.id) }
+                            .semantics(mergeDescendants = true) { selected = isSelected }
+                            .padding(horizontal = 20.dp, vertical = 15.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = cat.label(languageCode),
-                            fontSize = 15.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                            color = if (isSelected) BrandPrimary else InkBlack,
+                            fontSize = 16.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = InkBlack,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1711,6 +1856,7 @@ private fun SurveyPrioritiesStep(
 @Composable
 private fun PushOptInStep(
     strings: OnboardingSurveyStrings,
+    onBack: () -> Unit,
     onContinue: () -> Unit,
     onSkip: () -> Unit
 ) {
@@ -1718,7 +1864,7 @@ private fun PushOptInStep(
         modifier = Modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        SurveyTopBar(showBack = true, onBack = onSkip)
+        SurveyTopBar(showBack = true, onBack = onBack)
 
         QuestionHeaderWithMascot(prompt = strings.pushPrompt)
 
@@ -1732,8 +1878,9 @@ private fun PushOptInStep(
 
         Text(
             text = strings.pushBody,
-            fontSize = 15.sp,
-            lineHeight = 23.sp,
+            fontSize = 16.5.sp,
+            lineHeight = 25.sp,
+            fontWeight = FontWeight.Medium,
             color = InkBlack,
             textAlign = TextAlign.Center,
             modifier = Modifier
@@ -1780,8 +1927,8 @@ private fun PersonalizedNewsConsentStep(
 
         Text(
             text = strings.personalizedTitle,
-            fontSize = 21.sp,
-            lineHeight = 28.sp,
+            fontSize = 23.sp,
+            lineHeight = 30.sp,
             fontWeight = FontWeight.Bold,
             color = InkBlack,
             textAlign = TextAlign.Center,
@@ -1792,8 +1939,9 @@ private fun PersonalizedNewsConsentStep(
 
         Text(
             text = strings.personalizedBody,
-            fontSize = 15.sp,
-            lineHeight = 22.sp,
+            fontSize = 16.sp,
+            lineHeight = 24.sp,
+            fontWeight = FontWeight.Medium,
             color = InkBlack,
             textAlign = TextAlign.Center,
             modifier = Modifier
@@ -1802,13 +1950,24 @@ private fun PersonalizedNewsConsentStep(
         )
 
         if (!saveError.isNullOrBlank()) {
-            Text(
-                text = "Could not save your survey: $saveError. Select Continue to retry.",
-                color = Color(0xFFB3261E),
-                fontSize = 13.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
-            )
+            Surface(
+                color = Color(0xFFFEF2F2),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, Color(0xFFDC2626)),
+                modifier = Modifier
+                    .padding(horizontal = 24.dp, vertical = 12.dp)
+                    .accessibleLiveRegion(assertive = true)
+            ) {
+                Text(
+                    text = "Could not save your survey: $saveError. Select Continue to retry.",
+                    color = Color(0xFF991B1B),
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                )
+            }
         }
 
         Spacer(modifier = Modifier.weight(1.2f))

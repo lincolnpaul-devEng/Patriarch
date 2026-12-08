@@ -98,13 +98,19 @@ interface ChatMessageDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOptimisticMessage(message: ChatMessageEntity)
 
-    @Query("UPDATE chat_messages SET isOptimistic = 0 WHERE id = :messageId")
+    @Query("UPDATE chat_messages SET isOptimistic = 0, syncStatus = 'SYNCED' WHERE id = :messageId")
     suspend fun markMessageSynced(messageId: String)
 
-    @Query("UPDATE chat_messages SET isOptimistic = 0, isDelivered = 1 WHERE id = :messageId")
+    @Query("UPDATE chat_messages SET isOptimistic = 0, isDelivered = 1, syncStatus = 'SYNCED' WHERE id = :messageId")
     suspend fun markMessageDelivered(messageId: String)
 
-    @Query("SELECT * FROM chat_messages WHERE isOptimistic = 1 OR isDelivered = 0 ORDER BY timestampEpochMs ASC")
+    @Query("UPDATE chat_messages SET isDelivered = :isDelivered, isRead = :isRead WHERE id = :messageId")
+    suspend fun updateMessageReceipts(messageId: String, isDelivered: Boolean, isRead: Boolean)
+
+    @Query("UPDATE chat_messages SET isDelivered = 1 WHERE channelId = :channelId AND isMine = 0 AND isDelivered = 0")
+    suspend fun markChannelIncomingDelivered(channelId: String)
+
+    @Query("SELECT * FROM chat_messages WHERE isOptimistic = 1 OR syncStatus = 'PENDING' ORDER BY timestampEpochMs ASC")
     suspend fun getPendingMessages(): List<ChatMessageEntity>
 
     @Query("DELETE FROM chat_messages WHERE id = :messageId")

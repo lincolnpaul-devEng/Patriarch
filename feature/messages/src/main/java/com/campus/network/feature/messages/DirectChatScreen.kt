@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -112,6 +113,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -124,6 +131,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleLiveRegion
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import com.campus.network.core.ui.components.HybridEmojiReactionDrawer
 import com.campus.network.core.ui.components.KeyboardMediaTextField
 import com.campus.network.core.ui.components.TransactionSettlementCard
@@ -296,7 +307,9 @@ fun DirectChatScreen(
                         shadowElevation = 3.dp,
                         border = BorderStroke(0.5.dp, Color(0x12000000)),
                         modifier = Modifier
-                            .size(42.dp)
+                            .accessibleTouchTarget()
+                            .size(48.dp)
+                            .semantics(mergeDescendants = true) { role = Role.Button }
                             .clickable {
                                 if (isVoiceRecordingActive) {
                                     transcriber.cancel()
@@ -341,7 +354,13 @@ fun DirectChatScreen(
                 // Center: Circular Avatar with floating Name pill & Online Presence
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.clickable { isProfileSheetOpen = true }
+                    modifier = Modifier
+                        .accessibleTouchTarget(minHeight = 48.dp)
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Button
+                            contentDescription = "Open ${displayPeerName.ifBlank { "peer" }} profile"
+                        }
+                        .clickable { isProfileSheetOpen = true }
                 ) {
                     CampusStudentAvatar(
                         avatarUrl = thread.avatarUrl,
@@ -386,20 +405,22 @@ fun DirectChatScreen(
                     if (!networkState.isOnline) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(top = 2.dp)
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .accessibleLiveRegion(assertive = false)
                         ) {
                             Box(
                                 modifier = Modifier
                                     .size(6.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xFFEAB308))
+                                    .background(Color(0xFFB45309))
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "Waiting for network...",
-                                fontSize = 10.5.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = Color(0xFFD97706)
+                                color = Color(0xFF92400E)
                             )
                         }
                     } else if (!resolvedTypingLabel.isNullOrBlank()) {
@@ -410,12 +431,14 @@ fun DirectChatScreen(
                         ) {
                             Text(
                                 text = resolvedTypingLabel,
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFF23A559),
+                                color = Color(0xFF047857),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 2.dp)
+                                modifier = Modifier
+                                    .padding(top = 2.dp)
+                                    .accessibleLiveRegion(assertive = false)
                             )
                         }
                     } else {
@@ -427,14 +450,14 @@ fun DirectChatScreen(
                                 modifier = Modifier
                                     .size(6.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xFF22C55E))
+                                    .background(Color(0xFF047857))
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "Online",
-                                fontSize = 10.5.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = Color(0xFF16A34A)
+                                color = Color(0xFF047857)
                             )
                         }
                     }
@@ -452,7 +475,9 @@ fun DirectChatScreen(
                         shadowElevation = 3.dp,
                         border = BorderStroke(0.5.dp, Color(0x12000000)),
                         modifier = Modifier
-                            .size(42.dp)
+                            .accessibleTouchTarget()
+                            .size(48.dp)
+                            .semantics(mergeDescendants = true) { role = Role.Button }
                             .clickable { onEvent(MessagesEvent.StartAudioCall(thread)) }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -472,7 +497,9 @@ fun DirectChatScreen(
                         shadowElevation = 3.dp,
                         border = BorderStroke(0.5.dp, Color(0x12000000)),
                         modifier = Modifier
-                            .size(42.dp)
+                            .accessibleTouchTarget()
+                            .size(48.dp)
+                            .semantics(mergeDescendants = true) { role = Role.Button }
                             .clickable { onEvent(MessagesEvent.StartVideoCall(thread)) }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -561,31 +588,40 @@ fun DirectChatScreen(
                                 Text(
                                     text = if (target.isMine) "You" else thread.peerName,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp,
-                                    color = Color(0xFF007AFF)
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF005EC4)
                                 )
                                 Text(
                                     text = target.text.ifBlank { "Attachment" },
                                     fontSize = 12.sp,
-                                    color = Color(0xFF475569),
+                                    color = Color(0xFF334155),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Box(
                                 modifier = Modifier
-                                    .size(24.dp)
+                                    .accessibleTouchTarget()
+                                    .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xFFE2E8F0))
+                                    .semantics(mergeDescendants = true) { role = Role.Button }
                                     .clickable { replyingToMessage = null },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Cancel reply",
-                                    tint = Color(0xFF475569),
-                                    modifier = Modifier.size(14.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFE2E8F0)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Cancel reply",
+                                        tint = Color(0xFF334155),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -640,7 +676,9 @@ fun DirectChatScreen(
                             color = Color(0xFFF1F5F9),
                             border = BorderStroke(0.5.dp, Color(0xFFE2E8F0)),
                             modifier = Modifier
-                                .size(42.dp)
+                                .accessibleTouchTarget()
+                                .size(48.dp)
+                                .semantics(mergeDescendants = true) { role = Role.Button }
                                 .clickable { showActionMenu = !showActionMenu }
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -745,10 +783,11 @@ fun DirectChatScreen(
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
-                                            .padding(2.dp)
-                                            .size(20.dp)
+                                            .accessibleTouchTarget()
+                                            .size(26.dp)
                                             .clip(CircleShape)
-                                            .background(Color.Black.copy(alpha = 0.65f))
+                                            .background(Color.Black.copy(alpha = 0.75f))
+                                            .semantics(mergeDescendants = true) { role = Role.Button }
                                             .clickable {
                                                 draftAttachment = null
                                                 selectedMediaUri = null
@@ -757,9 +796,9 @@ fun DirectChatScreen(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Close,
-                                            contentDescription = "Remove",
+                                            contentDescription = "Remove attachment",
                                             tint = Color.White,
-                                            modifier = Modifier.size(11.dp)
+                                            modifier = Modifier.size(13.dp)
                                         )
                                     }
                                 }
@@ -768,16 +807,18 @@ fun DirectChatScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 36.dp),
+                                    .heightIn(min = 48.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 // Emoji & GIF Access Button
                                 Icon(
                                     imageVector = Icons.Default.SentimentSatisfiedAlt,
-                                    contentDescription = "Reactions & GIFs",
-                                    tint = if (isEmojiDrawerOpen) Color(0xFF007AFF) else Color(0xFF64748B),
+                                    contentDescription = "Reactions and GIFs",
+                                    tint = if (isEmojiDrawerOpen) Color(0xFF005EC4) else Color(0xFF475569),
                                     modifier = Modifier
-                                        .size(22.dp)
+                                        .accessibleTouchTarget()
+                                        .size(24.dp)
+                                        .semantics { role = Role.Button }
                                         .clickable {
                                             if (!isEmojiDrawerOpen) {
                                                 val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
@@ -802,6 +843,7 @@ fun DirectChatScreen(
                                         }
                                     },
                                     hint = "Add comment or Send",
+                                    accessibleLabel = "Message ${displayPeerName.ifBlank { "friend" }}",
                                     onMediaReceived = { uri ->
                                         selectedMediaUri = uri
                                         if (isEmojiDrawerOpen) {
@@ -831,7 +873,7 @@ fun DirectChatScreen(
                                     },
                                     modifier = Modifier
                                         .weight(1f)
-                                        .heightIn(min = 34.dp)
+                                        .heightIn(min = 40.dp)
                                 )
 
                                 Spacer(modifier = Modifier.width(8.dp))
@@ -840,9 +882,11 @@ fun DirectChatScreen(
                                     // Mic Button: activates voice dictation with waveform animation bar
                                     Box(
                                         modifier = Modifier
-                                            .size(32.dp)
+                                            .accessibleTouchTarget()
+                                            .size(36.dp)
                                             .clip(CircleShape)
-                                            .background(Color(0xFF007AFF))
+                                            .background(Color(0xFF005EC4))
+                                            .semantics(mergeDescendants = true) { role = Role.Button }
                                             .clickable {
                                                 if (transcriber.hasRecordPermission()) {
                                                     isVoiceRecordingActive = true
@@ -857,16 +901,18 @@ fun DirectChatScreen(
                                             imageVector = Icons.Default.Mic,
                                             contentDescription = "Voice Input",
                                             tint = Color.White,
-                                            modifier = Modifier.size(17.dp)
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 } else {
                                     // Blue Circular Send Button with Up Arrow
                                     Box(
                                         modifier = Modifier
-                                            .size(32.dp)
+                                            .accessibleTouchTarget()
+                                            .size(36.dp)
                                             .clip(CircleShape)
-                                            .background(Color(0xFF007AFF))
+                                            .background(Color(0xFF005EC4))
+                                            .semantics(mergeDescendants = true) { role = Role.Button }
                                             .clickable {
                                                 if (inputText.isNotBlank() || selectedMediaUri != null || draftAttachment != null) {
                                                     onEvent(
@@ -890,7 +936,7 @@ fun DirectChatScreen(
                                             contentDescription = "Send",
                                             tint = Color.White,
                                             modifier = Modifier
-                                                .size(16.dp)
+                                                .size(18.dp)
                                                 .rotate(90f)
                                         )
                                     }
@@ -1079,8 +1125,16 @@ private fun DirectChatBubble(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 4.dp)
+                .semantics {
+                    customActions = listOf(
+                        CustomAccessibilityAction("Message actions") {
+                            onLongClick()
+                            true
+                        }
+                    )
+                }
                 .combinedClickable(
-                    onClick = {},
+                    onClick = onLongClick,
                     onLongClick = onLongClick
                 ),
             horizontalAlignment = Alignment.End
@@ -1099,15 +1153,15 @@ private fun DirectChatBubble(
             ) {
                 Text(
                     text = timeString,
-                    fontSize = 11.sp,
-                    color = Color(0xFF8E8E93)
+                    fontSize = 11.5.sp,
+                    color = Color(0xFF475569)
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 MessageReceiptTick(
                     isPending = message.isPending,
                     isDelivered = message.isDelivered,
                     isRead = message.isRead,
-                    tint = Color(0xFF8E8E93)
+                    tint = Color(0xFF475569)
                 )
             }
         }
@@ -1120,13 +1174,23 @@ private fun DirectChatBubble(
         ) {
             Surface(
                 shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp),
-                color = Color(0xFF007AFF),
+                color = Color(0xFF005EC4),
                 modifier = Modifier
                     .widthIn(max = 290.dp)
+                    .semantics {
+                        customActions = listOf(
+                            CustomAccessibilityAction("Message actions") {
+                                onLongClick()
+                                true
+                            }
+                        )
+                    }
                     .combinedClickable(
                         onClick = {
                             if (mediaData != null) {
                                 onMediaClick(mediaData)
+                            } else {
+                                onLongClick()
                             }
                         },
                         onLongClick = onLongClick
@@ -1255,10 +1319,20 @@ private fun DirectChatBubble(
                 color = Color(0xFFE9E9EB),
                 modifier = Modifier
                     .widthIn(max = 290.dp)
+                    .semantics {
+                        customActions = listOf(
+                            CustomAccessibilityAction("Message actions") {
+                                onLongClick()
+                                true
+                            }
+                        )
+                    }
                     .combinedClickable(
                         onClick = {
                             if (mediaData != null) {
                                 onMediaClick(mediaData)
+                            } else {
+                                onLongClick()
                             }
                         },
                         onLongClick = onLongClick
@@ -1333,8 +1407,8 @@ private fun DirectChatBubble(
                     ) {
                         Text(
                             text = timeString,
-                            fontSize = 10.5.sp,
-                            color = Color(0xFF8E8E93)
+                            fontSize = 11.5.sp,
+                            color = Color(0xFF475569)
                         )
                     }
                 }
@@ -1407,15 +1481,17 @@ private fun MediaLightboxDialog(
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
                     .padding(16.dp)
-                    .size(40.dp)
+                    .accessibleTouchTarget()
+                    .size(48.dp)
+                    .semantics(mergeDescendants = true) { role = Role.Button }
                     .clickable(onClick = onDismiss)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = "Close",
+                        contentDescription = "Close fullscreen preview",
                         tint = Color.White,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
@@ -1444,26 +1520,29 @@ private fun MessageActionBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .accessiblePane("Message Actions")
                 .padding(horizontal = 20.dp, vertical = 12.dp)
                 .navigationBarsPadding()
         ) {
             // 1. Quick Reactions Dock (Strictly Vector Icons under ZERO EMOJI POLICY)
             Text(
                 text = "Quick Reactions",
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = Color(0xFF64748B),
-                modifier = Modifier.padding(bottom = 8.dp)
+                color = Color(0xFF334155),
+                modifier = Modifier
+                    .padding(bottom = 8.dp)
+                    .accessibleHeading()
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceAround
             ) {
                 listOf(
-                    "THUMBS_UP" to Icons.Default.ThumbUp to Color(0xFF007AFF),
-                    "HEART" to Icons.Default.Favorite to Color(0xFFEF4444),
-                    "STAR" to Icons.Default.Star to Color(0xFFF59E0B),
-                    "CHECK" to Icons.Default.CheckCircle to Color(0xFF10B981)
+                    "THUMBS_UP" to Icons.Default.ThumbUp to Color(0xFF005EC4),
+                    "HEART" to Icons.Default.Favorite to Color(0xFFDC2626),
+                    "STAR" to Icons.Default.Star to Color(0xFFB45309),
+                    "CHECK" to Icons.Default.CheckCircle to Color(0xFF047857)
                 ).forEach { item ->
                     val (keyAndIcon, color) = item
                     val (reactionKey, icon) = keyAndIcon
@@ -1472,7 +1551,9 @@ private fun MessageActionBottomSheet(
                         color = Color(0xFFF8FAFC),
                         border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
                         modifier = Modifier
-                            .size(46.dp)
+                            .accessibleTouchTarget()
+                            .size(48.dp)
+                            .semantics(mergeDescendants = true) { role = Role.Button }
                             .clickable {
                                 onReactionSelected(reactionKey)
                                 onDismiss()
@@ -1481,7 +1562,7 @@ private fun MessageActionBottomSheet(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = icon,
-                                contentDescription = reactionKey,
+                                contentDescription = "React with ${reactionKey.lowercase().replace('_', ' ')}",
                                 tint = color,
                                 modifier = Modifier.size(22.dp)
                             )
@@ -1496,6 +1577,8 @@ private fun MessageActionBottomSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .accessibleTouchTarget(minHeight = 48.dp)
+                    .semantics(mergeDescendants = true) { role = Role.Button }
                     .clickable {
                         onReplySelected()
                         onDismiss()
@@ -1505,8 +1588,8 @@ private fun MessageActionBottomSheet(
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Reply",
-                    tint = Color(0xFF007AFF),
+                    contentDescription = null,
+                    tint = Color(0xFF005EC4),
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(14.dp))
@@ -1596,10 +1679,25 @@ private fun PeerProfileBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .accessiblePane("${thread.peerName} Profile")
                 .padding(horizontal = 24.dp, vertical = 12.dp)
                 .navigationBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                androidx.compose.material3.IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .accessibleTouchTarget()
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close profile sheet",
+                        tint = Color(0xFF334155)
+                    )
+                }
+            }
             // Large circular avatar
             CampusStudentAvatar(
                 avatarUrl = thread.avatarUrl,
@@ -1616,7 +1714,8 @@ private fun PeerProfileBottomSheet(
                 text = thread.peerName,
                 fontWeight = FontWeight.Bold,
                 fontSize = 18.sp,
-                color = Color(0xFF0F172A)
+                color = Color(0xFF0F172A),
+                modifier = Modifier.accessibleHeading()
             )
 
             Row(
@@ -1627,13 +1726,13 @@ private fun PeerProfileBottomSheet(
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF22C55E))
+                        .background(Color(0xFF047857))
                 )
                 Spacer(modifier = Modifier.width(5.dp))
                 Text(
                     text = "Online • Campus Verified Student",
                     fontSize = 12.sp,
-                    color = Color(0xFF16A34A),
+                    color = Color(0xFF047857),
                     fontWeight = FontWeight.Medium
                 )
             }
@@ -1903,7 +2002,9 @@ private fun SendSettlementDialog(
         Card(
             shape = RoundedCornerShape(18.dp),
             colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
-            modifier = Modifier.padding(16.dp)
+            modifier = Modifier
+                .padding(16.dp)
+                .imePadding()
         ) {
             Column(modifier = Modifier.padding(20.dp)) {
                 Text(

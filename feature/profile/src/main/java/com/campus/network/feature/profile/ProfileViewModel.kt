@@ -61,9 +61,6 @@ sealed interface ProfileEvent {
     data object UpgradeStorage : ProfileEvent
     data object RefreshStorage : ProfileEvent
     data class DeleteAccount(val reason: String) : ProfileEvent
-    data class DepositWallet(val amount: Double) : ProfileEvent
-    data class WithdrawWallet(val amount: Double) : ProfileEvent
-    data class ReleaseVault(val amount: Double) : ProfileEvent
     data object SignOut : ProfileEvent
 }
 
@@ -279,39 +276,6 @@ class ProfileViewModel(
                             "Deletion failed: ${result.exceptionOrNull()?.message ?: "try again later"}"
                         )
                     }
-                }
-                is ProfileEvent.DepositWallet -> {
-                    val result = repository.depositToWallet(event.amount)
-                    result.fold(
-                        onSuccess = {
-                            _userMessage.emit("Successfully deposited KES ${String.format("%.2f", event.amount)} to wallet")
-                        },
-                        onFailure = { err ->
-                            _userMessage.emit(err.localizedMessage ?: "Deposit could not be confirmed with the server.")
-                        }
-                    )
-                }
-                is ProfileEvent.WithdrawWallet -> {
-                    val result = repository.withdrawFromWallet(event.amount)
-                    result.fold(
-                        onSuccess = {
-                            _userMessage.emit("Successfully withdrawn KES ${String.format("%.2f", event.amount)} to M-Pesa")
-                        },
-                        onFailure = { err ->
-                            _userMessage.emit(err.localizedMessage ?: "Withdrawal could not be confirmed with the server.")
-                        }
-                    )
-                }
-                is ProfileEvent.ReleaseVault -> {
-                    val result = repository.releaseVaultAmount(event.amount)
-                    result.fold(
-                        onSuccess = {
-                            _userMessage.emit("Released KES ${String.format("%.2f", event.amount)} from SafePay Vault to wallet")
-                        },
-                        onFailure = { err ->
-                            _userMessage.emit(err.localizedMessage ?: "Could not release vault funds.")
-                        }
-                    )
                 }
                 is ProfileEvent.SignOut -> {
                     _isDeletingAccount.value = false

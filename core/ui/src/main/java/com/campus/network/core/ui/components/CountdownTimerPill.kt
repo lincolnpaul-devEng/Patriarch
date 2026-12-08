@@ -23,6 +23,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -54,13 +56,13 @@ fun CountdownTimerPill(
     val isExpired = remainingSeconds <= 0
 
     val backgroundColor = when {
-        isExpired -> Color(0xFF4A4E57)
-        isUrgent -> CampusAlertRed.copy(alpha = 0.15f)
-        else -> CampusPrimary.copy(alpha = 0.15f)
+        isExpired -> Color(0xFF374151)
+        isUrgent -> Color(0xFFFEE2E2)
+        else -> Color(0xFFE0EDFA)
     }
 
     val contentColor = when {
-        isExpired -> Color(0xFF9E9E9E)
+        isExpired -> Color(0xFFF8FAFC)
         isUrgent -> CampusAlertRed
         else -> CampusPrimary
     }
@@ -79,7 +81,10 @@ fun CountdownTimerPill(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .background(backgroundColor)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .semantics(mergeDescendants = true) {
+                contentDescription = if (isExpired) "Flash meet expired" else "Time remaining: $formattedTime"
+            }
+            .padding(horizontal = 10.dp, vertical = 5.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -87,13 +92,13 @@ fun CountdownTimerPill(
                 imageVector = Icons.Default.Timer,
                 contentDescription = null,
                 tint = contentColor,
-                modifier = Modifier.size(12.dp)
+                modifier = Modifier.size(13.dp)
             )
             Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = formattedTime,
                 color = contentColor,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
             )
         }

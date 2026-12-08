@@ -55,10 +55,19 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleLiveRegion
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
 import com.campus.network.core.ui.theme.AlertRed
 import com.campus.network.core.ui.theme.BrandBlueAction
 import com.campus.network.core.ui.theme.BrandBlueMid
@@ -78,27 +87,34 @@ fun AudioCallScreen(
 ) {
     var isMoreOptionsOpen by remember { mutableStateOf(false) }
     var isVoiceFilterOpen by remember { mutableStateOf(false) }
+    val reducedMotion = rememberReducedMotionEnabled()
 
-    val infiniteTransition = rememberInfiniteTransition(label = "AcousticPulse")
-
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 1.0f,
-        targetValue = 1.15f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "PulseScale"
-    )
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 0.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "PulseAlpha"
-    )
+    val pulseScale: Float
+    val pulseAlpha: Float
+    if (reducedMotion) {
+        pulseScale = 1.0f
+        pulseAlpha = 0.16f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "AcousticPulse")
+        pulseScale = infiniteTransition.animateFloat(
+            initialValue = 1.0f,
+            targetValue = 1.15f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(2200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "PulseScale"
+        ).value
+        pulseAlpha = infiniteTransition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 0.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(2200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "PulseAlpha"
+        ).value
+    }
 
     Box(
         modifier = modifier
@@ -133,9 +149,11 @@ fun AudioCallScreen(
                 // Minimize Button
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .accessibleTouchTarget()
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(Color(0x26FFFFFF))
+                        .semantics(mergeDescendants = true) { role = Role.Button }
                         .clickable { onEvent(MessagesEvent.EndCall) },
                     contentAlignment = Alignment.Center
                 ) {
@@ -155,7 +173,8 @@ fun AudioCallScreen(
                         text = callState.peerName,
                         fontSize = 19.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = TextWhite
+                        color = TextWhite,
+                        modifier = Modifier.accessibleHeading()
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
@@ -168,7 +187,12 @@ fun AudioCallScreen(
                         },
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (callState.status == CallStatus.CONNECTED) BrandGreen else Color(0xCCFFFFFF)
+                        color = if (callState.status == CallStatus.CONNECTED) Color(0xFF4ADE80) else Color(0xCCFFFFFF),
+                        modifier = if (callState.status != CallStatus.CONNECTED) {
+                            Modifier.accessibleLiveRegion(assertive = false)
+                        } else {
+                            Modifier
+                        }
                     )
                     if (callState.connectionState.isNotBlank() && callState.status != CallStatus.CONNECTED) {
                         Spacer(modifier = Modifier.height(2.dp))
@@ -202,24 +226,27 @@ fun AudioCallScreen(
                             shape = CircleShape,
                             color = Color(0xFFDD2476).copy(alpha = 0.25f),
                             border = androidx.compose.foundation.BorderStroke(0.5.dp, Color(0xFFFF512F)),
-                            modifier = Modifier.clickable { isVoiceFilterOpen = true }
+                            modifier = Modifier
+                                .accessibleTouchTarget(minHeight = 48.dp)
+                                .semantics(mergeDescendants = true) { role = Role.Button }
+                                .clickable { isVoiceFilterOpen = true }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.RecordVoiceOver,
                                     contentDescription = null,
-                                    tint = Color(0xFFFF8DA1),
-                                    modifier = Modifier.size(11.dp)
+                                    tint = Color(0xFFFFB3C1),
+                                    modifier = Modifier.size(12.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = "Voice: ${callState.activeVoiceFilter.title}",
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFFF8DA1)
+                                    color = Color(0xFFFFB3C1)
                                 )
                             }
                         }
@@ -229,9 +256,11 @@ fun AudioCallScreen(
                 // Add Participant Button
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .accessibleTouchTarget()
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(Color(0x26FFFFFF))
+                        .semantics(mergeDescendants = true) { role = Role.Button }
                         .clickable { /* Add participant */ },
                     contentAlignment = Alignment.Center
                 ) {
@@ -327,6 +356,7 @@ fun AudioCallScreen(
                                 icon = if (callState.isSpeakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
                                 label = "Speaker",
                                 isActive = callState.isSpeakerOn,
+                                stateLabel = if (callState.isSpeakerOn) "On" else "Off",
                                 onClick = { onEvent(MessagesEvent.ToggleSpeaker) }
                             )
 
@@ -334,6 +364,7 @@ fun AudioCallScreen(
                                 icon = if (callState.isVideoEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff,
                                 label = "Video",
                                 isActive = callState.isVideoEnabled,
+                                stateLabel = if (callState.isVideoEnabled) "On" else "Off",
                                 onClick = { onEvent(MessagesEvent.ToggleVideo) }
                             )
 
@@ -341,6 +372,7 @@ fun AudioCallScreen(
                                 icon = if (callState.isMuted) Icons.Default.MicOff else Icons.Default.Mic,
                                 label = if (callState.isMuted) "Unmute" else "Mute",
                                 isActive = callState.isMuted,
+                                stateLabel = if (callState.isMuted) "Muted" else "Unmuted",
                                 onClick = { onEvent(MessagesEvent.ToggleMute) }
                             )
                         }
@@ -401,11 +433,20 @@ private fun CallGridButton(
     icon: ImageVector,
     label: String,
     isActive: Boolean,
+    stateLabel: String? = null,
     onClick: () -> Unit
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.clickable(onClick = onClick)
+        modifier = Modifier
+            .accessibleTouchTarget(minWidth = 60.dp, minHeight = 60.dp)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                if (stateLabel != null) {
+                    stateDescription = stateLabel
+                }
+            }
+            .clickable(onClick = onClick)
     ) {
         Box(
             modifier = Modifier
@@ -416,7 +457,7 @@ private fun CallGridButton(
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = label,
+                contentDescription = null,
                 tint = TextWhite,
                 modifier = Modifier.size(26.dp)
             )
@@ -437,7 +478,10 @@ private fun EndCallButton(
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.clickable(onClick = onClick)
+        modifier = Modifier
+            .accessibleTouchTarget(minWidth = 64.dp, minHeight = 64.dp)
+            .semantics(mergeDescendants = true) { role = Role.Button }
+            .clickable(onClick = onClick)
     ) {
         Box(
             modifier = Modifier
@@ -474,18 +518,26 @@ fun IncomingCallActions(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .accessibleTouchTarget()
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    contentDescription = "Decline incoming call"
+                }
+                .clickable(onClick = onDecline)
+        ) {
             Box(
                 modifier = Modifier
                     .size(68.dp)
                     .clip(CircleShape)
-                    .background(AlertRed)
-                    .clickable(onClick = onDecline),
+                    .background(AlertRed),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Default.CallEnd,
-                    contentDescription = "Decline",
+                    contentDescription = null,
                     tint = TextWhite,
                     modifier = Modifier.size(30.dp)
                 )
@@ -493,13 +545,21 @@ fun IncomingCallActions(
             Spacer(modifier = Modifier.height(8.dp))
             Text("Decline", fontSize = 13.sp, color = TextWhite, fontWeight = FontWeight.Medium)
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .accessibleTouchTarget()
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    contentDescription = "Accept incoming call"
+                }
+                .clickable(onClick = onAccept)
+        ) {
             Box(
                 modifier = Modifier
                     .size(68.dp)
                     .clip(CircleShape)
-                    .background(BrandGreen)
-                    .clickable(onClick = onAccept),
+                    .background(Color(0xFF047857)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(

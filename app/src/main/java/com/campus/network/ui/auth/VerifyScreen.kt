@@ -24,8 +24,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBackIos
 import androidx.compose.material.icons.automirrored.filled.Backspace
@@ -34,7 +36,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -50,11 +51,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -62,6 +72,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.campus.network.core.network.AuthenticatedSessionUser
 import com.campus.network.core.network.SupabaseGoogleAuthClient
+import com.campus.network.core.ui.accessibility.accessibleFocusIndicator
+import com.campus.network.core.ui.accessibility.accessibleLiveRegion
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
 import com.campus.network.core.ui.theme.BrandBlueAuth
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -169,26 +183,51 @@ fun VerifyScreen(
         }
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "SpinnerTransition")
-    val rotationAngle by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "SpinnerRotation"
-    )
+    val reducedMotion = rememberReducedMotionEnabled()
+    val rotationAngle = if (reducedMotion) {
+        0f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "SpinnerTransition")
+        val angle by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "SpinnerRotation"
+        )
+        angle
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(BrandBlueAuth)
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (keyEvent.key) {
+                    Key.Zero, Key.NumPad0 -> { onKeyPress("0"); true }
+                    Key.One, Key.NumPad1 -> { onKeyPress("1"); true }
+                    Key.Two, Key.NumPad2 -> { onKeyPress("2"); true }
+                    Key.Three, Key.NumPad3 -> { onKeyPress("3"); true }
+                    Key.Four, Key.NumPad4 -> { onKeyPress("4"); true }
+                    Key.Five, Key.NumPad5 -> { onKeyPress("5"); true }
+                    Key.Six, Key.NumPad6 -> { onKeyPress("6"); true }
+                    Key.Seven, Key.NumPad7 -> { onKeyPress("7"); true }
+                    Key.Eight, Key.NumPad8 -> { onKeyPress("8"); true }
+                    Key.Nine, Key.NumPad9 -> { onKeyPress("9"); true }
+                    Key.Backspace, Key.Delete -> { onKeyPress("BACKSPACE"); true }
+                    Key.Enter, Key.NumPadEnter -> { submitVerification(); true }
+                    else -> false
+                }
+            }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
+                .statusBarsPadding()
+                .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // Top Navigation Bar: Circular white back button
@@ -204,7 +243,9 @@ fun VerifyScreen(
                     shape = CircleShape,
                     color = Color.White,
                     shadowElevation = 3.dp,
-                    modifier = Modifier.size(46.dp)
+                    modifier = Modifier
+                        .size(48.dp)
+                        .accessibleFocusIndicator(shape = CircleShape)
                 ) {
                     Box(
                         modifier = Modifier.fillMaxSize(),
@@ -212,7 +253,7 @@ fun VerifyScreen(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBackIos,
-                            contentDescription = "Back",
+                            contentDescription = "Navigate back",
                             tint = Color(0xFF0F172A),
                             modifier = Modifier
                                 .size(18.dp)
@@ -222,7 +263,7 @@ fun VerifyScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             // Main "verify" Header
             Text(
@@ -231,16 +272,31 @@ fun VerifyScreen(
                 fontWeight = FontWeight.Bold,
                 color = Color.White,
                 letterSpacing = (-0.6).sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.semantics { heading() }
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Text(
+                text = "Enter 6-digit verification code (${code.length} of 6 entered)",
+                fontSize = 14.sp,
+                color = Color.White,
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(32.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
-            // 6 Distinct Pill Bubbles for OTP digits
+            // 6 Distinct Pill Bubbles for OTP digits merged into a single accessible group
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 16.dp)
+                modifier = Modifier
+                    .padding(horizontal = 16.dp)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "6-digit verification code"
+                        stateDescription = "${code.length} of 6 digits entered"
+                    }
             ) {
                 for (i in 0 until 6) {
                     val digit = code.getOrNull(i)?.toString() ?: ""
@@ -252,38 +308,42 @@ fun VerifyScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(22.dp))
 
-            // Resend Code Row with refresh icon
+            // Resend Code Row with refresh icon (48dp touch height)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
                 modifier = Modifier
+                    .accessibleTouchTarget(minHeight = 48.dp)
+                    .accessibleFocusIndicator(focusedColor = Color.White, shape = CircleShape)
                     .clip(CircleShape)
                     .clickable(
                         enabled = resendCooldown == 0 && !isResending,
+                        role = Role.Button,
+                        onClickLabel = "Resend verification code",
                         onClick = { handleResend() }
                     )
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 Text(
                     text = if (resendCooldown > 0) "resend code in ${resendCooldown}s" else "resend code",
                     color = Color.White,
-                    fontSize = 15.sp,
+                    fontSize = 15.5.sp,
                     fontWeight = FontWeight.SemiBold
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Icon(
                     imageVector = Icons.Default.Refresh,
-                    contentDescription = "Resend Code",
+                    contentDescription = null,
                     tint = Color.White,
                     modifier = Modifier
-                        .size(17.dp)
-                        .then(if (isResending) Modifier.rotate(rotationAngle) else Modifier)
+                        .size(18.dp)
+                        .then(if (isResending && !reducedMotion) Modifier.rotate(rotationAngle) else Modifier)
                 )
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             // Subtitle Row: "sent to <target>. wrong email/number?"
             val wrongText = if (isPhone) "wrong number?" else "wrong email?"
@@ -294,34 +354,47 @@ fun VerifyScreen(
             ) {
                 Text(
                     text = "sent to $target. ",
-                    color = Color.White.copy(alpha = 0.72f),
-                    fontSize = 14.5.sp,
+                    color = Color.White,
+                    fontSize = 15.sp,
                     textAlign = TextAlign.Center
                 )
-                Text(
-                    text = wrongText,
-                    color = Color.White,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    textDecoration = TextDecoration.Underline,
-                    modifier = Modifier.clickable { onBack() }
-                )
+                Box(
+                    modifier = Modifier
+                        .accessibleTouchTarget(minHeight = 48.dp)
+                        .accessibleFocusIndicator(focusedColor = Color.White)
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = "Change destination contact"
+                        ) { onBack() }
+                        .padding(horizontal = 6.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = wrongText,
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        textDecoration = TextDecoration.Underline
+                    )
+                }
             }
 
-            // Inline error message if any
+            // Inline error message announced via assertive liveRegion
             errorMessage?.let { error ->
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
                 Surface(
                     color = Color(0xFFFEE2E2),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.padding(horizontal = 24.dp)
+                    modifier = Modifier
+                        .padding(horizontal = 24.dp)
+                        .accessibleLiveRegion(assertive = true)
                 ) {
                     Text(
                         text = error,
-                        color = Color(0xFFB91C1C),
-                        fontSize = 13.sp,
+                        color = Color(0xFF991B1B),
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                     )
                 }
             }
@@ -341,7 +414,8 @@ fun VerifyScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp)
-                    .height(54.dp),
+                    .height(54.dp)
+                    .accessibleFocusIndicator(focusedColor = Color(0xFFFDE047), shape = CircleShape),
                 contentPadding = PaddingValues(0.dp)
             ) {
                 Row(
@@ -354,8 +428,7 @@ fun VerifyScreen(
                             strokeWidth = 2.5.dp,
                             modifier = Modifier.size(20.dp)
                         )
-                    } else {
-                        // Radial-spoke spinner matching reference image
+                    } else if (!reducedMotion) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
                             contentDescription = null,
@@ -523,11 +596,11 @@ private fun CustomVerificationKeypad(
                                     if (sublabel.isNotEmpty()) {
                                         Text(
                                             text = sublabel,
-                                            fontSize = 9.sp,
+                                            fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = Color(0xFF64748B),
-                                            letterSpacing = 1.2.sp,
-                                            lineHeight = 10.sp
+                                            color = Color(0xFF475569),
+                                            letterSpacing = 1.sp,
+                                            lineHeight = 12.sp
                                         )
                                     }
                                 }

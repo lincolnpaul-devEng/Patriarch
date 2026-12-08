@@ -63,7 +63,10 @@ android {
             isShrinkResources = true
             isDebuggable = false
             isJniDebuggable = false
-            ndk { debugSymbolLevel = "NONE" }
+            ndk {
+                debugSymbolLevel = "NONE"
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -108,11 +111,27 @@ android {
         kotlinCompilerExtensionVersion = "1.5.11"
     }
 
+    lint {
+        lintConfig = file("lint.xml")
+        abortOnError = true
+        checkDependencies = true
+        warningsAsErrors = false
+        htmlReport = true
+        xmlReport = true
+    }
+
     packaging {
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/LICENSE*",
+                "/META-INF/NOTICE*",
+                "/META-INF/DEPENDENCIES",
+                "DebugProbesKt.bin"
+            )
         }
         jniLibs {
+            useLegacyPackaging = true
             pickFirsts += listOf("**/libc++_shared.so")
         }
     }
@@ -160,5 +179,10 @@ dependencies {
     implementation(libs.mapbox.navigation.android)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation("androidx.compose.ui:ui-test-manifest:1.7.5")
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.7.5")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
+    androidTestImplementation("androidx.test.espresso:espresso-accessibility:3.6.1")
 }

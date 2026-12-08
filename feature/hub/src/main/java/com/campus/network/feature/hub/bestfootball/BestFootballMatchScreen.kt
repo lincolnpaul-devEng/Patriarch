@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
@@ -38,6 +39,13 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
@@ -64,6 +72,7 @@ fun BestFootballMatchScreen(
     modifier: Modifier = Modifier
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val reducedMotion = rememberReducedMotionEnabled()
 
     val rawName = userFullName?.trim().orEmpty()
     val nameTokens = rawName.split("\\s+".toRegex()).filter { it.isNotBlank() }
@@ -131,7 +140,11 @@ fun BestFootballMatchScreen(
 
     fun triggerTouchUp() {
         coroutineScope.launch {
-            touchAlpha.animateTo(0f, tween(200))
+            if (reducedMotion) {
+                touchAlpha.snapTo(0f)
+            } else {
+                touchAlpha.animateTo(0f, tween(200))
+            }
             touchVisible = false
         }
     }
@@ -143,6 +156,15 @@ fun BestFootballMatchScreen(
         val currentGen = ++gen
 
         coroutineScope.launch {
+            if (reducedMotion) {
+                redY.snapTo(-6f)
+                stIn.forEach { it.snapTo(1f) }
+                wbIn.snapTo(1f)
+                pcIn.snapTo(0f)
+                scIn.snapTo(0f)
+                homeAlpha.snapTo(0f)
+                return@launch
+            }
             launch { redY.animateTo(-6f, redSpec) }
             launch { homeAlpha.animateTo(1f, homeSpec) }
 
@@ -177,6 +199,15 @@ fun BestFootballMatchScreen(
         val currentGen = ++gen
 
         coroutineScope.launch {
+            if (reducedMotion) {
+                stIn.forEach { it.snapTo(0f) }
+                wbIn.snapTo(0f)
+                redY.snapTo(712f)
+                homeAlpha.snapTo(1f)
+                pcIn.snapTo(1f)
+                scIn.snapTo(1f)
+                return@launch
+            }
             stIn.forEach { launch { it.animateTo(0f, cardSpec) } }
             launch { wbIn.animateTo(0f, cardSpec) }
 
@@ -249,15 +280,44 @@ fun BestFootballMatchScreen(
         visited[targetIdx] = true
 
         coroutineScope.launch {
-            launch {
-                posAnim.animateTo(
-                    targetValue = targetIdx.toFloat(),
-                    animationSpec = dialSpec,
-                    initialVelocity = velocity.coerceIn(-6f, 6f)
-                )
+            if (reducedMotion) {
+                posAnim.snapTo(targetIdx.toFloat())
+                tiltAnim.snapTo(0f)
+            } else {
+                launch {
+                    posAnim.animateTo(
+                        targetValue = targetIdx.toFloat(),
+                        animationSpec = dialSpec,
+                        initialVelocity = velocity.coerceIn(-6f, 6f)
+                    )
+                }
+                launch {
+                    tiltAnim.animateTo(0f, animationSpec = tiltSpec)
+                }
             }
-            launch {
-                tiltAnim.animateTo(0f, animationSpec = tiltSpec)
+        }
+    }
+
+    fun stepDial(delta: Int) {
+        val targetIdx = (selectedIndex + delta).coerceIn(0, 6)
+        if (targetIdx == selectedIndex && !isDragging) return
+        isDragging = false
+        selectedIndex = targetIdx
+        visited[targetIdx] = true
+        coroutineScope.launch {
+            if (reducedMotion) {
+                posAnim.snapTo(targetIdx.toFloat())
+                tiltAnim.snapTo(0f)
+            } else {
+                launch {
+                    posAnim.animateTo(
+                        targetValue = targetIdx.toFloat(),
+                        animationSpec = dialSpec
+                    )
+                }
+                launch {
+                    tiltAnim.animateTo(0f, animationSpec = tiltSpec)
+                }
             }
         }
     }
@@ -284,7 +344,7 @@ fun BestFootballMatchScreen(
                 val fadeStart = 324f.dp.toPx()
                 val fadeEnd = 596f.dp.toPx()
 
-                for (r in 0..rows) {
+                for (r in -6..(rows + 8)) {
                     val cy = 4f.dp.toPx() + r * step
                     val alpha = when {
                         cy <= fadeStart -> 1f
@@ -292,7 +352,7 @@ fun BestFootballMatchScreen(
                         else -> 1f - (cy - fadeStart) / (fadeEnd - fadeStart)
                     }
                     if (alpha <= 0.01f) continue
-                    for (c in 0..cols) {
+                    for (c in -12..(cols + 12)) {
                         val cx = 7f.dp.toPx() + c * step
                         drawCircle(
                             color = dotColor.copy(alpha = dotColor.alpha * alpha),
@@ -313,30 +373,32 @@ fun BestFootballMatchScreen(
                     }
             ) {
                 // User's Real Profile Name (replaces mock name SLAVA KORNiLOV)
-                Box(
+                Column(
                     modifier = Modifier
                         .offset(x = 15.dp, y = 116.dp)
                         .widthIn(max = 248.dp)
                 ) {
-                    Box {
-                        DText(
-                            text = firstName,
-                            size = 86.5f,
-                            color = Ink,
-                            lineHeight = 71f,
-                            letterSpacing = -0.9f
-                        )
-                    }
+                    DText(
+                        text = firstName,
+                        size = 86.5f,
+                        color = Ink,
+                        lineHeight = 71f,
+                        letterSpacing = -0.9f,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     if (lastName.isNotBlank()) {
-                        Box(modifier = Modifier.offset(y = 71.dp)) {
-                            DText(
-                                text = lastName,
-                                size = 86.5f,
-                                color = White,
-                                lineHeight = 71f,
-                                letterSpacing = -0.9f
-                            )
-                        }
+                        DText(
+                            text = lastName,
+                            size = 86.5f,
+                            color = White,
+                            lineHeight = 71f,
+                            letterSpacing = -0.9f,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
 
@@ -352,6 +414,10 @@ fun BestFootballMatchScreen(
                             indication = null,
                             onClick = onNavigateToMarket
                         )
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Button
+                            contentDescription = "Open Campus Market, Buy or Sell"
+                        }
                 ) {
                     // Fold at top right: 38x26, triangle Lilac + line Purple@.55
                     Canvas(
@@ -404,6 +470,7 @@ fun BestFootballMatchScreen(
                     onDragStart = { onDialDragStart() },
                     onDragMove = { dx, dt -> onDialDragMove(dx, dt) },
                     onDragEnd = { tx, m, v -> onDialDragEnd(tx, m, v) },
+                    onStepDial = { delta -> stepDial(delta) },
                     onPointerDown = { pt -> triggerTouchDown(pt) },
                     onPointerMove = { pt -> triggerTouchMove(pt) },
                     onPointerUp = { triggerTouchUp() },
@@ -438,6 +505,10 @@ fun BestFootballMatchScreen(
                             indication = null,
                             onClick = onNavigateToGoLive
                         )
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Button
+                            contentDescription = "Go Live now"
+                        }
                 ) {
                     // Fold at top right: 44x30, triangle Lilac + line Purple@.55
                     Canvas(
@@ -512,6 +583,10 @@ fun BestFootballMatchScreen(
                             indication = null,
                             onClick = { openStats() }
                         )
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Button
+                            contentDescription = "Open Campus Statistics: ${campusStats.eventsCount} events, ${campusStats.postsCount} posts, ${campusStats.guildsCount} guilds"
+                        }
                 ) {
                     // Fold at top right: 44x30
                     Canvas(
@@ -547,7 +622,7 @@ fun BestFootballMatchScreen(
                         DText(
                             text = "STATISTICS",
                             size = 19f,
-                            color = Color(0xFFCDCDD2),
+                            color = Color(0xFF475569),
                             lineHeight = 17f
                         )
                     }
@@ -589,7 +664,7 @@ fun BestFootballMatchScreen(
 
                     // Values at (14, 169), (76, 169), (226, 169)
                     Box(modifier = Modifier.offset(x = 14.dp, y = 169.dp)) {
-                        DText(text = "${campusStats.eventsCount}", size = 17f, color = Color(0xFF8FA07E), lineHeight = 17f)
+                        DText(text = "${campusStats.eventsCount}", size = 17f, color = Ink, lineHeight = 17f)
                     }
                     Box(modifier = Modifier.offset(x = 76.dp, y = 169.dp)) {
                         DText(text = "${campusStats.postsCount}", size = 17f, color = Ink, lineHeight = 17f)
@@ -650,6 +725,7 @@ fun BestFootballMatchScreen(
                 Box(
                     modifier = Modifier
                         .offset(x = 16.dp, y = 50.dp)
+                        .accessibleTouchTarget()
                         .size(45.dp)
                         .clip(CircleShape)
                         .clickable(
@@ -657,6 +733,10 @@ fun BestFootballMatchScreen(
                             indication = null,
                             onClick = onNavigateToProfile
                         )
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Button
+                            contentDescription = if (rawName.isNotBlank()) "Open profile for $rawName" else "Open profile"
+                        }
                 ) {
                     if (!userAvatarUrl.isNullOrBlank()) {
                         com.campus.network.core.ui.components.CampusStudentAvatar(
@@ -697,32 +777,47 @@ fun BestFootballMatchScreen(
                 Box(
                     modifier = Modifier
                         .offset(x = 174.dp, y = 60.dp)
+                        .accessibleTouchTarget()
                         .size(16.dp)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = onNavigateToChannels
                         )
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "Open Channels"
+                        }
                 )
                 Box(
                     modifier = Modifier
                         .offset(x = 192.dp, y = 60.dp)
+                        .accessibleTouchTarget()
                         .size(16.dp)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = onNavigateToMap
                         )
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "Open Campus Map"
+                        }
                 )
                 Box(
                     modifier = Modifier
                         .offset(x = 206.dp, y = 60.dp)
+                        .accessibleTouchTarget()
                         .size(16.dp)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = onNavigateToMessages
                         )
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "Open Messages"
+                        }
                 )
 
                 // Chevron Button: 32x32 hit area at right 26, top 57
@@ -730,6 +825,7 @@ fun BestFootballMatchScreen(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .offset(x = (-26).dp, y = 57.dp)
+                        .accessibleTouchTarget()
                         .size(32.dp)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -737,7 +833,11 @@ fun BestFootballMatchScreen(
                             onClick = {
                                 if (viewState == "home") openStats() else closeStats()
                             }
-                        ),
+                        )
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = if (viewState == "home") "Open Campus Statistics" else "Close Campus Statistics"
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Canvas(

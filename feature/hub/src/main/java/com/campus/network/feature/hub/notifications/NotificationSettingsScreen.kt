@@ -19,9 +19,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Close
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -247,7 +257,9 @@ fun NotificationSettingsScreen(
                 ) {
                     IconButton(
                         onClick = onNavigateBack,
-                        modifier = Modifier.align(Alignment.CenterStart)
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .accessibleTouchTarget()
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -263,7 +275,9 @@ fun NotificationSettingsScreen(
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFF14171A),
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.align(Alignment.Center)
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .accessibleHeading()
                     )
                 }
 
@@ -275,10 +289,13 @@ fun NotificationSettingsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    onTogglePushNotifications(!pushNotificationsEnabled)
-                                }
-                                .padding(horizontal = 20.dp, vertical = 16.dp),
+                                .accessibleTouchTarget(minHeight = 56.dp)
+                                .toggleable(
+                                    value = pushNotificationsEnabled,
+                                    role = Role.Switch,
+                                    onValueChange = { onTogglePushNotifications(it) }
+                                )
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             // Phone Vibration Icon matching Reference Image 2
@@ -299,19 +316,20 @@ fun NotificationSettingsScreen(
 
                             Switch(
                                 checked = pushNotificationsEnabled,
-                                onCheckedChange = { onTogglePushNotifications(it) },
+                                onCheckedChange = null,
+                                modifier = Modifier.clearAndSetSemantics {},
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = Color.White,
-                                    checkedTrackColor = Color(0xFF007AFF),
+                                    checkedTrackColor = Color(0xFF005EC4),
                                     uncheckedThumbColor = Color(0xFFF4F5F7),
-                                    uncheckedTrackColor = Color(0xFFD1D5DB)
+                                    uncheckedTrackColor = Color(0xFF94A3B8)
                                 )
                             )
                         }
 
                         HorizontalDivider(
                             thickness = 0.8.dp,
-                            color = Color(0xFFF1F5F9),
+                            color = Color(0xFFE2E8F0),
                             modifier = Modifier.padding(start = 20.dp)
                         )
                     }
@@ -321,8 +339,12 @@ fun NotificationSettingsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .accessibleTouchTarget(minHeight = 56.dp)
                                 .clickable {
                                     activeEditingItem = setting
+                                }
+                                .semantics(mergeDescendants = true) {
+                                    role = Role.Button
                                 }
                                 .padding(horizontal = 20.dp, vertical = 15.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -330,7 +352,7 @@ fun NotificationSettingsScreen(
                             // Left outline icon
                             Icon(
                                 imageVector = setting.icon,
-                                contentDescription = setting.title,
+                                contentDescription = null,
                                 tint = Color(0xFF14171A),
                                 modifier = Modifier.size(23.dp)
                             )
@@ -352,7 +374,7 @@ fun NotificationSettingsScreen(
                                     text = setting.subtitle,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Normal,
-                                    color = Color(0xFF64748B)
+                                    color = Color(0xFF475569)
                                 )
                             }
 
@@ -360,7 +382,7 @@ fun NotificationSettingsScreen(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                 contentDescription = null,
-                                tint = Color(0xFF94A3B8),
+                                tint = Color(0xFF475569),
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -396,15 +418,34 @@ fun NotificationSettingsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .accessiblePane("${currentSetting.title} Preferences")
                         .padding(horizontal = 24.dp)
                         .padding(bottom = 36.dp)
                 ) {
-                    Text(
-                        text = "${currentSetting.title} Preferences",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF14171A)
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${currentSetting.title} Preferences",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF14171A),
+                            modifier = Modifier
+                                .weight(1f)
+                                .accessibleHeading()
+                        )
+                        IconButton(
+                            onClick = { activeEditingItem = null },
+                            modifier = Modifier.accessibleTouchTarget()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Close preferences",
+                                tint = Color(0xFF14171A)
+                            )
+                        }
+                    }
 
                     Spacer(modifier = Modifier.height(16.dp))
 
@@ -412,35 +453,41 @@ fun NotificationSettingsScreen(
                         text = "Notification Channel",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF64748B)
+                        color = Color(0xFF475569)
                     )
 
                     Spacer(modifier = Modifier.height(8.dp))
 
                     val channels = listOf("In-app, Push", "In-app only", "Off")
                     channels.forEach { option ->
+                        val selectedChannel = currentSetting.subtitle.startsWith(option)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    val idx = settingsList.indexOfFirst { it.id == currentSetting.id }
-                                    if (idx != -1) {
-                                        val audiencePart = currentSetting.subtitle.substringAfterLast(", ", "Everyone")
-                                        val newSubtitle = if (option == "Off") "Off" else "$option, $audiencePart"
-                                        settingsList[idx] = currentSetting.copy(subtitle = newSubtitle)
+                                .accessibleTouchTarget(minHeight = 48.dp)
+                                .selectable(
+                                    selected = selectedChannel,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        val idx = settingsList.indexOfFirst { it.id == currentSetting.id }
+                                        if (idx != -1) {
+                                            val audiencePart = currentSetting.subtitle.substringAfterLast(", ", "Everyone")
+                                            val newSubtitle = if (option == "Off") "Off" else "$option, $audiencePart"
+                                            settingsList[idx] = currentSetting.copy(subtitle = newSubtitle)
+                                        }
+                                        activeEditingItem = null
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("${currentSetting.title} updated to $option")
+                                        }
                                     }
-                                    activeEditingItem = null
-                                    scope.launch {
-                                        snackbarHostState.showSnackbar("${currentSetting.title} updated to $option")
-                                    }
-                                }
+                                )
                                 .padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
-                                selected = currentSetting.subtitle.startsWith(option),
+                                selected = selectedChannel,
                                 onClick = null,
-                                colors = RadioButtonDefaults.colors(selectedColor = Color(0xFF007AFF))
+                                colors = RadioButtonDefaults.colors(selectedColor = Color(0xFF005EC4))
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Text(
@@ -457,35 +504,41 @@ fun NotificationSettingsScreen(
                         text = "Audience Filter",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF64748B)
+                        color = Color(0xFF475569)
                     )
 
                     Spacer(modifier = Modifier.height(8.dp))
 
                     val audiences = listOf("Everyone", "People you follow", "Nobody")
                     audiences.forEach { aud ->
+                        val selectedAudience = currentSetting.subtitle.contains(aud)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    val idx = settingsList.indexOfFirst { it.id == currentSetting.id }
-                                    if (idx != -1) {
-                                        val channelPart = currentSetting.subtitle.substringBeforeLast(",", "In-app, Push")
-                                        val newSubtitle = "$channelPart, $aud"
-                                        settingsList[idx] = currentSetting.copy(subtitle = newSubtitle)
+                                .accessibleTouchTarget(minHeight = 48.dp)
+                                .selectable(
+                                    selected = selectedAudience,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        val idx = settingsList.indexOfFirst { it.id == currentSetting.id }
+                                        if (idx != -1) {
+                                            val channelPart = currentSetting.subtitle.substringBeforeLast(",", "In-app, Push")
+                                            val newSubtitle = "$channelPart, $aud"
+                                            settingsList[idx] = currentSetting.copy(subtitle = newSubtitle)
+                                        }
+                                        activeEditingItem = null
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("${currentSetting.title} audience: $aud")
+                                        }
                                     }
-                                    activeEditingItem = null
-                                    scope.launch {
-                                        snackbarHostState.showSnackbar("${currentSetting.title} audience: $aud")
-                                    }
-                                }
+                                )
                                 .padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
-                                selected = currentSetting.subtitle.contains(aud),
+                                selected = selectedAudience,
                                 onClick = null,
-                                colors = RadioButtonDefaults.colors(selectedColor = Color(0xFF007AFF))
+                                colors = RadioButtonDefaults.colors(selectedColor = Color(0xFF005EC4))
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Text(

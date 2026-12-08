@@ -35,8 +35,27 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.draw.clip
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import androidx.core.content.res.ResourcesCompat
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -82,6 +101,7 @@ fun DialLayer(
     onPointerDown: (Offset) -> Unit,
     onPointerMove: (Offset) -> Unit,
     onPointerUp: () -> Unit,
+    onStepDial: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -293,12 +313,42 @@ fun DialLayer(
             }
         }
 
-        // 5. Dial Gesture Hit Area: centered 241dp wide at x=76dp (matching HTML reference, leaves edges open for smooth swiping)
+        // 5. Dial Gesture Hit Area + single-tap step buttons & rotary semantics (A11Y-08)
         if (!isStatsOpen) {
+            val activeIdx = pos.roundToInt().coerceIn(0, MATCHES.lastIndex)
+            val currentItem = MATCHES[activeIdx]
             Box(
                 modifier = Modifier
                     .offset(x = 76.dp, y = 262.dp)
                     .size(width = 241.dp, height = 215.dp)
+                    .semantics {
+                        contentDescription = "Campus activity selector: ${currentItem.label}, ${currentItem.date} ${currentItem.time}"
+                        progressBarRangeInfo = ProgressBarRangeInfo(
+                            current = activeIdx.toFloat(),
+                            range = 0f..MATCHES.lastIndex.toFloat(),
+                            steps = (MATCHES.size - 2).coerceAtLeast(0)
+                        )
+                        setProgress { targetValue ->
+                            val clamped = targetValue.roundToInt().coerceIn(0, MATCHES.lastIndex)
+                            val delta = clamped - activeIdx
+                            if (delta != 0) onStepDial(delta)
+                            delta != 0
+                        }
+                        customActions = listOfNotNull(
+                            if (activeIdx > 0) {
+                                CustomAccessibilityAction("Previous activity (${MATCHES[activeIdx - 1].label})") {
+                                    onStepDial(-1)
+                                    true
+                                }
+                            } else null,
+                            if (activeIdx < MATCHES.lastIndex) {
+                                CustomAccessibilityAction("Next activity (${MATCHES[activeIdx + 1].label})") {
+                                    onStepDial(1)
+                                    true
+                                }
+                            } else null
+                        )
+                    }
                     .pointerInput(Unit) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -341,6 +391,43 @@ fun DialLayer(
                         }
                     }
             )
+
+            // Single-tap Previous / Next 48dp buttons for motor/switch/keyboard users
+            val currentIndex = pos.roundToInt().coerceIn(0, MATCHES.lastIndex)
+            if (currentIndex > 0) {
+                IconButton(
+                    onClick = { onStepDial(-1) },
+                    modifier = Modifier
+                        .offset(x = 18.dp, y = 330.dp)
+                        .accessibleTouchTarget()
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Ink.copy(alpha = 0.08f))
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                        contentDescription = "Previous activity: ${MATCHES[currentIndex - 1].label}",
+                        tint = Ink
+                    )
+                }
+            }
+            if (currentIndex < MATCHES.lastIndex) {
+                IconButton(
+                    onClick = { onStepDial(1) },
+                    modifier = Modifier
+                        .offset(x = 327.dp, y = 330.dp)
+                        .accessibleTouchTarget()
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Ink.copy(alpha = 0.08f))
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "Next activity: ${MATCHES[currentIndex + 1].label}",
+                        tint = Ink
+                    )
+                }
+            }
         }
     }
 }

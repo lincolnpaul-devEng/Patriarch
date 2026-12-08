@@ -57,6 +57,13 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import com.campus.network.core.ui.accessibility.accessibleLiveRegion
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -773,7 +780,12 @@ private fun ArNavigationHudOverlay(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .accessibleLiveRegion()
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "${parsed.boldPrefix}${parsed.secondaryAction}"
+                        }
                 ) {
                     if (parsed.isArrivalOrFinalApproach) {
                         CheckeredFlagVectorIcon(
@@ -821,7 +833,13 @@ private fun ArNavigationHudOverlay(
             } else {
                 // Idle AR state when opened before picking a destination: tap header to search
                 Column(
-                    modifier = Modifier.clickable(onClick = onOpenDestinationSearch)
+                    modifier = Modifier
+                        .accessibleTouchTarget(minHeight = 48.dp)
+                        .clickable(onClick = onOpenDestinationSearch)
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Button
+                            contentDescription = "Select destination. Tap to search place"
+                        }
                 ) {
                     Text(
                         text = buildAnnotatedString {
@@ -981,8 +999,12 @@ internal fun HyperSquareIconButton(
         color = Color(0xE6E8EEF8),
         shadowElevation = 4.dp,
         modifier = modifier
-            .size(46.dp)
+            .accessibleTouchTarget()
+            .size(48.dp)
             .clickable(onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+            }
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
@@ -1050,16 +1072,21 @@ private fun HyperArrivalGreenCelebrationOverlay(
     destinationName: String,
     onCardClick: () -> Unit
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "ArrivalRays")
-    val rayProgress by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "RayBurstProgress"
-    )
+    val reducedMotion = rememberReducedMotionEnabled()
+    val rayProgress = if (reducedMotion) {
+        0.25f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "ArrivalRays")
+        infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1800, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "RayBurstProgress"
+        ).value
+    }
 
     Box(
         modifier = Modifier
@@ -1110,6 +1137,10 @@ private fun HyperArrivalGreenCelebrationOverlay(
             modifier = Modifier
                 .size(210.dp)
                 .clickable(onClick = onCardClick)
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    contentDescription = "Arrived at ${destinationName.ifBlank { "destination" }}. Dismiss"
+                }
         ) {
             Column(
                 modifier = Modifier

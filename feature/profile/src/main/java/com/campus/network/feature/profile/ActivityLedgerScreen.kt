@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -54,10 +55,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import com.campus.network.core.ui.theme.BrandGoldDark
 
 data class LedgerEvent(
     val id: String,
@@ -185,7 +190,8 @@ fun ActivityLedgerScreen(
             IconButton(
                 onClick = onBackClick,
                 modifier = Modifier
-                    .size(38.dp)
+                    .accessibleTouchTarget()
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(Color.White)
             ) {
@@ -204,26 +210,29 @@ fun ActivityLedgerScreen(
                     text = "Activity Ledger",
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF0F172A)
+                    color = Color(0xFF0F172A),
+                    modifier = Modifier.accessibleHeading()
                 )
                 Text(
                     text = "Cryptographic Campus Audit Log",
-                    fontSize = 12.sp,
-                    color = Color(0xFF64748B)
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFF1F1233)
                 )
             }
 
             IconButton(
                 onClick = { onShowFeedback("Exporting verified activity ledger statement...") },
                 modifier = Modifier
-                    .size(38.dp)
+                    .accessibleTouchTarget()
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(Color.White)
             ) {
                 Icon(
                     imageVector = Icons.Default.Share,
-                    contentDescription = "Export",
-                    tint = Color(0xFF007AFF),
+                    contentDescription = "Export verified activity ledger",
+                    tint = Color(0xFF005EC4),
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -250,7 +259,7 @@ fun ActivityLedgerScreen(
                         "${profile?.consistencyStreakDays ?: 0}",
                         fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = Color(0xFF0F172A)
                     )
-                    Text("Daily Streak", fontSize = 11.5.sp, color = Color(0xFF64748B))
+                    Text("Daily Streak", fontSize = 13.sp, color = Color(0xFF334155))
                 }
 
                 Box(
@@ -263,9 +272,9 @@ fun ActivityLedgerScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         escrowOrders.size.toString(),
-                        fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = Color(0xFF16A34A)
+                        fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = Color(0xFF047857)
                     )
-                    Text("Safe Trades", fontSize = 11.5.sp, color = Color(0xFF64748B))
+                    Text("Safe Trades", fontSize = 13.sp, color = Color(0xFF334155))
                 }
 
                 Box(
@@ -278,9 +287,9 @@ fun ActivityLedgerScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         "${profile?.behavioralTrustScore ?: 0} / 100",
-                        fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = Color(0xFFEAB308)
+                        fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = BrandGoldDark
                     )
-                    Text("Trust Score", fontSize = 11.5.sp, color = Color(0xFF64748B))
+                    Text("Trust Score", fontSize = 13.sp, color = Color(0xFF334155))
                 }
             }
         }
@@ -294,16 +303,21 @@ fun ActivityLedgerScreen(
                 val isSelected = selectedFilter == filter
                 Box(
                     modifier = Modifier
+                        .accessibleTouchTarget(minHeight = 48.dp)
                         .clip(RoundedCornerShape(20.dp))
                         .background(if (isSelected) Color(0xFF0F172A) else Color.White)
-                        .clickable { selectedFilter = filter }
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                        .selectable(
+                            selected = isSelected,
+                            role = Role.Tab,
+                            onClick = { selectedFilter = filter }
+                        )
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
                 ) {
                     Text(
                         text = filter,
                         fontSize = 12.5.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (isSelected) Color.White else Color(0xFF475569)
+                        color = if (isSelected) Color.White else Color(0xFF334155)
                     )
                 }
             }
@@ -323,8 +337,9 @@ fun ActivityLedgerScreen(
                     ) {
                         Text(
                             "No verified activity yet. Safe Trades, quests and badges appear here as they happen.",
-                            fontSize = 12.5.sp,
-                            color = Color(0xFF64748B),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFF1F1233),
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )
                     }
@@ -368,8 +383,8 @@ fun ActivityLedgerScreen(
                             ) {
                                 Text(
                                     text = event.timestamp,
-                                    fontSize = 11.5.sp,
-                                    color = Color(0xFF94A3B8),
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF475569),
                                     modifier = Modifier.weight(1f, fill = false),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -381,7 +396,7 @@ fun ActivityLedgerScreen(
                                     text = event.scoreDelta,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF16A34A),
+                                    color = Color(0xFF047857),
                                     maxLines = 1,
                                     softWrap = false
                                 )
@@ -417,14 +432,14 @@ fun ActivityLedgerScreen(
                                 Icon(
                                     imageVector = Icons.Default.FactCheck,
                                     contentDescription = null,
-                                    tint = Color(0xFF64748B),
-                                    modifier = Modifier.size(11.dp)
+                                    tint = Color(0xFF475569),
+                                    modifier = Modifier.size(12.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = "Ledger Ref: ${event.verificationHash}",
-                                    fontSize = 10.5.sp,
-                                    color = Color(0xFF64748B)
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF475569)
                                 )
                             }
                         }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -53,10 +54,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import com.campus.network.feature.channels.model.FriendRequestStatus
 import com.campus.network.feature.channels.model.ServerMemberItem
 import com.campus.network.feature.channels.model.ServerRoleType
@@ -101,6 +107,7 @@ fun ServerMemberProfileSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .accessiblePane("${member.name} Server Member Profile")
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
         ) {
@@ -124,13 +131,14 @@ fun ServerMemberProfileSheet(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(8.dp)
-                        .size(36.dp)
+                        .accessibleTouchTarget()
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.4f))
+                        .background(Color.Black.copy(alpha = 0.45f))
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = "Close",
+                        contentDescription = "Close member profile",
                         tint = Color.White,
                         modifier = Modifier.size(20.dp)
                     )
@@ -282,22 +290,27 @@ fun ServerMemberProfileSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         listOf(
-                            Triple("Admin", ServerRoleType.ADMIN, 0xFF5865F2),
-                            Triple("Mod", ServerRoleType.MODERATOR, 0xFF23A55A),
-                            Triple("Contributor", ServerRoleType.CONTRIBUTOR, 0xFFF59E0B),
-                            Triple("Member", ServerRoleType.MEMBER, 0xFF5C6470)
+                            Triple("Admin", ServerRoleType.ADMIN, 0xFF4338CA),
+                            Triple("Mod", ServerRoleType.MODERATOR, 0xFF047857),
+                            Triple("Contributor", ServerRoleType.CONTRIBUTOR, 0xFF92400E),
+                            Triple("Member", ServerRoleType.MEMBER, 0xFF334155)
                         ).forEach { (title, rType, colorHex) ->
                             val isSelected = member.role.roleType == rType
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (isSelected) Color(colorHex).copy(alpha = 0.18f) else Color(0xFFF2F3F5),
+                                color = if (isSelected) Color(colorHex).copy(alpha = 0.14f) else Color(0xFFF2F3F5),
                                 border = if (isSelected) androidx.compose.foundation.BorderStroke(1.5.dp, Color(colorHex)) else null,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clickable { onUpdateMemberRole(member.id, rType) }
+                                    .accessibleTouchTarget(minHeight = 48.dp)
+                                    .selectable(
+                                        selected = isSelected,
+                                        role = Role.RadioButton,
+                                        onClick = { onUpdateMemberRole(member.id, rType) }
+                                    )
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -312,9 +325,9 @@ fun ServerMemberProfileSheet(
                                     }
                                     Text(
                                         text = title,
-                                        fontSize = 11.5.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                                        color = if (isSelected) Color(colorHex) else Color(0xFF4E5058),
+                                        color = if (isSelected) Color(colorHex) else Color(0xFF334155),
                                         maxLines = 1
                                     )
                                 }

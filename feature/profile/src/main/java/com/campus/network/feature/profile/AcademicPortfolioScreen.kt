@@ -48,6 +48,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.campus.network.core.model.BadgeLevel
 import com.campus.network.core.model.VerifiedSkillBadge
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import com.campus.network.core.ui.theme.BrandGoldDark
 
 @Composable
 fun AcademicPortfolioScreen(
@@ -75,7 +78,8 @@ fun AcademicPortfolioScreen(
             IconButton(
                 onClick = onBackClick,
                 modifier = Modifier
-                    .size(38.dp)
+                    .accessibleTouchTarget()
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(Color.White)
             ) {
@@ -94,26 +98,29 @@ fun AcademicPortfolioScreen(
                     text = "Academic Credentials",
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF0F172A)
+                    color = Color(0xFF0F172A),
+                    modifier = Modifier.accessibleHeading()
                 )
                 Text(
                     text = "Faculty-Verified Student Portfolio",
-                    fontSize = 12.sp,
-                    color = Color(0xFF64748B)
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFF1F1233)
                 )
             }
 
             IconButton(
                 onClick = { onShowFeedback("Sharing verified student credentials link...") },
                 modifier = Modifier
-                    .size(38.dp)
+                    .accessibleTouchTarget()
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(Color.White)
             ) {
                 Icon(
                     imageVector = Icons.Default.Share,
-                    contentDescription = "Share",
-                    tint = Color(0xFF007AFF),
+                    contentDescription = "Share verified student credentials",
+                    tint = Color(0xFF005EC4),
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -154,13 +161,13 @@ fun AcademicPortfolioScreen(
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = degreeProgram,
-                                    fontSize = 13.sp,
-                                    color = Color(0xFF94A3B8)
+                                    fontSize = 14.sp,
+                                    color = Color(0xFFE2E8F0)
                                 )
                                 Text(
                                     text = academicYear,
-                                    fontSize = 12.sp,
-                                    color = Color(0xFF64748B)
+                                    fontSize = 13.5.sp,
+                                    color = Color(0xFFCBD5E1)
                                 )
                             }
 
@@ -200,8 +207,9 @@ fun AcademicPortfolioScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = "Cryptographically signed by Strathmore University Academic Registry",
-                                    fontSize = 11.sp,
-                                    color = Color(0xFFCBD5E1)
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 17.sp,
+                                    color = Color(0xFFE2E8F0)
                                 )
                             }
                         }
@@ -220,17 +228,19 @@ fun AcademicPortfolioScreen(
                         text = "Faculty Verified Badges (${badges.size})",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF0F172A)
+                        color = Color(0xFF0F172A),
+                        modifier = Modifier.accessibleHeading()
                     )
 
                     Button(
                         onClick = { onShowFeedback("Opening faculty endorsement request submission form...") },
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF007AFF),
+                            containerColor = Color(0xFF005EC4),
                             contentColor = Color.White
                         ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.accessibleTouchTarget()
                     ) {
                         Icon(imageVector = Icons.Default.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
@@ -241,10 +251,10 @@ fun AcademicPortfolioScreen(
 
             items(badges, key = { it.id }) { badge ->
                 val badgeColor = when (badge.level) {
-                    BadgeLevel.CAMPUS_MASTER -> Color(0xFF8B5CF6)
-                    BadgeLevel.GOLD -> Color(0xFFEAB308)
-                    BadgeLevel.SILVER -> Color(0xFF64748B)
-                    BadgeLevel.BRONZE -> Color(0xFFD97706)
+                    BadgeLevel.CAMPUS_MASTER -> Color(0xFF6D28D9)
+                    BadgeLevel.GOLD -> BrandGoldDark
+                    BadgeLevel.SILVER -> Color(0xFF475569)
+                    BadgeLevel.BRONZE -> Color(0xFF9A3412)
                 }
 
                 Card(
@@ -302,7 +312,7 @@ fun AcademicPortfolioScreen(
                                 ) {
                                     Text(
                                         text = badge.level.name.replace("_", " "),
-                                        fontSize = 10.sp,
+                                        fontSize = 11.5.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = badgeColor,
                                         maxLines = 1,
@@ -317,14 +327,14 @@ fun AcademicPortfolioScreen(
                                 Icon(
                                     imageVector = Icons.Default.School,
                                     contentDescription = null,
-                                    tint = Color(0xFF64748B),
+                                    tint = Color(0xFF475569),
                                     modifier = Modifier.size(13.dp)
                                 )
                                 Spacer(modifier = Modifier.width(5.dp))
                                 Text(
                                     text = badge.facultyVerifier,
                                     fontSize = 12.sp,
-                                    color = Color(0xFF475569)
+                                    color = Color(0xFF334155)
                                 )
                             }
 
@@ -332,8 +342,8 @@ fun AcademicPortfolioScreen(
 
                             Text(
                                 text = "Verified ${badge.verifiedDate} • ${badge.endorsementCount} Peer Endorsements",
-                                fontSize = 11.5.sp,
-                                color = Color(0xFF94A3B8)
+                                fontSize = 12.sp,
+                                color = Color(0xFF475569)
                             )
                         }
                     }

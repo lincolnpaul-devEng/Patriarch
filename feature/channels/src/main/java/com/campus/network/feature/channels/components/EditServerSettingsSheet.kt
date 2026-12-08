@@ -17,15 +17,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -53,13 +56,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.campus.network.core.network.CloudinaryUploader
 import com.campus.network.core.ui.R
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import com.campus.network.feature.channels.ServerItem
 import kotlinx.coroutines.launch
 
@@ -178,8 +188,10 @@ fun EditServerSettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .accessiblePane("Server Settings")
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 10.dp)
         ) {
@@ -191,7 +203,7 @@ fun EditServerSettingsSheet(
             ) {
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.accessibleTouchTarget()
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
@@ -205,7 +217,8 @@ fun EditServerSettingsSheet(
                     text = "Server Settings",
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF1E1F22)
+                    color = Color(0xFF1E1F22),
+                    modifier = Modifier.accessibleHeading()
                 )
 
                 Button(
@@ -369,12 +382,16 @@ fun EditServerSettingsSheet(
                     value = serverName,
                     onValueChange = { serverName = it },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     textStyle = TextStyle(
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color(0xFF1E1F22)
                     ),
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = "Server name" }
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
                 )
             }
 
@@ -401,15 +418,21 @@ fun EditServerSettingsSheet(
                     val isSelected = selectedCategory.equals(category, ignoreCase = true)
                     Surface(
                         shape = RoundedCornerShape(20.dp),
-                        color = if (isSelected) Color(0xFF5865F2) else Color(0xFFF2F3F5),
-                        modifier = Modifier.clickable { selectedCategory = category }
+                        color = if (isSelected) Color(0xFF4F46E5) else Color(0xFFF2F3F5),
+                        modifier = Modifier
+                            .accessibleTouchTarget(minHeight = 48.dp)
+                            .selectable(
+                                selected = isSelected,
+                                role = Role.RadioButton,
+                                onClick = { selectedCategory = category }
+                            )
                     ) {
                         Text(
                             text = category,
                             fontSize = 13.sp,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) Color.White else Color(0xFF5C6470),
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            color = if (isSelected) Color.White else Color(0xFF334155),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                         )
                     }
                 }

@@ -40,6 +40,7 @@ import com.campus.network.feature.messages.MessagesScreen
 import com.campus.network.feature.messages.MessagesViewModel
 import com.campus.network.feature.profile.ProfileScreen
 import com.campus.network.feature.profile.ProfileViewModel
+import com.campus.network.feature.profile.SettingsScreen
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -96,8 +97,7 @@ fun CampusNavHost(
     modifier: Modifier = Modifier,
     messagesViewModel: MessagesViewModel? = null,
     channelsViewModel: ChannelsViewModel? = null,
-    mapViewModel: MapViewModel? = null,
-    onToggleBottomBar: (Boolean) -> Unit = {}
+    mapViewModel: MapViewModel? = null
 ) {
     val context = LocalContext.current
     val database = container.database
@@ -725,13 +725,65 @@ fun CampusNavHost(
                 navigateBackSafely("campus_live_feed", fallbackRoute = Screen.Hub.route)
             }
             val storyId = backStackEntry.arguments?.getString("storyId") ?: "founders"
-            CampusLiveFeedScreen(
+            com.campus.network.feature.hub.feed.CampusLiveFeedScreen(
                 initialStoryId = storyId,
                 studentProfileRepository = studentProfileRepository,
                 liveStreamRepository = liveStreamRepository,
                 serverRepository = serverRepository,
                 onNavigateBack = {
                     navigateBackSafely("campus_live_feed", fallbackRoute = Screen.Hub.route)
+                }
+            )
+        }
+
+        // Settings Screen (Daily UI 007 layout in Patriarch theme)
+        composable(route = Screen.Settings.route) {
+            BackHandler {
+                navigateBackSafely(Screen.Settings.route, fallbackRoute = Screen.Profile.route)
+            }
+            val mapUiState by resolvedMapViewModel.uiState.collectAsState()
+            SettingsScreen(
+                viewModel = profileViewModel,
+                onNavigateBack = {
+                    navigateBackSafely(Screen.Settings.route, fallbackRoute = Screen.Profile.route)
+                },
+                onNavigateToNotificationSettings = {
+                    navController.navigate(Screen.NotificationSettings.route) {
+                        launchSingleTop = true
+                    }
+                },
+                currentLocationScope = mapUiState.locationPrivacyScope,
+                onUpdateLocationScope = { newScope ->
+                    resolvedMapViewModel.onEvent(com.campus.network.feature.map.MapEvent.UpdateLocationScope(newScope))
+                },
+                onRedeemServerInvite = { inviteCode ->
+                    resolvedChannelsViewModel.onEvent(
+                        com.campus.network.feature.channels.ChannelsEvent.JoinServerByInvite(inviteCode)
+                    )
+                },
+                onRedeemLocationToken = { token ->
+                    resolvedMapViewModel.onEvent(
+                        com.campus.network.feature.map.MapEvent.RedeemLocationShareToken(token)
+                    )
+                    navController.navigate(Screen.Map.route) {
+                        popUpTo(0) { inclusive = true }
+                    }
+                },
+                onSignOut = {
+                    coroutineScope.launch {
+                        profileViewModel.resetDeletionState()
+                        com.campus.network.core.ui.components.MoodCheckIn.clearActiveUser()
+                        container.moodCheckInRepository.clearSession()
+                        val authClient = com.campus.network.core.network.SupabaseGoogleAuthClient(context)
+                        authClient.signOut()
+                        studentProfileRepository.signOut()
+                        serverRepository.clearLocalCache()
+                        resolvedChannelsViewModel.clearSession()
+                        profileViewModel.onEvent(com.campus.network.feature.profile.ProfileEvent.SignOut)
+                        navController.navigate(Screen.Auth.route) {
+                            popUpTo(0) { inclusive = true }
+                        }
+                    }
                 }
             )
         }

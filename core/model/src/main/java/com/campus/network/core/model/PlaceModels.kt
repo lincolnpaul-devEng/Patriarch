@@ -59,35 +59,12 @@ data class FriendLiveLocation(
     val updatedAtEpochMs: Long = 0L
 )
 
-data class CampusEventRecord(
-    val id: String,
-    val creatorId: String,
-    val title: String,
-    val hostName: String,
-    val description: String,
-    val locationName: String,
-    val fullAddress: String,
-    val latitude: Double,
-    val longitude: Double,
-    val startTimeIso: String,
-    val startTimeEpochMs: Long,
-    val category: String,
-    val priceLabel: String?,
-    val maxCapacity: Int,
-    val attendeeCount: Int,
-    val artworkKey: String,
-    val bannerUrl: String? = null,
-    val isUserRegistered: Boolean = false,
-    val attendeeNames: List<String> = emptyList()
-)
-
 enum class PlaceCategory(val label: String) {
     TOP_PICKS("Top Picks"),
     STUDY_ZONES("Study Zones"),
     RENDEZVOUS("SafeTrade Spots"),
     ACADEMIC_LABS("Academic Labs"),
-    GUILD_SERVICES("Campus Guild"),
-    EVENTS("Events & Stages")
+    GUILD_SERVICES("Campus Guild")
 }
 
 data class SavedByUser(

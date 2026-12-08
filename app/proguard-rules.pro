@@ -2,10 +2,15 @@
 -allowaccessmodification
 -repackageclasses ''
 -renamesourcefileattribute ''
+-obfuscationdictionary proguard-dictionary.txt
+-classobfuscationdictionary proguard-dictionary.txt
+-packageobfuscationdictionary proguard-dictionary.txt
+-overloadaggressively
+-mergeinterfacesaggressively
 # Drop source/line metadata so stack traces and decompiled output carry no file names.
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,Exceptions
 
-# Strip all logging from release binaries (no leaked flow/state in logcat).
+# Strip all logging and stack trace printing from release binaries (no leaked flow/state in logcat).
 -assumenosideeffects class android.util.Log {
     public static int v(...);
     public static int d(...);
@@ -13,6 +18,13 @@
     public static int w(...);
     public static int e(...);
     public static int wtf(...);
+}
+-assumenosideeffects class java.io.PrintStream {
+    public void print(...);
+    public void println(...);
+}
+-assumenosideeffects class java.lang.Throwable {
+    public void printStackTrace(...);
 }
 -assumenosideeffects class kotlin.jvm.internal.Intrinsics {
     public static void checkNotNull(...);
@@ -35,9 +47,16 @@
 -keep @androidx.room.Entity class *
 -dontwarn androidx.room.paging.**
 
-# Kotlin coroutines / serialization
+# Kotlin coroutines / serialization (R8 full mode safe)
 -keepclassmembernames class kotlinx.** { volatile <fields>; }
 -dontwarn kotlinx.coroutines.debug.**
+-keep,includedescriptorclasses class com.campus.network.**$$serializer { *; }
+-keepclassmembers class com.campus.network.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.campus.network.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 
 # Stream Chat, Firebase, Play services ship consumer rules; silence optional deps.
 -dontwarn io.getstream.**

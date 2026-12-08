@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,9 +25,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.School
@@ -47,12 +50,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleLiveRegion
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import com.campus.network.core.ui.components.CampusStudentAvatar
 
 /**
@@ -78,6 +87,7 @@ fun FindFriendsScreen(
             .background(HomescreenPurple).homescreenDotGrid()
             .statusBarsPadding()
             .navigationBarsPadding()
+            .imePadding()
     ) {
         Row(
             modifier = Modifier
@@ -86,7 +96,10 @@ fun FindFriendsScreen(
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.accessibleTouchTarget()
+            ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                     contentDescription = "Back",
@@ -99,12 +112,13 @@ fun FindFriendsScreen(
                     text = "Find Friends",
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF0F172A)
+                    color = Color(0xFF0F172A),
+                    modifier = Modifier.accessibleHeading()
                 )
                 Text(
                     text = "Students on Campus Network",
-                    fontSize = 12.5.sp,
-                    color = Color(0xFF64748B)
+                    fontSize = 14.sp,
+                    color = Color(0xFF334155)
                 )
             }
             Icon(
@@ -141,23 +155,39 @@ fun FindFriendsScreen(
                     value = uiState.findFriendsQuery,
                     onValueChange = { onEvent(MessagesEvent.FindFriendsQueryChanged(it)) },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     textStyle = TextStyle(
                         fontSize = 15.sp,
                         color = Color(0xFF0F172A),
                         fontWeight = FontWeight.Medium
                     ),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics { contentDescription = "Search by name or campus email" },
                     decorationBox = { inner ->
                         if (uiState.findFriendsQuery.isBlank()) {
                             Text(
                                 text = "Search by name or campus email",
-                                color = Color(0xFF94A3B8),
-                                fontSize = 15.sp
+                                color = Color(0xFF475569),
+                                fontSize = 15.5.sp
                             )
                         }
                         inner()
                     }
                 )
+                if (uiState.findFriendsQuery.isNotEmpty()) {
+                    IconButton(
+                        onClick = { onEvent(MessagesEvent.FindFriendsQueryChanged("")) },
+                        modifier = Modifier.accessibleTouchTarget()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Clear search",
+                            tint = Color(0xFF475569),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
         }
 
@@ -169,6 +199,7 @@ fun FindFriendsScreen(
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .accessibleLiveRegion(assertive = false)
                     .background(Color(0xFFDCFCE7))
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             )
@@ -180,7 +211,10 @@ fun FindFriendsScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(color = Color(0xFF5865F2))
+                    CircularProgressIndicator(
+                        color = Color(0xFF4F46E5),
+                        modifier = Modifier.semantics { contentDescription = "Loading campus students" }
+                    )
                 }
             }
             uiState.discoverablePeers.isEmpty() -> {
@@ -194,22 +228,23 @@ fun FindFriendsScreen(
                     Icon(
                         imageVector = Icons.Default.School,
                         contentDescription = null,
-                        tint = Color(0xFF94A3B8),
+                        tint = Color(0xFF1F1233),
                         modifier = Modifier.size(48.dp)
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
                         text = "No campus peers found",
                         fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        color = Color(0xFF0F172A)
+                        fontSize = 18.sp,
+                        color = Color(0xFF0B0612)
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = "Try another search, or ask classmates to join Campus Network.",
-                        fontSize = 13.5.sp,
-                        color = Color(0xFF64748B),
-                        lineHeight = 18.sp
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFF1F1233),
+                        lineHeight = 21.sp
                     )
                 }
             }
@@ -222,9 +257,9 @@ fun FindFriendsScreen(
                     item {
                         Text(
                             text = "${uiState.discoverablePeers.size} students",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF64748B),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF1F1233),
                             modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)
                         )
                     }
@@ -309,23 +344,23 @@ private fun CampusPeerFriendCard(
                 Text(
                     text = peer.fullName,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp,
-                    color = Color(0xFF0F172A),
+                    fontSize = 16.sp,
+                    color = Color(0xFF0B0612),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = peer.handle,
-                    fontSize = 12.5.sp,
-                    color = Color(0xFF64748B),
+                    fontSize = 14.sp,
+                    color = Color(0xFF334155),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 if (peer.universityName.isNotBlank()) {
                     Text(
                         text = peer.universityName,
-                        fontSize = 11.5.sp,
-                        color = Color(0xFF94A3B8),
+                        fontSize = 13.5.sp,
+                        color = Color(0xFF475569),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -338,10 +373,12 @@ private fun CampusPeerFriendCard(
                 DiscoverFriendStatus.NONE -> {
                     Button(
                         onClick = onAddFriend,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5865F2)),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier.height(36.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .accessibleTouchTarget()
+                            .semantics { contentDescription = "Add ${peer.fullName} as friend" }
                     ) {
                         Icon(
                             imageVector = Icons.Default.PersonAdd,
@@ -358,18 +395,22 @@ private fun CampusPeerFriendCard(
                         onClick = {},
                         enabled = false,
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.height(36.dp)
+                        modifier = Modifier
+                            .accessibleTouchTarget()
+                            .semantics { contentDescription = "Friend request pending for ${peer.fullName}" }
                     ) {
-                        Text("Pending", fontSize = 12.5.sp, color = Color(0xFF64748B))
+                        Text("Pending", fontSize = 13.5.sp, color = Color(0xFF334155))
                     }
                 }
                 DiscoverFriendStatus.REQUEST_RECEIVED -> {
                     Button(
                         onClick = onAccept,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF23A55A)),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF047857)),
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier.height(36.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .accessibleTouchTarget()
+                            .semantics { contentDescription = "Accept friend request from ${peer.fullName}" }
                     ) {
                         Icon(
                             imageVector = Icons.Default.Check,
@@ -386,8 +427,10 @@ private fun CampusPeerFriendCard(
                         onClick = onMessage,
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0F172A)),
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier.height(36.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .accessibleTouchTarget()
+                            .semantics { contentDescription = "Message ${peer.fullName}" }
                     ) {
                         Text("Message", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     }

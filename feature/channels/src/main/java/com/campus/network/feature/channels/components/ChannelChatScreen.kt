@@ -115,15 +115,23 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import android.content.Context
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.selection.selectable
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleLiveRegion
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import com.campus.network.feature.channels.ChannelMessage
 import com.campus.network.feature.channels.ChannelMessageEmbed
 import com.campus.network.feature.channels.ChannelTypingUser
@@ -316,8 +324,10 @@ fun ChannelChatScreen(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 16.dp, bottom = 12.dp)
-                    .size(38.dp)
+                    .accessibleTouchTarget()
+                    .size(48.dp)
                     .clip(CircleShape)
+                    .semantics(mergeDescendants = true) { role = Role.Button }
                     .clickable {
                         coroutineScope.launch {
                             if (messages.isNotEmpty()) {
@@ -643,9 +653,11 @@ private fun ChannelTopBar(
             // Back arrow — red unread badge only when there are real unread messages
             Row(
                 modifier = Modifier
+                    .accessibleTouchTarget(minHeight = 48.dp)
                     .clip(RoundedCornerShape(12.dp))
+                    .semantics(mergeDescendants = true) { role = Role.Button }
                     .clickable(onClick = onBackClick)
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                    .padding(horizontal = 6.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
@@ -680,16 +692,21 @@ private fun ChannelTopBar(
             Column(
                 modifier = Modifier
                     .weight(1f)
+                    .accessibleTouchTarget(minHeight = 48.dp)
                     .clip(RoundedCornerShape(8.dp))
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        contentDescription = "Open #$channelName channel details"
+                    }
                     .clickable(onClick = onChannelProfileClick)
-                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "#",
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF5C6470)
+                        color = Color(0xFF475569)
                     )
                     Spacer(modifier = Modifier.width(3.dp))
                     Text(
@@ -699,13 +716,15 @@ private fun ChannelTopBar(
                         color = Color(0xFF1E1F22),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .accessibleHeading()
                     )
                     Spacer(modifier = Modifier.width(2.dp))
                     Icon(
                         imageVector = Icons.Default.ChevronRight,
-                        contentDescription = "Channel Details",
-                        tint = Color(0xFF80848E),
+                        contentDescription = null,
+                        tint = Color(0xFF475569),
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -718,16 +737,21 @@ private fun ChannelTopBar(
                         text = typingLabel.orEmpty(),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF23A559),
+                        color = Color(0xFF047857),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 1.dp)
+                        modifier = Modifier
+                            .padding(top = 1.dp)
+                            .accessibleLiveRegion(assertive = false)
                     )
                 }
             }
 
             // Search Icon on right
-            IconButton(onClick = onSearchClick) {
+            IconButton(
+                onClick = onSearchClick,
+                modifier = Modifier.accessibleTouchTarget()
+            ) {
                 Icon(
                     imageVector = Icons.Default.Search,
                     contentDescription = "Search in channel",
@@ -819,9 +843,9 @@ private fun DateDividerItem(
         ) {
             Text(
                 text = text,
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = Color(0xFF80848E)
+                color = Color(0xFF475569)
             )
         }
     }
@@ -999,11 +1023,16 @@ private fun ChannelMessageItem(
                     Spacer(modifier = Modifier.height(6.dp))
                     Box(
                         modifier = Modifier
+                            .accessibleTouchTarget(minHeight = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(Color(0xFFF2F3F5))
                             .border(1.dp, Color(0xFFE3E5E8), RoundedCornerShape(12.dp))
+                            .semantics(mergeDescendants = true) {
+                                role = Role.Button
+                                contentDescription = "${message.reactionCount} reactions, toggle thumbs up"
+                            }
                             .clickable(onClick = onToggleReaction)
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .padding(horizontal = 10.dp, vertical = 10.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1218,7 +1247,9 @@ private fun ChatInputDock(
                 color = Color(0xFFF1F5F9),
                 border = BorderStroke(0.5.dp, Color(0xFFE2E8F0)),
                 modifier = Modifier
-                    .size(42.dp)
+                    .accessibleTouchTarget()
+                    .size(48.dp)
+                    .semantics(mergeDescendants = true) { role = Role.Button }
                     .clickable(onClick = onToggleDrawer)
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -1267,18 +1298,19 @@ private fun ChatInputDock(
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
-                                            .padding(2.dp)
-                                            .size(20.dp)
+                                            .accessibleTouchTarget()
+                                            .size(26.dp)
                                             .clip(CircleShape)
-                                            .background(Color.Black.copy(alpha = 0.65f))
+                                            .background(Color.Black.copy(alpha = 0.75f))
+                                            .semantics(mergeDescendants = true) { role = Role.Button }
                                             .clickable { onRemoveMediaUri(uri) },
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Close,
-                                            contentDescription = "Remove",
+                                            contentDescription = "Remove attachment",
                                             tint = Color.White,
-                                            modifier = Modifier.size(11.dp)
+                                            modifier = Modifier.size(13.dp)
                                         )
                                     }
                                 }
@@ -1289,7 +1321,7 @@ private fun ChatInputDock(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 36.dp),
+                            .heightIn(min = 48.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         // Rich KeyboardMediaTextField with Gboard GIF/image commit support
@@ -1297,12 +1329,13 @@ private fun ChatInputDock(
                             value = inputText,
                             onValueChange = onTextChanged,
                             hint = "Message #$channelName",
+                            accessibleLabel = "Message channel #$channelName",
                             onMediaReceived = onMediaReceived,
                             onSend = onSendMessage,
                             onFocusRequested = onFocusRequested,
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 34.dp)
+                                .heightIn(min = 40.dp)
                         )
 
                         Spacer(modifier = Modifier.width(6.dp))
@@ -1310,15 +1343,17 @@ private fun ChatInputDock(
                         // Emoji Picker Toggle Button (patriarch style smiley icon)
                         Box(
                             modifier = Modifier
-                                .size(32.dp)
+                                .accessibleTouchTarget()
+                                .size(36.dp)
                                 .clip(CircleShape)
+                                .semantics(mergeDescendants = true) { role = Role.Button }
                                 .clickable(onClick = onToggleEmoji),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Default.SentimentSatisfiedAlt,
-                                contentDescription = "Emojis & Reactions",
-                                tint = if (isEmojiOpen) Color(0xFF007AFF) else Color(0xFF64748B),
+                                contentDescription = "Emojis and Reactions",
+                                tint = if (isEmojiOpen) Color(0xFF005EC4) else Color(0xFF475569),
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -1327,12 +1362,14 @@ private fun ChatInputDock(
 
                         // Mic / Send Button
                         if (inputText.isBlank() && selectedMediaUris.isEmpty()) {
-                            // Blue Circular Mic Button (32dp, #007AFF)
+                            // Blue Circular Mic Button
                             Box(
                                 modifier = Modifier
-                                    .size(32.dp)
+                                    .accessibleTouchTarget()
+                                    .size(36.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xFF007AFF))
+                                    .background(Color(0xFF005EC4))
+                                    .semantics(mergeDescendants = true) { role = Role.Button }
                                     .clickable(onClick = onStartVoice),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1340,16 +1377,18 @@ private fun ChatInputDock(
                                     imageVector = Icons.Default.Mic,
                                     contentDescription = "Voice Input",
                                     tint = Color.White,
-                                    modifier = Modifier.size(17.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         } else {
-                            // Blue Circular Send Button with Up Arrow (matching DirectChatScreen)
+                            // Blue Circular Send Button with Up Arrow
                             Box(
                                 modifier = Modifier
-                                    .size(32.dp)
+                                    .accessibleTouchTarget()
+                                    .size(36.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xFF007AFF))
+                                    .background(Color(0xFF005EC4))
+                                    .semantics(mergeDescendants = true) { role = Role.Button }
                                     .clickable(onClick = onSendMessage),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1398,9 +1437,11 @@ private fun VoiceWaveformInputBar(
             // Left Solid Vibrant Blue Circular Mic Button
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .accessibleTouchTarget()
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF007AFF))
+                    .background(Color(0xFF005EC4))
+                    .semantics(mergeDescendants = true) { role = Role.Button }
                     .clickable(onClick = onStopListening),
                 contentAlignment = Alignment.Center
             ) {
@@ -1430,9 +1471,11 @@ private fun VoiceWaveformInputBar(
             // Right Send Button
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .accessibleTouchTarget()
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF007AFF))
+                    .background(Color(0xFF005EC4))
+                    .semantics(mergeDescendants = true) { role = Role.Button }
                     .clickable(onClick = onSend),
                 contentAlignment = Alignment.Center
             ) {
@@ -1748,26 +1791,31 @@ private fun MediaAttachmentDrawer(
                 val isActive = activeTab == tabId
                 Column(
                     modifier = Modifier
+                        .accessibleTouchTarget(minHeight = 48.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable {
-                            // Switches tab in-place without transitioning to another screen
-                            onSelectTab(tabId)
-                        }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .selectable(
+                            selected = isActive,
+                            role = Role.Tab,
+                            onClick = {
+                                // Switches tab in-place without transitioning to another screen
+                                onSelectTab(tabId)
+                            }
+                        )
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
                         imageVector = icon,
-                        contentDescription = label,
-                        tint = if (isActive) Color(0xFF1E1F22) else Color(0xFF80848E),
+                        contentDescription = null,
+                        tint = if (isActive) Color(0xFF1E1F22) else Color(0xFF475569),
                         modifier = Modifier.size(22.dp)
                     )
                     Text(
                         text = label,
-                        fontSize = 11.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                        color = if (isActive) Color(0xFF1E1F22) else Color(0xFF80848E)
+                        color = if (isActive) Color(0xFF1E1F22) else Color(0xFF475569)
                     )
                 }
             }

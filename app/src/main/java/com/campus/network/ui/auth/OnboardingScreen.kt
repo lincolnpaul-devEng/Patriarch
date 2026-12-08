@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Button
@@ -34,11 +36,16 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.campus.network.R
+import com.campus.network.core.ui.accessibility.accessibleFocusIndicator
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 
 import com.campus.network.core.ui.theme.BrandBlueAction
 import com.campus.network.core.ui.theme.BrandBlueMid
@@ -83,7 +90,8 @@ fun OnboardingScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
+                .statusBarsPadding()
+                .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Spacer(modifier = Modifier.height(20.dp))
@@ -95,17 +103,21 @@ fun OnboardingScreen(
                 fontWeight = FontWeight.Bold,
                 color = Color.White,
                 textAlign = TextAlign.Center,
-                lineHeight = 36.sp
+                lineHeight = 36.sp,
+                modifier = Modifier.semantics { heading() }
             )
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            // 2. Realistic Phone Mockup with Scenic Backdrop & Floating Banner
+            // 2. Decorative Phone Mockup Preview (hidden from screen reader to avoid cluttering checklist)
             PhoneMockupVisual(
                 modifier = Modifier
-                    .weight(1f)
+                    .height(260.dp)
                     .padding(horizontal = 36.dp)
+                    .clearAndSetSemantics { }
             )
+
+            Spacer(modifier = Modifier.height(16.dp))
 
             // 3. Frosted Bottom Sheet with Notification Permissions Checklist
             Surface(
@@ -121,14 +133,15 @@ fun OnboardingScreen(
                 ) {
                     Text(
                         text = "Allow all and get notifications about:",
-                        fontSize = 17.5.sp,
+                        fontSize = 19.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF0F172A)
+                        color = Color(0xFF0F172A),
+                        modifier = Modifier.semantics { heading() }
                     )
 
                     Spacer(modifier = Modifier.height(18.dp))
 
-                    NotificationCheckItem(text = "Flash meets, campus events, and study sprints")
+                    NotificationCheckItem(text = "Flash meets, friend check-ins, and study sprints")
                     Spacer(modifier = Modifier.height(12.dp))
                     NotificationCheckItem(text = "Peer chat messages and study channel updates")
                     Spacer(modifier = Modifier.height(12.dp))
@@ -140,9 +153,10 @@ fun OnboardingScreen(
 
                     Text(
                         text = "You can update your communication preferences at any time.",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Normal,
-                        color = Color(0xFF64748B)
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFF334155)
                     )
 
                     Spacer(modifier = Modifier.height(20.dp))
@@ -168,7 +182,8 @@ fun OnboardingScreen(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(52.dp),
+                            .accessibleTouchTarget(minHeight = 52.dp)
+                            .accessibleFocusIndicator(shape = RoundedCornerShape(26.dp)),
                         colors = ButtonDefaults.buttonColors(containerColor = NextButtonBlue),
                         shape = RoundedCornerShape(26.dp),
                         contentPadding = PaddingValues(0.dp)
@@ -274,16 +289,16 @@ private fun PhoneMockupVisual(modifier: Modifier = Modifier) {
                     ) {
                         Text(
                             text = "TIME SENSITIVE",
-                            fontSize = 9.sp,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF64748B),
+                            color = Color(0xFF334155),
                             letterSpacing = 0.5.sp
                         )
 
                         Text(
                             text = "now",
-                            fontSize = 9.5.sp,
-                            color = Color(0xFF94A3B8)
+                            fontSize = 10.5.sp,
+                            color = Color(0xFF475569)
                         )
                     }
 
@@ -291,7 +306,7 @@ private fun PhoneMockupVisual(modifier: Modifier = Modifier) {
 
                     Text(
                         text = "Flash Meet starting in 5 min",
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFF0F172A)
                     )
@@ -300,9 +315,9 @@ private fun PhoneMockupVisual(modifier: Modifier = Modifier) {
 
                     Text(
                         text = "CS Finals Study Sprint at Central Quad Pod #4. Join now!",
-                        fontSize = 10.5.sp,
-                        color = Color(0xFF475569),
-                        lineHeight = 14.sp
+                        fontSize = 12.sp,
+                        color = Color(0xFF1E293B),
+                        lineHeight = 16.sp
                     )
                 }
             }
@@ -328,9 +343,10 @@ private fun NotificationCheckItem(text: String) {
 
         Text(
             text = text,
-            fontSize = 14.sp,
+            fontSize = 15.5.sp,
+            lineHeight = 22.sp,
             fontWeight = FontWeight.Medium,
-            color = Color(0xFF1E293B)
+            color = Color(0xFF0F172A)
         )
     }
 }

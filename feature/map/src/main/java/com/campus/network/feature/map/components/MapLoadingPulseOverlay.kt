@@ -17,7 +17,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.campus.network.core.ui.accessibility.accessibleLiveRegion
+import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
 
 /**
  * Simple Jetpack Compose Loading Pulse Animation (`PulseAnimation`):
@@ -29,21 +33,30 @@ fun MapLoadingPulseOverlay(
     color: Color = BrandOnboardingNavy,
     modifier: Modifier = Modifier
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "infinite transition")
-    val progress by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1000),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "progress animation"
-    )
+    val reducedMotion = rememberReducedMotionEnabled()
+    val progress = if (reducedMotion) {
+        0.55f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "infinite transition")
+        infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1000),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "progress animation"
+        ).value
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.White.copy(alpha = 0.85f)),
+            .background(Color.White.copy(alpha = 0.85f))
+            .accessibleLiveRegion()
+            .semantics {
+                contentDescription = "Loading campus map"
+            },
         contentAlignment = Alignment.Center
     ) {
         Box(

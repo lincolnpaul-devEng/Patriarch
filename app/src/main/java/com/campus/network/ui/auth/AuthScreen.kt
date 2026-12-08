@@ -24,15 +24,21 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
@@ -66,6 +72,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -74,7 +82,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -83,6 +98,10 @@ import androidx.compose.ui.unit.sp
 import com.campus.network.BuildConfig
 import com.campus.network.R
 import com.campus.network.core.network.SupabaseGoogleAuthClient
+import com.campus.network.core.ui.accessibility.accessibleFocusIndicator
+import com.campus.network.core.ui.accessibility.accessibleLiveRegion
+import com.campus.network.core.ui.accessibility.accessiblePane
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import com.campus.network.core.ui.theme.BrandBlueAuth
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount
@@ -157,6 +176,18 @@ fun AuthScreen(
             val cleanEmail = rawEmail.trim().lowercase()
             val cleanName = displayName.trim().ifBlank { cleanEmail.substringBefore("@").replace(".", " ") }
 
+            if (activeTab == 1) {
+                val existsBeforeAuth = studentProfileRepository?.validateUserExistsInDatabase(cleanEmail)?.getOrDefault(false) ?: false
+                if (existsBeforeAuth) {
+                    isLoading = false
+                    showFeedback(
+                        "An account with $cleanEmail already exists. Please select Log In.",
+                        isError = true
+                    )
+                    return@launch
+                }
+            }
+
             val result = if (!idToken.isNullOrBlank()) {
                 authClient.signInWithGoogleIdToken(
                     idToken = idToken,
@@ -187,6 +218,7 @@ fun AuthScreen(
                 }
 
                 if (activeTab == 1 && exists) {
+                    authClient.signOut()
                     isLoading = false
                     showFeedback(
                         "An account with $finalEmail already exists. Please select Log In.",
@@ -450,15 +482,19 @@ fun AuthScreen(
                 // 3. "Join the Patriarch program ->" Link (Opens Sign Up tab)
                 Row(
                     modifier = Modifier
+                        .accessibleTouchTarget(minHeight = 48.dp)
+                        .accessibleFocusIndicator(focusedColor = Color.White, shape = CircleShape)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
-                            indication = null
+                            indication = null,
+                            role = Role.Button,
+                            onClickLabel = "Create a new Patriarch account"
                         ) {
                             activeTab = 1
                             statusBannerMessage = null
                             showAuthSheet = true
                         }
-                        .padding(vertical = 8.dp, horizontal = 12.dp),
+                        .padding(vertical = 12.dp, horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
@@ -485,17 +521,22 @@ fun AuthScreen(
             // Footer Link: "Privacy policy"
             Text(
                 text = "Privacy policy",
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Normal,
-                color = Color.White.copy(alpha = 0.9f),
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
-                    .clickable {
+                    .accessibleTouchTarget(minHeight = 48.dp)
+                    .accessibleFocusIndicator(focusedColor = Color.White, shape = CircleShape)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "View privacy policy notice"
+                    ) {
                         coroutineScope.launch {
                             snackbarHostState.showSnackbar("Privacy policy: Your data is secure with Patriarch.")
                         }
                     }
-                    .padding(vertical = 16.dp, horizontal = 24.dp)
+                    .padding(vertical = 14.dp, horizontal = 24.dp)
             )
         }
 
@@ -506,7 +547,7 @@ fun AuthScreen(
                 .navigationBarsPadding()
         )
 
-        // Unified SocialPulse-style Auth Modal Sheet (Log In <-> Sign Up)
+        // Unified Auth Modal Sheet (Log In <-> Sign Up)
         if (showAuthSheet) {
             ModalBottomSheet(
                 onDismissRequest = {
@@ -518,6 +559,12 @@ fun AuthScreen(
                 containerColor = HomescreenOrange,
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
             ) {
+                val loginEmailFocus = remember { FocusRequester() }
+                val loginPwFocus = remember { FocusRequester() }
+                val regNameFocus = remember { FocusRequester() }
+                val regEmailFocus = remember { FocusRequester() }
+                val regPwFocus = remember { FocusRequester() }
+
                 AnimatedContent(
                     targetState = activeTab,
                     transitionSpec = {
@@ -528,10 +575,32 @@ fun AuthScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .accessiblePane(if (tab == 0) "Log in" else "Create account")
+                            .verticalScroll(rememberScrollState())
                             .padding(horizontal = 24.dp, vertical = 8.dp)
                             .navigationBarsPadding()
+                            .imePadding()
                     ) {
-                        // Header matching SocialPulse flow.tsx
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            IconButton(
+                                onClick = { if (!isLoading) showAuthSheet = false },
+                                enabled = !isLoading,
+                                modifier = Modifier
+                                    .accessibleTouchTarget()
+                                    .accessibleFocusIndicator(shape = CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Close authentication sheet",
+                                    tint = Color(0xFF0B0612)
+                                )
+                            }
+                        }
+
+                        // Header with accessible high contrast on HomescreenOrange
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalAlignment = Alignment.CenterHorizontally
@@ -540,8 +609,9 @@ fun AuthScreen(
                                 text = if (tab == 0) "Hi There!" else "Welcome!",
                                 fontSize = 30.sp,
                                 fontWeight = FontWeight.Black,
-                                color = Color(0xFF0F172A),
-                                letterSpacing = (-0.8).sp
+                                color = Color(0xFF0B0612),
+                                letterSpacing = (-0.8).sp,
+                                modifier = Modifier.semantics { heading() }
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
@@ -550,15 +620,16 @@ fun AuthScreen(
                                 } else {
                                     "Create your verified campus account today."
                                 },
-                                fontSize = 15.sp,
-                                color = Color(0xFF64748B),
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF0B0612),
                                 textAlign = TextAlign.Center
                             )
                         }
 
-                        Spacer(modifier = Modifier.height(20.dp))
+                        Spacer(modifier = Modifier.height(16.dp))
 
-                        // Status / Error Banner inside Sheet
+                        // Status / Error Banner inside Sheet (Assertive Live Region)
                         statusBannerMessage?.let { msg ->
                             Surface(
                                 color = if (isStatusError) Color(0xFFFEE2E2) else Color(0xFFDCFCE7),
@@ -566,88 +637,105 @@ fun AuthScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(bottom = 16.dp)
+                                    .accessibleLiveRegion(assertive = isStatusError)
                             ) {
                                 Text(
                                     text = msg,
-                                    color = if (isStatusError) Color(0xFFB91C1C) else Color(0xFF15803D),
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isStatusError) Color(0xFF991B1B) else Color(0xFF065F46),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                                 )
                             }
                         }
 
-                        // Social Sign-In / Sign-Up Button (Google) matching SocialPulse's socialRow
+                        // Social Sign-In / Sign-Up Button (Google)
                         OutlinedButton(
                             onClick = { launchGoogleSignIn() },
                             enabled = !isLoading,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(56.dp),
+                                .height(56.dp)
+                                .accessibleFocusIndicator(shape = RoundedCornerShape(28.dp)),
                             shape = RoundedCornerShape(28.dp),
-                            border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                            border = BorderStroke(1.5.dp, Color(0xFF0B0612)),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 containerColor = Color.White,
-                                contentColor = Color(0xFF0F172A)
+                                contentColor = Color(0xFF0B0612)
                             )
                         ) {
                             GoogleLogoCanvas(modifier = Modifier.size(20.dp))
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
                                 text = if (tab == 0) "Sign in with Google" else "Sign up with Google",
-                                fontSize = 15.5.sp,
+                                fontSize = 16.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFF0F172A)
+                                color = Color(0xFF0B0612)
                             )
                         }
 
-                        // "or" Divider Row matching SocialPulse
+                        // "or" Divider Row
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 18.dp),
+                                .padding(vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             HorizontalDivider(
                                 modifier = Modifier.weight(1f),
-                                color = Color(0xFFE2E8F0)
+                                color = Color(0xFF0B0612).copy(alpha = 0.35f)
                             )
                             Text(
                                 text = "or",
-                                color = Color(0xFF64748B),
-                                fontSize = 12.5.sp,
+                                color = Color(0xFF0B0612),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 12.dp)
                             )
                             HorizontalDivider(
                                 modifier = Modifier.weight(1f),
-                                color = Color(0xFFE2E8F0)
+                                color = Color(0xFF0B0612).copy(alpha = 0.35f)
                             )
                         }
+
+                        val authFieldColors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = Color.White,
+                            unfocusedContainerColor = Color.White,
+                            focusedBorderColor = Color(0xFF0B0612),
+                            unfocusedBorderColor = Color(0xFF475569),
+                            focusedTextColor = Color(0xFF0B0612),
+                            unfocusedTextColor = Color(0xFF0B0612),
+                            focusedLabelColor = Color(0xFF0B0612),
+                            unfocusedLabelColor = Color(0xFF334155)
+                        )
 
                         if (tab == 0) {
                             // LOGIN VIEW
                             OutlinedTextField(
                                 value = loginEmail,
                                 onValueChange = { loginEmail = it },
-                                placeholder = { Text("Email", color = Color(0xFF64748B)) },
+                                label = { Text("Email address", fontWeight = FontWeight.SemiBold) },
+                                placeholder = { Text("student@university.edu", color = Color(0xFF475569)) },
                                 leadingIcon = {
                                     Icon(
                                         Icons.Default.Email,
                                         contentDescription = null,
-                                        tint = Color(0xFF64748B)
+                                        tint = Color(0xFF334155)
                                     )
                                 },
-                                modifier = Modifier.fillMaxWidth(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Email,
+                                    imeAction = ImeAction.Next
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onNext = { loginPwFocus.requestFocus() }
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(loginEmailFocus),
                                 singleLine = true,
-                                shape = RoundedCornerShape(28.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = Color.White,
-                                    unfocusedContainerColor = Color.White,
-                                    focusedBorderColor = BrandAuthBlue,
-                                    unfocusedBorderColor = Color(0xFFE2E8F0),
-                                    focusedTextColor = Color(0xFF0F172A),
-                                    unfocusedTextColor = Color(0xFF0F172A)
-                                )
+                                shape = RoundedCornerShape(20.dp),
+                                colors = authFieldColors
                             )
 
                             Spacer(modifier = Modifier.height(14.dp))
@@ -655,45 +743,59 @@ fun AuthScreen(
                             OutlinedTextField(
                                 value = loginPassword,
                                 onValueChange = { loginPassword = it },
-                                placeholder = { Text("Password", color = Color(0xFF64748B)) },
+                                label = { Text("Password", fontWeight = FontWeight.SemiBold) },
+                                placeholder = { Text("Enter your password", color = Color(0xFF475569)) },
                                 leadingIcon = {
                                     Icon(
                                         Icons.Default.Lock,
                                         contentDescription = null,
-                                        tint = Color(0xFF64748B)
+                                        tint = Color(0xFF334155)
                                     )
                                 },
                                 trailingIcon = {
-                                    IconButton(onClick = { showPassword = !showPassword }) {
+                                    IconButton(
+                                        onClick = { showPassword = !showPassword },
+                                        modifier = Modifier.accessibleTouchTarget()
+                                    ) {
                                         Icon(
                                             imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                            contentDescription = "Toggle password visibility",
-                                            tint = Color(0xFF64748B)
+                                            contentDescription = if (showPassword) "Hide password" else "Show password",
+                                            tint = Color(0xFF334155)
                                         )
                                     }
                                 },
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = { handleEmailLogin() }
+                                ),
                                 visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(loginPwFocus),
                                 singleLine = true,
-                                shape = RoundedCornerShape(28.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = Color.White,
-                                    unfocusedContainerColor = Color.White,
-                                    focusedBorderColor = BrandAuthBlue,
-                                    unfocusedBorderColor = Color(0xFFE2E8F0),
-                                    focusedTextColor = Color(0xFF0F172A),
-                                    unfocusedTextColor = Color(0xFF0F172A)
-                                )
+                                shape = RoundedCornerShape(20.dp),
+                                colors = authFieldColors
                             )
 
                             Spacer(modifier = Modifier.height(22.dp))
 
                             Button(
-                                onClick = { handleEmailLogin() },
+                                onClick = {
+                                    if (loginEmail.isBlank()) {
+                                        loginEmailFocus.requestFocus()
+                                    } else if (loginPassword.isBlank()) {
+                                        loginPwFocus.requestFocus()
+                                    }
+                                    handleEmailLogin()
+                                },
                                 enabled = !isLoading,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(56.dp),
+                                    .height(56.dp)
+                                    .accessibleFocusIndicator(focusedColor = Color.White, shape = RoundedCornerShape(28.dp)),
                                 shape = RoundedCornerShape(28.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = BrandAuthBlue)
                             ) {
@@ -713,53 +815,69 @@ fun AuthScreen(
                                 }
                             }
 
-                            Spacer(modifier = Modifier.height(18.dp))
+                            Spacer(modifier = Modifier.height(14.dp))
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.White,
+                                modifier = Modifier.align(Alignment.CenterHorizontally)
                             ) {
-                                Text(
-                                    text = "New here? ",
-                                    color = Color(0xFF64748B),
-                                    fontSize = 15.sp
-                                )
-                                Text(
-                                    text = "Sign Up",
-                                    color = BrandAuthBlue,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.clickable {
-                                        statusBannerMessage = null
-                                        activeTab = 1
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "New here? ",
+                                        color = Color(0xFF334155),
+                                        fontSize = 15.sp
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .accessibleTouchTarget(minHeight = 48.dp)
+                                            .clickable(role = Role.Button, onClickLabel = "Switch to Sign Up") {
+                                                statusBannerMessage = null
+                                                activeTab = 1
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "Sign Up",
+                                            color = BrandAuthBlue,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     }
-                                )
+                                }
                             }
                         } else {
                             // REGISTER VIEW
                             OutlinedTextField(
                                 value = regFullName,
                                 onValueChange = { regFullName = it },
-                                placeholder = { Text("Full Name", color = Color(0xFF64748B)) },
+                                label = { Text("Full Name", fontWeight = FontWeight.SemiBold) },
+                                placeholder = { Text("e.g. Jordan Patel", color = Color(0xFF475569)) },
                                 leadingIcon = {
                                     Icon(
                                         Icons.Default.Person,
                                         contentDescription = null,
-                                        tint = Color(0xFF64748B)
+                                        tint = Color(0xFF334155)
                                     )
                                 },
-                                modifier = Modifier.fillMaxWidth(),
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.Words,
+                                    imeAction = ImeAction.Next
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onNext = { regEmailFocus.requestFocus() }
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(regNameFocus),
                                 singleLine = true,
-                                shape = RoundedCornerShape(28.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = Color.White,
-                                    unfocusedContainerColor = Color.White,
-                                    focusedBorderColor = BrandAuthBlue,
-                                    unfocusedBorderColor = Color(0xFFE2E8F0),
-                                    focusedTextColor = Color(0xFF0F172A),
-                                    unfocusedTextColor = Color(0xFF0F172A)
-                                )
+                                shape = RoundedCornerShape(20.dp),
+                                colors = authFieldColors
                             )
 
                             Spacer(modifier = Modifier.height(14.dp))
@@ -767,25 +885,28 @@ fun AuthScreen(
                             OutlinedTextField(
                                 value = regEmail,
                                 onValueChange = { regEmail = it },
-                                placeholder = { Text("Email", color = Color(0xFF64748B)) },
+                                label = { Text("Campus Email address", fontWeight = FontWeight.SemiBold) },
+                                placeholder = { Text("student@university.edu", color = Color(0xFF475569)) },
                                 leadingIcon = {
                                     Icon(
                                         Icons.Default.Email,
                                         contentDescription = null,
-                                        tint = Color(0xFF64748B)
+                                        tint = Color(0xFF334155)
                                     )
                                 },
-                                modifier = Modifier.fillMaxWidth(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Email,
+                                    imeAction = ImeAction.Next
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onNext = { regPwFocus.requestFocus() }
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(regEmailFocus),
                                 singleLine = true,
-                                shape = RoundedCornerShape(28.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = Color.White,
-                                    unfocusedContainerColor = Color.White,
-                                    focusedBorderColor = BrandAuthBlue,
-                                    unfocusedBorderColor = Color(0xFFE2E8F0),
-                                    focusedTextColor = Color(0xFF0F172A),
-                                    unfocusedTextColor = Color(0xFF0F172A)
-                                )
+                                shape = RoundedCornerShape(20.dp),
+                                colors = authFieldColors
                             )
 
                             Spacer(modifier = Modifier.height(14.dp))
@@ -793,45 +914,59 @@ fun AuthScreen(
                             OutlinedTextField(
                                 value = regPassword,
                                 onValueChange = { regPassword = it },
-                                placeholder = { Text("Password", color = Color(0xFF64748B)) },
+                                label = { Text("Password (6+ characters)", fontWeight = FontWeight.SemiBold) },
+                                placeholder = { Text("Create a strong password", color = Color(0xFF475569)) },
                                 leadingIcon = {
                                     Icon(
                                         Icons.Default.Lock,
                                         contentDescription = null,
-                                        tint = Color(0xFF64748B)
+                                        tint = Color(0xFF334155)
                                     )
                                 },
                                 trailingIcon = {
-                                    IconButton(onClick = { showPassword = !showPassword }) {
+                                    IconButton(
+                                        onClick = { showPassword = !showPassword },
+                                        modifier = Modifier.accessibleTouchTarget()
+                                    ) {
                                         Icon(
                                             imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                            contentDescription = "Toggle password visibility",
-                                            tint = Color(0xFF64748B)
+                                            contentDescription = if (showPassword) "Hide password" else "Show password",
+                                            tint = Color(0xFF334155)
                                         )
                                     }
                                 },
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = { handleEmailRegister() }
+                                ),
                                 visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(regPwFocus),
                                 singleLine = true,
-                                shape = RoundedCornerShape(28.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = Color.White,
-                                    unfocusedContainerColor = Color.White,
-                                    focusedBorderColor = BrandAuthBlue,
-                                    unfocusedBorderColor = Color(0xFFE2E8F0),
-                                    focusedTextColor = Color(0xFF0F172A),
-                                    unfocusedTextColor = Color(0xFF0F172A)
-                                )
+                                shape = RoundedCornerShape(20.dp),
+                                colors = authFieldColors
                             )
 
                             Spacer(modifier = Modifier.height(22.dp))
 
                             Button(
-                                onClick = { handleEmailRegister() },
+                                onClick = {
+                                    when {
+                                        regFullName.isBlank() -> regNameFocus.requestFocus()
+                                        regEmail.isBlank() -> regEmailFocus.requestFocus()
+                                        regPassword.length < 6 -> regPwFocus.requestFocus()
+                                    }
+                                    handleEmailRegister()
+                                },
                                 enabled = !isLoading,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(56.dp),
+                                    .height(56.dp)
+                                    .accessibleFocusIndicator(focusedColor = Color.White, shape = RoundedCornerShape(28.dp)),
                                 shape = RoundedCornerShape(28.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = BrandAuthBlue)
                             ) {
@@ -851,28 +986,41 @@ fun AuthScreen(
                                 }
                             }
 
-                            Spacer(modifier = Modifier.height(18.dp))
+                            Spacer(modifier = Modifier.height(14.dp))
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.White,
+                                modifier = Modifier.align(Alignment.CenterHorizontally)
                             ) {
-                                Text(
-                                    text = "Have an account? ",
-                                    color = Color(0xFF64748B),
-                                    fontSize = 15.sp
-                                )
-                                Text(
-                                    text = "Log In",
-                                    color = BrandAuthBlue,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.clickable {
-                                        statusBannerMessage = null
-                                        activeTab = 0
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Have an account? ",
+                                        color = Color(0xFF334155),
+                                        fontSize = 15.sp
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .accessibleTouchTarget(minHeight = 48.dp)
+                                            .clickable(role = Role.Button, onClickLabel = "Switch to Log In") {
+                                                statusBannerMessage = null
+                                                activeTab = 0
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "Log In",
+                                            color = BrandAuthBlue,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     }
-                                )
+                                }
                             }
                         }
 

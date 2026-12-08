@@ -50,6 +50,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import com.campus.network.core.ui.components.CampusStudentAvatar
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import com.campus.network.core.ui.accessibility.accessibleHeading
+import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -184,14 +191,18 @@ fun StreamerProfileScreen(
                 modifier = Modifier
                     .statusBarsPadding()
                     .padding(start = HorizontalPad, top = 12.dp)
+                    .accessibleTouchTarget()
                     .size(38.dp)
                     .clip(CircleShape)
                     .background(Color.White.copy(alpha = 0.22f))
-                    .clickable(onClick = onBack),
+                    .clickable(onClick = onBack)
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Default.ChevronLeft,
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                     contentDescription = "Back",
                     tint = Color.White,
                     modifier = Modifier.size(26.dp)
@@ -231,7 +242,10 @@ fun StreamerProfileScreen(
             fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center,
             maxLines = 1,
-            modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp)
+                .accessibleHeading()
         )
 
         // ===== Location / joined chips (20dp tall, 26dp apart) =====
@@ -277,9 +291,14 @@ fun StreamerProfileScreen(
                     modifier = Modifier
                         .weight(if (selected) 1.2f else 1f)
                         .fillMaxSize()
+                        .accessibleTouchTarget(minHeight = 48.dp)
                         .clip(CircleShape)
                         .background(if (selected) TabSelectedBg else Color.Transparent)
-                        .clickable { selectedTab = index },
+                        .selectable(
+                            selected = selected,
+                            role = Role.Tab,
+                            onClick = { selectedTab = index }
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(

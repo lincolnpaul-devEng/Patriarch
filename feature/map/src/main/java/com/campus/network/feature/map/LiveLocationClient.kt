@@ -1,17 +1,25 @@
 package com.campus.network.feature.map
 
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.location.Address
 import android.location.Geocoder
 import android.location.Location
+import android.location.LocationManager
 import android.os.Build
 import android.os.Looper
+import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
+import com.google.android.gms.common.api.ResolvableApiException
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.LocationSettingsRequest
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
 import com.campus.network.feature.map.domain.GeoCoordinate
@@ -22,16 +30,26 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
+import kotlin.math.abs
+
+sealed interface LocationSettingsStatus {
+    data object Enabled : LocationSettingsStatus
+    data class ResolutionRequired(val exception: ResolvableApiException) : LocationSettingsStatus
+    data object Unavailable : LocationSettingsStatus
+}
 
 /**
- * Lifecycle-safe wrapper around FusedLocationProviderClient and API-level-aware Geocoder.
- * Supports balanced updates for map browsing and high-accuracy 1s updates during active AR navigation.
+ * Lifecycle-safe wrapper around FusedLocationProviderClient, LocationSettingsClient,
+ * and API-level-aware Geocoder.
+ * Supports balanced updates for map browsing, system location settings checks/prompts,
+ * and high-accuracy 1s updates during active AR navigation.
  */
 @Singleton
 class LiveLocationClient @Inject constructor(
@@ -40,6 +58,116 @@ class LiveLocationClient @Inject constructor(
     private val appContext = context.applicationContext
     private val fusedClient: FusedLocationProviderClient =
         LocationServices.getFusedLocationProviderClient(appContext)
+    private val settingsClient = LocationServices.getSettingsClient(appContext)
+    private val locationManager: LocationManager? =
+        appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+    private val prefs by lazy {
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    fun isLocationEnabled(): Boolean {
+        val lm = locationManager ?: return false
+        return runCatching { LocationManagerCompat.isLocationEnabled(lm) }.getOrDefault(false)
+    }
+
+    fun observeLocationServiceEnabled(): Flow<Boolean> = callbackFlow {
+        trySend(isLocationEnabled())
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                trySend(isLocationEnabled())
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+                addAction(LocationManager.MODE_CHANGED_ACTION)
+            }
+        }
+        val registered = runCatching {
+            ContextCompat.registerReceiver(
+                appContext,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }.isSuccess
+        awaitClose {
+            if (registered) {
+                runCatching { appContext.unregisterReceiver(receiver) }
+            }
+        }
+    }.distinctUntilChanged()
+
+    suspend fun checkLocationSettings(): LocationSettingsStatus {
+        val balancedRequest = LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 5_000L).build()
+        val highRequest = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2_000L).build()
+        val settingsRequest = LocationSettingsRequest.Builder()
+            .addLocationRequest(balancedRequest)
+            .addLocationRequest(highRequest)
+            .setAlwaysShow(true)
+            .build()
+
+        return suspendCancellableCoroutine { cont ->
+            try {
+                settingsClient.checkLocationSettings(settingsRequest)
+                    .addOnSuccessListener {
+                        if (cont.isActive) cont.resume(LocationSettingsStatus.Enabled)
+                    }
+                    .addOnFailureListener { ex ->
+                        if (!cont.isActive) return@addOnFailureListener
+                        if (ex is ResolvableApiException) {
+                            cont.resume(LocationSettingsStatus.ResolutionRequired(ex))
+                        } else {
+                            cont.resume(
+                                if (isLocationEnabled()) LocationSettingsStatus.Enabled
+                                else LocationSettingsStatus.Unavailable
+                            )
+                        }
+                    }
+                    .addOnCanceledListener {
+                        if (cont.isActive) {
+                            cont.resume(
+                                if (isLocationEnabled()) LocationSettingsStatus.Enabled
+                                else LocationSettingsStatus.Unavailable
+                            )
+                        }
+                    }
+            } catch (_: Exception) {
+                if (cont.isActive) {
+                    cont.resume(
+                        if (isLocationEnabled()) LocationSettingsStatus.Enabled
+                        else LocationSettingsStatus.Unavailable
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Returns only a real device coordinate previously persisted after an actual GPS/Network fix.
+     * Returns null on a fresh device (never uses hardcoded/seeded coordinates).
+     */
+    fun getPersistedLastRealLocation(): GeoCoordinate? {
+        return runCatching {
+            if (!prefs.contains(KEY_LAST_LAT) || !prefs.contains(KEY_LAST_LNG)) {
+                return null
+            }
+            val lat = Double.fromBits(prefs.getLong(KEY_LAST_LAT, 0L))
+            val lng = Double.fromBits(prefs.getLong(KEY_LAST_LNG, 0L))
+            if (isValidCoordinate(lat, lng)) GeoCoordinate(lat, lng) else null
+        }.getOrNull()
+    }
+
+    private fun persistRealLocation(location: Location) {
+        if (!isValidCoordinate(location.latitude, location.longitude)) return
+        runCatching {
+            prefs.edit()
+                .putLong(KEY_LAST_LAT, location.latitude.toRawBits())
+                .putLong(KEY_LAST_LNG, location.longitude.toRawBits())
+                .putLong(KEY_LAST_SAVED_AT, System.currentTimeMillis())
+                .apply()
+        }
+    }
 
     @SuppressLint("MissingPermission")
     fun observeLocationUpdates(
@@ -53,38 +181,91 @@ class LiveLocationClient @Inject constructor(
             Priority.PRIORITY_BALANCED_POWER_ACCURACY
         }
         val effectiveInterval = if (highAccuracy) intervalMs.coerceAtMost(1_500L) else intervalMs
-        val effectiveDistance = if (highAccuracy) minDistanceMeters.coerceAtMost(1.5f) else minDistanceMeters
+        val effectiveDistance = if (highAccuracy) {
+            minDistanceMeters.coerceAtMost(1.5f)
+        } else {
+            minDistanceMeters.coerceAtMost(5f)
+        }
 
         val request = LocationRequest.Builder(priority, effectiveInterval)
             .setMinUpdateIntervalMillis((effectiveInterval / 2L).coerceAtLeast(500L))
             .setMinUpdateDistanceMeters(effectiveDistance)
+            .setWaitForAccurateLocation(highAccuracy)
             .build()
 
+        val initialToken = CancellationTokenSource()
         val callback = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
-                result.lastLocation?.let { trySend(it) }
+                val loc = result.lastLocation ?: return
+                if (isValidCoordinate(loc.latitude, loc.longitude)) {
+                    persistRealLocation(loc)
+                    trySend(loc)
+                }
             }
         }
 
         try {
             fusedClient.lastLocation.addOnSuccessListener { last ->
-                if (last != null) trySend(last)
+                if (last != null && isValidCoordinate(last.latitude, last.longitude)) {
+                    persistRealLocation(last)
+                    trySend(last)
+                }
             }
+            val initialPriority = if (highAccuracy) {
+                Priority.PRIORITY_HIGH_ACCURACY
+            } else {
+                Priority.PRIORITY_BALANCED_POWER_ACCURACY
+            }
+            fusedClient.getCurrentLocation(initialPriority, initialToken.token)
+                .addOnSuccessListener { current ->
+                    if (current != null && isValidCoordinate(current.latitude, current.longitude)) {
+                        persistRealLocation(current)
+                        trySend(current)
+                    }
+                }
             fusedClient.requestLocationUpdates(request, callback, Looper.getMainLooper())
-        } catch (se: SecurityException) {
-            close(se)
+                .addOnFailureListener {
+                    // Non-fatal: system location service may be disabled or temporarily unavailable.
+                }
+        } catch (_: SecurityException) {
+            close()
+        } catch (_: Exception) {
+            close()
         }
 
         awaitClose {
+            initialToken.cancel()
             runCatching { fusedClient.removeLocationUpdates(callback) }
         }
     }
 
     @SuppressLint("MissingPermission")
     suspend fun getLastOrCurrentLocation(): Location? {
-        return requestCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY)
-            ?: requestCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY)
-            ?: requestLastLocation()
+        if (!isLocationEnabled()) return null
+        val resolved = (
+            requestCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY)
+                ?: requestCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY)
+                ?: requestLastLocation()
+                ?: getAndroidLastKnownLocation()
+            )?.takeIf { isValidCoordinate(it.latitude, it.longitude) }
+        if (resolved != null) {
+            persistRealLocation(resolved)
+        }
+        return resolved
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun getAndroidLastKnownLocation(): Location? {
+        val lm = locationManager ?: return null
+        return runCatching {
+            listOf(
+                LocationManager.GPS_PROVIDER,
+                LocationManager.NETWORK_PROVIDER
+            ).mapNotNull { provider ->
+                runCatching { lm.getLastKnownLocation(provider) }.getOrNull()
+            }.filter { isValidCoordinate(it.latitude, it.longitude) }
+                .maxByOrNull { it.time }
+        }.getOrNull()
     }
 
     @SuppressLint("MissingPermission")
@@ -118,6 +299,21 @@ class LiveLocationClient @Inject constructor(
                 if (cont.isActive) cont.resume(null)
             }
         }
+
+    companion object {
+        private const val PREFS_NAME = "campus_live_location_cache"
+        private const val KEY_LAST_LAT = "last_real_lat"
+        private const val KEY_LAST_LNG = "last_real_lng"
+        private const val KEY_LAST_SAVED_AT = "last_real_saved_at"
+
+        fun isValidCoordinate(latitude: Double, longitude: Double): Boolean {
+            return latitude.isFinite() &&
+                longitude.isFinite() &&
+                latitude in -90.0..90.0 &&
+                longitude in -180.0..180.0 &&
+                (abs(latitude) > 1e-6 || abs(longitude) > 1e-6)
+        }
+    }
 
     suspend fun reverseGeocode(latitude: Double, longitude: Double): String? {
         if (!Geocoder.isPresent()) return null

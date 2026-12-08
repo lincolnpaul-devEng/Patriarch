@@ -66,3 +66,9 @@ data class PerServerProfile(
     val tagColorHex: Long = 0xFF5865F2,
     val role: String = "Server Owner"
 )
+
+enum class ChannelViewMode {
+    CHANNELS_HUB,
+    CHANNEL_CHAT,
+    CHANNEL_PROFILE
+}
