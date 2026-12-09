@@ -81,6 +81,11 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 
 @Serializable
+private data class NotificationReadUpdateRow(
+    val is_read: Boolean = true
+)
+
+@Serializable
 data class HubNotificationRow(
     val id: String = "",
     val recipient_user_id: String = "",
@@ -152,6 +157,7 @@ fun NotificationsScreen(
 
     // Real campus notifications list loaded from backend and local database
     val notifications = remember { mutableStateListOf<CampusNotification>() }
+    val processingFriendIds = remember { mutableStateListOf<String>() }
     var isLoading by remember { mutableStateOf(true) }
 
     LaunchedEffect(currentUserId, currentUserEmail) {
@@ -504,8 +510,11 @@ fun NotificationsScreen(
 
                     // Notification Cards
                     items(notifications, key = { it.id }) { item ->
+                        val friendPeerKey = (item.destination as? NotificationDestination.FriendRequest)
+                            ?.peerUserId?.trim()?.lowercase()
                         NotificationCard(
                             notification = item,
+                            isProcessingFriendAction = friendPeerKey != null && friendPeerKey in processingFriendIds,
                             onClick = {
                                 // Friend-request cards handle Accept/Decline themselves
                                 if (item.destination is NotificationDestination.FriendRequest) return@NotificationCard
@@ -517,7 +526,7 @@ fun NotificationsScreen(
                                         scope.launch(Dispatchers.IO) {
                                             runCatching {
                                                 SupabaseSdkClientProvider.defaultClient.from("campus_notifications").update(
-                                                    mapOf("is_read" to true)
+                                                    NotificationReadUpdateRow(is_read = true)
                                                 ) {
                                                     filter { eq("id", item.id) }
                                                 }
@@ -549,58 +558,80 @@ fun NotificationsScreen(
                                 }
                             },
                             onAcceptFriend = { peerUserId, _ ->
+                                val key = peerUserId.trim().lowercase()
+                                if (key in processingFriendIds) return@NotificationCard
                                 scope.launch {
                                     val repo = serverRepository
                                     if (repo == null || cleanUserIdForActions.isBlank()) {
                                         snackbarHostState.showSnackbar("Sign in to accept friend requests")
                                         return@launch
                                     }
-                                    val result = runCatching {
-                                        withContext(Dispatchers.IO) {
-                                            repo.acceptFriendRequest(
-                                                userId = cleanUserIdForActions,
-                                                friendUserId = peerUserId
+                                    processingFriendIds.add(key)
+                                    try {
+                                        val result = runCatching {
+                                            withContext(Dispatchers.IO) {
+                                                repo.acceptFriendRequest(
+                                                    userId = cleanUserIdForActions,
+                                                    friendUserId = peerUserId
+                                                )
+                                            }
+                                        }
+                                        result.onSuccess { acceptedName ->
+                                            notifications.removeAll {
+                                                val dest = it.destination
+                                                dest is NotificationDestination.FriendRequest &&
+                                                    dest.peerUserId.equals(peerUserId, ignoreCase = true)
+                                            }
+                                            snackbarHostState.showSnackbar("You are now friends with $acceptedName")
+                                        }.onFailure { err ->
+                                            snackbarHostState.showSnackbar(
+                                                com.campus.network.core.ui.components.CampusFeedbackFormatter.formatError(
+                                                    actionPrefix = "Could not accept friend request",
+                                                    error = err
+                                                )
                                             )
                                         }
-                                    }
-                                    result.onSuccess { acceptedName ->
-                                        notifications.removeAll {
-                                            val dest = it.destination
-                                            dest is NotificationDestination.FriendRequest &&
-                                                dest.peerUserId.equals(peerUserId, ignoreCase = true)
-                                        }
-                                        snackbarHostState.showSnackbar("You are now friends with $acceptedName")
-                                    }.onFailure { err ->
-                                        snackbarHostState.showSnackbar(
-                                            "Could not accept friend request: ${err.localizedMessage ?: "Please check your connection and try again."}"
-                                        )
+                                    } finally {
+                                        processingFriendIds.remove(key)
                                     }
                                 }
                             },
                             onDeclineFriend = { peerUserId, peerName ->
+                                val key = peerUserId.trim().lowercase()
+                                if (key in processingFriendIds) return@NotificationCard
                                 scope.launch {
                                     val repo = serverRepository
                                     if (repo == null || cleanUserIdForActions.isBlank()) {
                                         snackbarHostState.showSnackbar("Sign in to decline friend requests")
                                         return@launch
                                     }
-                                    val result = withContext(Dispatchers.IO) {
-                                        repo.declineOrRemoveFriend(
-                                            userId = cleanUserIdForActions,
-                                            friendUserId = peerUserId
-                                        )
-                                    }
-                                    result.onSuccess {
-                                        notifications.removeAll {
-                                            val dest = it.destination
-                                            dest is NotificationDestination.FriendRequest &&
-                                                dest.peerUserId.equals(peerUserId, ignoreCase = true)
+                                    processingFriendIds.add(key)
+                                    try {
+                                        val result = runCatching {
+                                            withContext(Dispatchers.IO) {
+                                                repo.declineOrRemoveFriend(
+                                                    userId = cleanUserIdForActions,
+                                                    friendUserId = peerUserId
+                                                )
+                                            }
+                                        }.getOrElse { Result.failure(it) }
+                                        result.onSuccess {
+                                            notifications.removeAll {
+                                                val dest = it.destination
+                                                dest is NotificationDestination.FriendRequest &&
+                                                    dest.peerUserId.equals(peerUserId, ignoreCase = true)
+                                            }
+                                            snackbarHostState.showSnackbar("Declined request from $peerName")
+                                        }.onFailure { err ->
+                                            snackbarHostState.showSnackbar(
+                                                com.campus.network.core.ui.components.CampusFeedbackFormatter.formatError(
+                                                    actionPrefix = "Could not decline friend request",
+                                                    error = err
+                                                )
+                                            )
                                         }
-                                        snackbarHostState.showSnackbar("Declined request from $peerName")
-                                    }.onFailure { err ->
-                                        snackbarHostState.showSnackbar(
-                                            "Could not decline friend request: ${err.localizedMessage ?: "Please check your connection and try again."}"
-                                        )
+                                    } finally {
+                                        processingFriendIds.remove(key)
                                     }
                                 }
                             }
@@ -682,6 +713,7 @@ private fun NotificationCard(
     onClick: () -> Unit,
     onAcceptFriend: (peerUserId: String, peerName: String) -> Unit = { _, _ -> },
     onDeclineFriend: (peerUserId: String, peerName: String) -> Unit = { _, _ -> },
+    isProcessingFriendAction: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val friendRequest = notification.destination as? NotificationDestination.FriendRequest
@@ -788,6 +820,7 @@ private fun NotificationCard(
                             onClick = {
                                 onAcceptFriend(friendRequest.peerUserId, friendRequest.peerName)
                             },
+                            enabled = !isProcessingFriendAction,
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF047857)),
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
@@ -807,6 +840,7 @@ private fun NotificationCard(
                             onClick = {
                                 onDeclineFriend(friendRequest.peerUserId, friendRequest.peerName)
                             },
+                            enabled = !isProcessingFriendAction,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .accessibleTouchTarget(minHeight = 48.dp)

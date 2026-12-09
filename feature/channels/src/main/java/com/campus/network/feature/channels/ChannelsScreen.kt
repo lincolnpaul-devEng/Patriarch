@@ -300,7 +300,12 @@ fun ChannelsScreen(
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(bottom = 80.dp)
-        )
+        ) { data ->
+            com.campus.network.core.ui.components.CampusSuccessSnackBanner(
+                message = data.visuals.message,
+                onDismiss = { data.dismiss() }
+            )
+        }
     }
 }
 

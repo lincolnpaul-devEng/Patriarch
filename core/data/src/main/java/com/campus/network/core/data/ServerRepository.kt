@@ -50,6 +50,41 @@ data class ServerRow(
 )
 
 @Serializable
+internal data class ServerSettingsUpdateRow(
+    val name: String,
+    val description: String,
+    val category: String,
+    val avatar_res_name: String,
+    val banner_res_name: String?
+)
+
+@Serializable
+internal data class ServerMemberRoleUpdateRow(
+    val role: String,
+    val role_title: String,
+    val role_color_hex: Long
+)
+
+@Serializable
+internal data class PerServerProfileUpsertRow(
+    val id: String,
+    val server_id: String,
+    val user_id: String,
+    val nickname: String,
+    val tag: String,
+    val tag_color_hex: Long,
+    val role_title: String
+)
+
+@Serializable
+internal data class FriendAcceptUpdateRow(
+    val status: String,
+    val dm_channel_id: String,
+    val last_interaction_epoch_ms: Long,
+    val friend_display_name: String
+)
+
+@Serializable
 data class ServerChannelRow(
     val id: String = "",
     val server_id: String = "",
@@ -367,12 +402,12 @@ class ServerRepository(
             )
 
             supabase.from("servers").update(
-                mapOf(
-                    "name" to updated.name,
-                    "description" to updated.description,
-                    "category" to updated.category,
-                    "avatar_res_name" to updated.avatarResName,
-                    "banner_res_name" to updated.bannerResName
+                ServerSettingsUpdateRow(
+                    name = updated.name,
+                    description = updated.description,
+                    category = updated.category,
+                    avatar_res_name = updated.avatarResName,
+                    banner_res_name = updated.bannerResName
                 )
             ) {
                 filter { eq("id", serverId) }
@@ -543,10 +578,10 @@ class ServerRepository(
         val remoteId = "${serverId}:${cleanMemberId}"
         val remoteResult = runCatching {
             supabase.from("server_members").update(
-                mapOf(
-                    "role" to role.name,
-                    "role_title" to roleTitle,
-                    "role_color_hex" to roleColorHex
+                ServerMemberRoleUpdateRow(
+                    role = role.name,
+                    role_title = roleTitle,
+                    role_color_hex = roleColorHex
                 )
             ) {
                 filter { eq("id", remoteId) }
@@ -917,14 +952,14 @@ class ServerRepository(
         }
         runCatching {
             supabase.from("per_server_profiles").upsert(
-                mapOf(
-                    "id" to "${cleanServerId}:${cleanUserId}",
-                    "server_id" to cleanServerId,
-                    "user_id" to cleanUserId,
-                    "nickname" to nickname.trim(),
-                    "tag" to tag.trim(),
-                    "tag_color_hex" to tagColorHex,
-                    "role_title" to roleTitle
+                PerServerProfileUpsertRow(
+                    id = "${cleanServerId}:${cleanUserId}",
+                    server_id = cleanServerId,
+                    user_id = cleanUserId,
+                    nickname = nickname.trim(),
+                    tag = tag.trim(),
+                    tag_color_hex = tagColorHex,
+                    role_title = roleTitle
                 ),
                 onConflict = "id"
             )
@@ -1283,21 +1318,21 @@ class ServerRepository(
 
         val remoteResult = runCatching {
             supabase.from("campus_friends").update(
-                mapOf(
-                    "status" to FriendStatus.FRIENDS.name,
-                    "dm_channel_id" to dmId,
-                    "last_interaction_epoch_ms" to now,
-                    "friend_display_name" to friendDisplayName
+                FriendAcceptUpdateRow(
+                    status = FriendStatus.FRIENDS.name,
+                    dm_channel_id = dmId,
+                    last_interaction_epoch_ms = now,
+                    friend_display_name = friendDisplayName
                 )
             ) {
                 filter { eq("id", id) }
             }
             supabase.from("campus_friends").update(
-                mapOf(
-                    "status" to FriendStatus.FRIENDS.name,
-                    "dm_channel_id" to dmId,
-                    "last_interaction_epoch_ms" to now,
-                    "friend_display_name" to userDisplayName
+                FriendAcceptUpdateRow(
+                    status = FriendStatus.FRIENDS.name,
+                    dm_channel_id = dmId,
+                    last_interaction_epoch_ms = now,
+                    friend_display_name = userDisplayName
                 )
             ) {
                 filter { eq("id", reverseId) }

@@ -53,6 +53,29 @@ class CampusApplication : Application(), ImageLoaderFactory {
     var streamChatEngine: StreamChatEngine? = null
         private set
 
+    private val streamChatLock = Any()
+    @Volatile
+    private var streamChatInitStarted = false
+
+    fun ensureStreamChatInitialized() {
+        if (streamChatInitStarted || BuildConfig.STREAM_API_KEY.isBlank()) return
+        synchronized(streamChatLock) {
+            if (streamChatInitStarted) return
+            streamChatInitStarted = true
+        }
+        applicationScope.launch {
+            runCatching {
+                val engine = StreamChatEngine(this@CampusApplication)
+                engine.initialize(apiKey = BuildConfig.STREAM_API_KEY)
+                streamChatEngine = engine
+            }.onFailure {
+                synchronized(streamChatLock) {
+                    streamChatInitStarted = false
+                }
+            }
+        }
+    }
+
     override fun newImageLoader(): ImageLoader {
         return ImageLoader.Builder(this)
             .memoryCache {
@@ -76,15 +99,27 @@ class CampusApplication : Application(), ImageLoaderFactory {
         super.onCreate()
         SupabaseSessionStore.initialize(this)
 
-        // 0. Runtime integrity: debugger, tracer, Frida/Xposed, signature. Release builds stop on critical hits.
+        // 0. Fast runtime integrity checks synchronously; blocking socket/process checks off main thread.
         val integrity = com.campus.network.core.security.RuntimeIntegrityGuard.evaluate(
             context = this,
-            expectedSignatureSha256 = BuildConfig.EXPECTED_SIGNATURE_SHA256
+            expectedSignatureSha256 = BuildConfig.EXPECTED_SIGNATURE_SHA256,
+            includeBlockingChecks = false
         )
         isElevatedRiskDevice = integrity.isElevatedRisk
         if (!BuildConfig.DEBUG && integrity.isCritical) {
             android.os.Process.killProcess(android.os.Process.myPid())
             return
+        }
+        applicationScope.launch {
+            val fullIntegrity = com.campus.network.core.security.RuntimeIntegrityGuard.evaluate(
+                context = this@CampusApplication,
+                expectedSignatureSha256 = BuildConfig.EXPECTED_SIGNATURE_SHA256,
+                includeBlockingChecks = true
+            )
+            isElevatedRiskDevice = fullIntegrity.isElevatedRisk
+            if (!BuildConfig.DEBUG && fullIntegrity.isCritical) {
+                android.os.Process.killProcess(android.os.Process.myPid())
+            }
         }
 
         // 1. Initialize Bundled Google Unicode Emoji Font (Supports all ~3,700+ emojis offline)
@@ -114,14 +149,9 @@ class CampusApplication : Application(), ImageLoaderFactory {
         // 5. Register connectivity observer: trigger immediate delta sync when back online
         registerConnectivityObserver(this)
 
-        // 6. Offload Stream Chat engine initialization to secondary worker thread
-        applicationScope.launch {
-            runCatching {
-                val engine = StreamChatEngine(this@CampusApplication)
-                // Real Stream API Key from UniHub
-                engine.initialize(apiKey = BuildConfig.STREAM_API_KEY)
-                streamChatEngine = engine
-            }
+        // 6. Defer Stream Chat SDK initialization until an authenticated session exists
+        if (SupabaseSessionStore.accessToken() != null) {
+            ensureStreamChatInitialized()
         }
 
         // 7. Stream Video peer A/V & Live Room broadcasts — same API key + stream-token edge function as Chat

@@ -37,6 +37,12 @@ data class PushTokenRow(
     val updated_at_epoch_ms: Long
 )
 
+@Serializable
+internal data class CallSessionStatusUpdateRow(
+    val status: String,
+    val updated_at_epoch_ms: Long
+)
+
 /**
  * Supabase-backed call invite signaling.
  * Works across two devices when both can reach PostgREST.
@@ -100,9 +106,9 @@ class CallSignalingRepository(
             runCatching {
                 val now = System.currentTimeMillis()
                 supabase.from("campus_call_sessions").update(
-                    mapOf(
-                        "status" to status.name,
-                        "updated_at_epoch_ms" to now
+                    CallSessionStatusUpdateRow(
+                        status = status.name,
+                        updated_at_epoch_ms = now
                     )
                 ) {
                     filter {

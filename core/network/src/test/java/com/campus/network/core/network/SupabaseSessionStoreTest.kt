@@ -9,6 +9,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import kotlinx.coroutines.runBlocking
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 
@@ -114,6 +115,40 @@ class SupabaseSessionStoreTest {
         assertNotNull(loaded)
         assertEquals(newJwt, loaded!!.accessToken)
         assertEquals("rotated-refresh-token-999", loaded.refreshToken)
+    }
+
+    @Test
+    fun sessionStore_preservesSessionOnTransientRefreshNetworkFailure() {
+        val expiredJwt = createSampleJwt(expiresInSeconds = -600)
+        SupabaseSessionStore.save(
+            AuthenticatedSessionUser(
+                userId = "test-uid-offline",
+                email = "offline@campus.ac.ke",
+                fullName = "Lincoln Paul",
+                avatarUrl = null,
+                accessToken = expiredJwt,
+                refreshToken = "offline-refresh-token"
+            )
+        )
+
+        var threw = false
+        try {
+            runBlocking {
+                SupabaseSessionStore.validAccessToken(
+                    supabaseUrl = "http://127.0.0.1:1",
+                    anonKey = "test-anon-key"
+                )
+            }
+        } catch (_: Exception) {
+            threw = true
+        }
+
+        assertTrue("Expected transient failure when refreshing offline", threw)
+        assertNotNull(
+            "Stored session must not be wiped on offline/transient refresh errors",
+            SupabaseSessionStore.session()
+        )
+        assertEquals(expiredJwt, SupabaseSessionStore.accessToken())
     }
 
     /**

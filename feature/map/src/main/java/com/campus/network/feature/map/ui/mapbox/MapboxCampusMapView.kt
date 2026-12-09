@@ -43,6 +43,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -52,6 +53,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -76,6 +78,7 @@ import com.campus.network.feature.map.domain.GeoSpatialMath
 import com.mapbox.geojson.Point
 import com.mapbox.maps.CameraOptions
 import com.mapbox.maps.ViewAnnotationAnchor
+import com.mapbox.maps.extension.compose.ComposeMapInitOptions
 import com.mapbox.maps.extension.compose.MapEffect
 import com.mapbox.maps.extension.compose.MapboxMap
 import com.mapbox.maps.extension.compose.annotation.ViewAnnotation
@@ -126,8 +129,17 @@ fun MapboxCampusMapView(
     val latestOnMapLoaded by rememberUpdatedState(onMapLoaded)
     val latestMyLocationMode by rememberUpdatedState(isMyLocationMode)
 
+    val pixelRatio = LocalDensity.current.density
+    val mapInitOptions = remember(pixelRatio) {
+        ComposeMapInitOptions(
+            pixelRatio = pixelRatio,
+            textureView = true
+        )
+    }
+
     MapboxMap(
-        modifier = modifier,
+        modifier = modifier.clipToBounds(),
+        composeMapInitOptions = mapInitOptions,
         mapViewportState = viewportState,
         scaleBar = {},
         compass = {},
@@ -292,8 +304,17 @@ fun MapboxMiniPreviewMap(
         )
     }
 
+    val pixelRatio = LocalDensity.current.density
+    val mapInitOptions = remember(pixelRatio) {
+        ComposeMapInitOptions(
+            pixelRatio = pixelRatio,
+            textureView = true
+        )
+    }
+
     MapboxMap(
-        modifier = modifier,
+        modifier = modifier.clipToBounds(),
+        composeMapInitOptions = mapInitOptions,
         mapViewportState = viewportState,
         scaleBar = {},
         compass = {},

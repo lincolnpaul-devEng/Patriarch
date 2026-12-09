@@ -2,49 +2,182 @@
 set -euo pipefail
 
 # ==============================================================================
-# Automated Deployment Script for Campus Network
-# Targets: Firebase App Distribution & Firebase Public Hosting (campus.apk)
+# Automated Deployment Script for Campus Network (Universal APK: arm64 + armv7)
+# Targets:
+#   distribution : Firebase App Distribution (resumable upload, recommended)
+#   release-gh   : GitHub Release + 3s Firebase Hosting landing page redirect
+#   hosting      : Firebase Hosting (local campus.bin OR --url <direct_url> redirect)
+#   adb          : Install universal APK over USB ADB
+#   all          : App Distribution + Hosting
 # ==============================================================================
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$PROJECT_DIR"
 
-TARGET="${1:-hosting}"
+TARGET="hosting"
+TARGET_SET=false
+CUSTOM_NOTES=""
+SKIP_BUILD=false
+VERBOSE=false
+EXTERNAL_URL=""
+GH_TAG="latest-apk"
+
+print_usage() {
+    cat <<EOF
+Usage: $0 [hosting|distribution|release|debug|release-gh|adb|all] [options] ["custom release notes"]
+
+Options:
+  --skip-build          Reuse already-built app-release.apk without running Gradle
+  --url <https://...>   Redirect /campus.apk on Firebase Hosting to an external APK URL (3s deploy)
+  --tag <tag>           GitHub Release tag for release-gh target (default: latest-apk)
+  --verbose             Pass --debug to Firebase CLI deploy
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --skip-build)
+            SKIP_BUILD=true
+            shift
+            ;;
+        --verbose)
+            VERBOSE=true
+            shift
+            ;;
+        --url)
+            if [[ $# -lt 2 ]]; then
+                echo "❌ --url requires a direct download URL."
+                exit 1
+            fi
+            EXTERNAL_URL="$2"
+            shift 2
+            ;;
+        --url=*)
+            EXTERNAL_URL="${1#*=}"
+            shift
+            ;;
+        --tag)
+            if [[ $# -lt 2 ]]; then
+                echo "❌ --tag requires a release tag name."
+                exit 1
+            fi
+            GH_TAG="$2"
+            shift 2
+            ;;
+        --tag=*)
+            GH_TAG="${1#*=}"
+            shift
+            ;;
+        -h|--help)
+            print_usage
+            exit 0
+            ;;
+        *)
+            if [[ "$TARGET_SET" == false ]]; then
+                TARGET="$1"
+                TARGET_SET=true
+            elif [[ -z "$CUSTOM_NOTES" ]]; then
+                CUSTOM_NOTES="$1"
+            else
+                echo "❌ Unexpected argument: $1"
+                print_usage
+                exit 1
+            fi
+            shift
+            ;;
+    esac
+done
+
 TARGET_LOWER="$(echo "$TARGET" | tr '[:upper:]' '[:lower:]')"
-CUSTOM_NOTES="${2:-}"
 
-echo "======================================================================"
-echo "🚀 Campus Network: Deploying target '$TARGET'..."
-echo "======================================================================"
+human_mb() {
+    local bytes
+    bytes=$(stat -c%s "$1")
+    awk -v b="$bytes" 'BEGIN { printf "%.1f MB", b / 1048576 }'
+}
 
-deploy_hosting() {
-    echo "📦 [1/3] Building Release APK..."
-    ./gradlew assembleRelease --no-daemon
-
-    RELEASE_APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
-    if [[ ! -f "$RELEASE_APK" ]]; then
-        RELEASE_APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release-unsigned.apk"
+build_universal_if_needed() {
+    local task="${1:-:app:assembleRelease}"
+    if [[ "$SKIP_BUILD" == false ]]; then
+        echo "📦 Building Universal APK ($task via warm Gradle daemon)..."
+        ./gradlew "$task"
+    else
+        echo "⏭️  Skipping Gradle build (--skip-build)..."
     fi
+}
 
-    echo "🔐 [2/3] Preparing public/campus.bin from: $RELEASE_APK"
-    mkdir -p "$PROJECT_DIR/public"
+resolve_universal_apk() {
+    local variant="${1:-release}" # release | debug
+    local dir="$PROJECT_DIR/app/build/outputs/apk/$variant"
+    local signed="$dir/app-${variant}.apk"
+    local unsigned="$dir/app-${variant}-unsigned.apk"
+    if [[ -f "$signed" ]]; then
+        echo "$signed"
+    elif [[ -f "$unsigned" ]]; then
+        echo "$unsigned"
+    else
+        echo ""
+    fi
+}
 
-    # If unsigned, sign with release keystore
-    if [[ "$RELEASE_APK" == *"-unsigned.apk" ]]; then
-        APKSIGNER="/home/lincoln/Android/Sdk/build-tools/35.0.0/apksigner"
-        "$APKSIGNER" sign --ks "$PROJECT_DIR/app/release-key.jks" \
+stage_apk() {
+    local src="$1"
+    local dest="$2"
+    if [[ "$src" == *"-unsigned.apk" ]]; then
+        local apksigner="/home/lincoln/Android/Sdk/build-tools/35.0.0/apksigner"
+        "$apksigner" sign --ks "$PROJECT_DIR/app/release-key.jks" \
             --ks-pass pass:campusnetwork \
             --ks-key-alias campus \
             --key-pass pass:campusnetwork \
-            --out "$PROJECT_DIR/public/campus.bin" \
-            "$RELEASE_APK"
+            --out "$dest" \
+            "$src"
     else
-        cp "$RELEASE_APK" "$PROJECT_DIR/public/campus.bin"
+        cp "$src" "$dest"
     fi
+}
 
-    echo "🌐 [3/3] Deploying to Firebase Hosting (public download URL)..."
-    firebase deploy --only hosting
+configure_firebase_json_redirect() {
+    local redirect_url="$1"
+    REDIRECT_URL="$redirect_url" python3 - <<'PY'
+import json, os
+path = "firebase.json"
+url = os.environ["REDIRECT_URL"]
+with open(path, "r", encoding="utf-8") as f:
+    cfg = json.load(f)
+hosting = cfg.setdefault("hosting", {})
+hosting.pop("rewrites", None)
+hosting["redirects"] = [
+    {"source": "/campus.apk", "destination": url, "type": 302}
+]
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=2)
+    f.write("\n")
+PY
+}
 
+configure_firebase_json_local() {
+    python3 - <<'PY'
+import json
+path = "firebase.json"
+with open(path, "r", encoding="utf-8") as f:
+    cfg = json.load(f)
+hosting = cfg.setdefault("hosting", {})
+hosting.pop("redirects", None)
+hosting["rewrites"] = [
+    {"source": "/campus.apk", "destination": "/campus.bin"}
+]
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=2)
+    f.write("\n")
+PY
+}
+
+run_firebase_hosting_deploy() {
+    if [[ "$VERBOSE" == true ]]; then
+        firebase deploy --only hosting --debug
+    else
+        firebase deploy --only hosting
+    fi
     echo ""
     echo "======================================================================"
     echo "🎉 Live Deployment URLs:"
@@ -53,38 +186,112 @@ deploy_hosting() {
     echo "======================================================================"
 }
 
+echo "======================================================================"
+echo "🚀 Campus Network: Deploying target '$TARGET_LOWER' (skip_build=$SKIP_BUILD)..."
+echo "======================================================================"
+
+deploy_hosting() {
+    mkdir -p "$PROJECT_DIR/public"
+
+    if [[ -n "$EXTERNAL_URL" ]]; then
+        echo "🔗 Configuring /campus.apk -> 302 redirect to external host:"
+        echo "   $EXTERNAL_URL"
+        rm -f "$PROJECT_DIR/public"/campus*.bin
+        configure_firebase_json_redirect "$EXTERNAL_URL"
+        echo "🌐 Deploying landing page only (5.7 KB) to Firebase Hosting..."
+        run_firebase_hosting_deploy
+        return
+    fi
+
+    build_universal_if_needed ":app:assembleRelease"
+    local apk_path
+    apk_path="$(resolve_universal_apk release)"
+    if [[ -z "$apk_path" ]]; then
+        echo "❌ Universal release APK not found in app/build/outputs/apk/release/."
+        exit 1
+    fi
+
+    rm -f "$PROJECT_DIR/public"/campus*.bin
+    stage_apk "$apk_path" "$PROJECT_DIR/public/campus.bin"
+    configure_firebase_json_local
+
+    echo "🔐 Staged universal APK: public/campus.bin ($(human_mb "$PROJECT_DIR/public/campus.bin")) <- $(basename "$apk_path")"
+    echo "ℹ️  Note: Firebase Hosting counts FILES ([0/1] (0%)), not bytes; a large binary stays at 0% until finished."
+    echo "ℹ️  For fast resumable uploads instead, run './deploy-apk.sh distribution' or './deploy-apk.sh release-gh'."
+    run_firebase_hosting_deploy
+}
+
+deploy_github_release() {
+    if ! gh auth status >/dev/null 2>&1; then
+        echo "❌ GitHub CLI is not authenticated. Run 'gh auth login' first, or use './deploy-apk.sh distribution'."
+        exit 1
+    fi
+
+    build_universal_if_needed ":app:assembleRelease"
+    local apk_path
+    apk_path="$(resolve_universal_apk release)"
+    if [[ -z "$apk_path" ]]; then
+        echo "❌ Universal release APK not found in app/build/outputs/apk/release/."
+        exit 1
+    fi
+
+    local repo_slug
+    repo_slug="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
+    local tmp_dir
+    tmp_dir="$(mktemp -d)"
+    trap 'rm -rf "$tmp_dir"' RETURN
+    local staged_asset="$tmp_dir/campus.apk"
+    stage_apk "$apk_path" "$staged_asset"
+
+    echo "📤 Uploading universal campus.apk ($(human_mb "$staged_asset")) to GitHub Release '$GH_TAG' ($repo_slug)..."
+    if gh release view "$GH_TAG" >/dev/null 2>&1; then
+        gh release upload "$GH_TAG" "$staged_asset" --clobber
+    else
+        local notes="${CUSTOM_NOTES:-Patriarch Campus Network Universal Release APK (arm64-v8a + armeabi-v7a)}"
+        gh release create "$GH_TAG" "$staged_asset" --title "Patriarch APK ($GH_TAG)" --notes "$notes"
+    fi
+
+    local asset_url="https://github.com/${repo_slug}/releases/download/${GH_TAG}/campus.apk"
+    mkdir -p "$PROJECT_DIR/public"
+    rm -f "$PROJECT_DIR/public"/campus*.bin
+    configure_firebase_json_redirect "$asset_url"
+
+    echo "🌐 Deploying landing page redirect (5.7 KB) to Firebase Hosting..."
+    run_firebase_hosting_deploy
+}
+
 deploy_app_distribution() {
-    VARIANT="${1:-release}"
-    case "$VARIANT" in
+    local variant="${1:-release}"
+    local build_task upload_task
+    case "$variant" in
         release)
-            BUILD_TASK="assembleRelease"
-            UPLOAD_TASK="appDistributionUploadRelease"
+            build_task="assembleRelease"
+            upload_task="appDistributionUploadRelease"
             ;;
         debug)
-            BUILD_TASK="assembleDebug"
-            UPLOAD_TASK="appDistributionUploadDebug"
+            build_task="assembleDebug"
+            upload_task="appDistributionUploadDebug"
             ;;
         *)
-            echo "❌ Unknown variant: $VARIANT. Use 'release' or 'debug'."
+            echo "❌ Unknown variant: $variant. Use 'release' or 'debug'."
             exit 1
             ;;
     esac
 
     # Ensure release-notes.txt exists
-    RELEASE_NOTES_FILE="$PROJECT_DIR/release-notes.txt"
+    local release_notes_file="$PROJECT_DIR/release-notes.txt"
     if [[ -n "$CUSTOM_NOTES" ]]; then
         echo "📝 Updating release-notes.txt with custom notes..."
-        echo "$CUSTOM_NOTES" > "$RELEASE_NOTES_FILE"
-    elif [[ ! -f "$RELEASE_NOTES_FILE" ]]; then
+        echo "$CUSTOM_NOTES" > "$release_notes_file"
+    elif [[ ! -f "$release_notes_file" ]]; then
         echo "📝 Generating default release-notes.txt..."
-        cat <<EOF > "$RELEASE_NOTES_FILE"
-- Campus Network v1.0.0 ($VARIANT build)
+        cat <<EOF > "$release_notes_file"
+- Campus Network v1.0.0 ($variant Universal build: arm64-v8a + armeabi-v7a)
 - Build timestamp: $(date -u +"%Y-%m-%d %H:%M:%S UTC")
 - Automated upload via Firebase App Distribution
 EOF
     fi
 
-    # Check Authentication
     if [[ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]]; then
         echo "🔑 Using Service Account: $GOOGLE_APPLICATION_CREDENTIALS"
     elif [[ -n "${FIREBASE_TOKEN:-}" ]]; then
@@ -93,25 +300,52 @@ EOF
         echo "ℹ️  Using Firebase CLI session credentials."
     fi
 
-    echo "📦 Running: ./gradlew $BUILD_TASK $UPLOAD_TASK"
-    ./gradlew "$BUILD_TASK" "$UPLOAD_TASK" --no-daemon
+    if [[ "$SKIP_BUILD" == true ]]; then
+        echo "⏭️  Uploading prebuilt Universal $variant APK via $upload_task (--skip-build)..."
+        ./gradlew ":app:$upload_task" -x ":app:$build_task"
+    else
+        echo "📦 Running: ./gradlew :app:$build_task :app:$upload_task"
+        ./gradlew ":app:$build_task" ":app:$upload_task"
+    fi
 
     echo "✅ App Distribution upload finished successfully!"
+}
+
+deploy_adb() {
+    build_universal_if_needed ":app:assembleRelease"
+    local apk_path
+    apk_path="$(resolve_universal_apk release)"
+    if [[ -z "$apk_path" ]]; then
+        echo "❌ Universal release APK not found in app/build/outputs/apk/release/."
+        exit 1
+    fi
+
+    echo "📲 Installing Universal APK $apk_path ($(human_mb "$apk_path")) over ADB..."
+    adb install -r "$apk_path"
 }
 
 case "$TARGET_LOWER" in
     hosting)
         deploy_hosting
         ;;
-    distribution|appdist|release|debug)
-        deploy_app_distribution "$TARGET_LOWER"
+    release-gh|github)
+        deploy_github_release
         ;;
-    all)
-        deploy_hosting
+    distribution|appdist|release)
         deploy_app_distribution "release"
         ;;
+    debug)
+        deploy_app_distribution "debug"
+        ;;
+    adb)
+        deploy_adb
+        ;;
+    all)
+        deploy_app_distribution "release"
+        deploy_hosting
+        ;;
     *)
-        echo "Usage: $0 [hosting|distribution|release|debug|all] [\"custom release notes\"]"
+        print_usage
         exit 1
         ;;
 esac

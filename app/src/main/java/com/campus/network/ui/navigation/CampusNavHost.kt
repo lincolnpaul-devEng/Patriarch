@@ -262,13 +262,30 @@ fun CampusNavHost(
             SplashScreen(
                 onSplashComplete = {
                     coroutineScope.launch {
-                        val savedSession = authClient.getSavedSession()?.takeIf {
-                            runCatching {
+                        val rawSaved = authClient.getSavedSession()
+                        var isOfflineCachedSession = false
+                        val savedSession = if (rawSaved != null) {
+                            val tokenAttempt = runCatching {
                                 com.campus.network.core.network.SupabaseSessionStore.validAccessToken(
                                     com.campus.network.BuildConfig.SUPABASE_URL,
                                     com.campus.network.BuildConfig.SUPABASE_ANON_KEY
                                 )
-                            }.isSuccess
+                            }
+                            if (tokenAttempt.isSuccess) {
+                                rawSaved
+                            } else {
+                                val cachedProfile = studentProfileRepository.getProfileSync()
+                                if (com.campus.network.core.network.SupabaseSessionStore.session() != null &&
+                                    cachedProfile != null
+                                ) {
+                                    isOfflineCachedSession = true
+                                    rawSaved
+                                } else {
+                                    null
+                                }
+                            }
+                        } else {
+                            null
                         }
                         val email = savedSession?.email?.trim()?.ifBlank { null }
 
@@ -288,15 +305,19 @@ fun CampusNavHost(
                             return@launch
                         }
 
-                        // Sync latest profile state from Supabase
-                        studentProfileRepository.syncProfileWithRemote(email)
+                        // Sync latest profile state from Supabase when online
+                        if (!isOfflineCachedSession) {
+                            studentProfileRepository.syncProfileWithRemote(email)
+                        }
                         val localProfile = studentProfileRepository.getProfileSync()
 
-                        runCatching {
-                            serverRepository.syncRemoteServers()
-                            val sId = localProfile?.studentId?.ifBlank { email }.orEmpty()
-                            serverRepository.syncRemoteMemberships(sId, email)
-                            resolvedChannelsViewModel.refreshServers()
+                        coroutineScope.launch {
+                            runCatching {
+                                serverRepository.syncRemoteServers()
+                                val sId = localProfile?.studentId?.ifBlank { email }.orEmpty()
+                                serverRepository.syncRemoteMemberships(sId, email)
+                                resolvedChannelsViewModel.refreshServers()
+                            }
                         }
 
                         if (navController.currentBackStackEntry?.destination?.route != Screen.Splash.route) {
@@ -351,6 +372,7 @@ fun CampusNavHost(
                 studentProfileRepository = studentProfileRepository,
                 onLoginSuccess = { email, fullName, avatarUrl ->
                     profileViewModel.resetDeletionState()
+                    (context.applicationContext as? com.campus.network.CampusApplication)?.ensureStreamChatInitialized()
                     val matchedUni = directoryRepository.resolveUniversityFromEmail(email)
                     val countryEntry = matchedUni?.let { u ->
                         directoryRepository.getCountries().firstOrNull { it.code.equals(u.countryCode, ignoreCase = true) }
@@ -365,11 +387,13 @@ fun CampusNavHost(
                         currencyCode = countryEntry?.currencyCode
                     )
                     studentProfileRepository.setAvatarFallbackIfMissing(avatarUrl)
-                    runCatching {
-                        serverRepository.syncRemoteServers()
-                        val sId = studentProfileRepository.getProfileSync()?.studentId?.ifBlank { email }.orEmpty()
-                        serverRepository.syncRemoteMemberships(sId, email)
-                        resolvedChannelsViewModel.refreshServers()
+                    coroutineScope.launch {
+                        runCatching {
+                            serverRepository.syncRemoteServers()
+                            val sId = studentProfileRepository.getProfileSync()?.studentId?.ifBlank { email }.orEmpty()
+                            serverRepository.syncRemoteMemberships(sId, email)
+                            resolvedChannelsViewModel.refreshServers()
+                        }
                     }
 
                     val isSurveyDone =
@@ -420,6 +444,7 @@ fun CampusNavHost(
                 },
                 onVerificationSuccess = { sessionUser ->
                     coroutineScope.launch {
+                        (context.applicationContext as? com.campus.network.CampusApplication)?.ensureStreamChatInitialized()
                         val matchedUni = directoryRepository.resolveUniversityFromEmail(sessionUser.email)
                         val countryEntry = matchedUni?.let { u ->
                             directoryRepository.getCountries().firstOrNull { it.code.equals(u.countryCode, ignoreCase = true) }
@@ -434,6 +459,14 @@ fun CampusNavHost(
                             currencyCode = countryEntry?.currencyCode
                         )
                         studentProfileRepository.setAvatarFallbackIfMissing(sessionUser.avatarUrl)
+                        coroutineScope.launch {
+                            runCatching {
+                                serverRepository.syncRemoteServers()
+                                val sId = studentProfileRepository.getProfileSync()?.studentId?.ifBlank { sessionUser.email }.orEmpty()
+                                serverRepository.syncRemoteMemberships(sId, sessionUser.email)
+                                resolvedChannelsViewModel.refreshServers()
+                            }
+                        }
 
                         val isSurveyDone =
                             studentProfileRepository.getProfileSync()?.onboardingPreferences?.hasCompletedSurvey == true
@@ -637,8 +670,22 @@ fun CampusNavHost(
                     navigateBackSafely(Screen.Market.route, fallbackRoute = Screen.Hub.route)
                 },
                 onNavigateToMySelling = { navController.navigate(Screen.MySelling.route) },
-                onOpenProduct = { /* Phase 3: product detail + checkout flow */ },
-                onOpenGig = { /* Phase 3: gig detail flow */ }
+                onOpenProduct = { /* ProductDetailSheet handles full product + SafeTrade checkout */ },
+                onOpenGig = { /* GigDetailSheet handles full gig details */ },
+                onContactGigPoster = { gig ->
+                    if (gig.posterUserId.isNotBlank()) {
+                        resolvedMessagesViewModel.onEvent(
+                            com.campus.network.feature.messages.MessagesEvent.OpenOrCreateDirectChat(
+                                peerId = gig.posterUserId,
+                                peerName = gig.posterName,
+                                peerHandle = "@${gig.posterUserId.trim()}"
+                            )
+                        )
+                        navController.navigate(Screen.Messages.route) {
+                            launchSingleTop = true
+                        }
+                    }
+                }
             )
         }
 

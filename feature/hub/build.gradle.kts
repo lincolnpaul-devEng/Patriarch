@@ -34,6 +34,7 @@ dependencies {
     implementation(project(":core:data"))
     implementation(project(":core:ui"))
     implementation(project(":core:network"))
+    implementation(project(":core:security"))
 
     implementation(libs.stream.video.compose)
 

@@ -760,66 +760,6 @@ fun BestFootballMatchScreen(
                     }
                 }
 
-                // Page dots: centres at 182, 198, 212.5, y center 74.5
-                Canvas(
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    val yCenter = 74.5f.dp.toPx()
-                    // Dot 1: 8dp Ink
-                    drawCircle(color = Ink, radius = 4f.dp.toPx(), center = Offset(182f.dp.toPx(), yCenter))
-                    // Dot 2: 5dp Ink@.14
-                    drawCircle(color = Ink.copy(alpha = 0.14f), radius = 2.5f.dp.toPx(), center = Offset(198f.dp.toPx(), yCenter))
-                    // Dot 3: 5dp Ink@.14
-                    drawCircle(color = Ink.copy(alpha = 0.14f), radius = 2.5f.dp.toPx(), center = Offset(212.5f.dp.toPx(), yCenter))
-                }
-
-                // Tappable areas for page dots
-                Box(
-                    modifier = Modifier
-                        .offset(x = 174.dp, y = 60.dp)
-                        .accessibleTouchTarget()
-                        .size(16.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onNavigateToChannels
-                        )
-                        .semantics {
-                            role = Role.Button
-                            contentDescription = "Open Channels"
-                        }
-                )
-                Box(
-                    modifier = Modifier
-                        .offset(x = 192.dp, y = 60.dp)
-                        .accessibleTouchTarget()
-                        .size(16.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onNavigateToMap
-                        )
-                        .semantics {
-                            role = Role.Button
-                            contentDescription = "Open Campus Map"
-                        }
-                )
-                Box(
-                    modifier = Modifier
-                        .offset(x = 206.dp, y = 60.dp)
-                        .accessibleTouchTarget()
-                        .size(16.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onNavigateToMessages
-                        )
-                        .semantics {
-                            role = Role.Button
-                            contentDescription = "Open Messages"
-                        }
-                )
-
                 // Chevron Button: 32x32 hit area at right 26, top 57
                 Box(
                     modifier = Modifier

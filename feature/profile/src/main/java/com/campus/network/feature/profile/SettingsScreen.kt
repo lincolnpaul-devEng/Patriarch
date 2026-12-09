@@ -109,6 +109,7 @@ import com.campus.network.core.model.LocationPrivacyScope
 import com.campus.network.core.model.StudentProfile
 import com.campus.network.core.model.isRealProfileDisplayName
 import com.campus.network.core.model.stableUserId
+import com.campus.network.core.security.SecurityPreferencesStore
 import com.campus.network.core.ui.accessibility.accessibleFocusIndicator
 import com.campus.network.core.ui.accessibility.accessibleHeading
 import com.campus.network.core.ui.accessibility.accessiblePane
@@ -120,6 +121,7 @@ import com.campus.network.core.ui.components.HomescreenBackground
 import com.campus.network.core.ui.components.HomescreenInk
 import com.campus.network.core.ui.components.HomescreenPurple
 import com.campus.network.core.ui.components.MoodCheckIn
+import com.campus.network.core.ui.components.SecurityUpgradeBottomSheet
 import com.campus.network.core.ui.notifications.CampusSystemNotificationCenter
 import com.campus.network.core.ui.theme.BrandBluePrimary
 import com.campus.network.core.ui.theme.CampusThemeController
@@ -163,6 +165,10 @@ fun SettingsScreen(
 
     val isDarkMode by CampusThemeController.isDarkMode.collectAsState()
     val autoMoodEnabled by MoodCheckIn.autoPromptEnabled.collectAsState()
+    val currentUserId = profile?.stableUserId().orEmpty()
+    val securityState by remember(context, currentUserId) {
+        SecurityPreferencesStore.observeState(context, currentUserId)
+    }.collectAsState()
 
     var pushNotificationsEnabled by remember {
         mutableStateOf(
@@ -246,6 +252,7 @@ fun SettingsScreen(
     var activeSubView by remember { mutableStateOf(SettingsInlineSubView.NONE) }
     var showEditProfileSheet by remember { mutableStateOf(false) }
     var showSecuritySheet by remember { mutableStateOf(false) }
+    var showSecurityUpgradeSheet by remember { mutableStateOf(false) }
     var showRedeemCodeSheet by remember { mutableStateOf(false) }
     var showContactSheet by remember { mutableStateOf(false) }
     var showLogOutDialog by remember { mutableStateOf(false) }
@@ -287,7 +294,12 @@ fun SettingsScreen(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                )
+                ) { data ->
+                    CampusSuccessSnackBanner(
+                        message = data.visuals.message,
+                        onDismiss = { data.dismiss() }
+                    )
+                }
             }
             return
         }
@@ -709,6 +721,64 @@ fun SettingsScreen(
                 }
 
                 Text(
+                    text = "Account & Payment Security",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = mutedInk,
+                    modifier = Modifier.accessibleHeading()
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = trackOff.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, trackOn.copy(alpha = 0.25f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .accessibleTouchTarget(minHeight = 52.dp)
+                        .accessibleFocusIndicator(shape = RoundedCornerShape(14.dp))
+                        .clickable {
+                            if (currentUserId.isNotBlank()) {
+                                showSecuritySheet = false
+                                showSecurityUpgradeSheet = true
+                            } else {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Sign in to configure account security")
+                                }
+                            }
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = if (securityState.isFullyConfigured) "Manage Security Upgrade" else "Set Up Security Upgrade",
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = titleInk
+                            )
+                            Text(
+                                text = "Phone unlock: ${if (securityState.isPhoneUnlockEnabled) "Enabled" else "Not set"} • PIN: ${if (securityState.isPinSet) "Active" else "Not set"}",
+                                fontSize = 12.5.sp,
+                                color = mutedInk
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = chevronTint
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = trackOff)
+
+                Text(
                     text = "Live Location Privacy",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -948,6 +1018,20 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showSecurityUpgradeSheet && currentUserId.isNotBlank()) {
+        SecurityUpgradeBottomSheet(
+            userId = currentUserId,
+            securityState = securityState,
+            onDismiss = { showSecurityUpgradeSheet = false },
+            onCompleted = { message ->
+                showSecurityUpgradeSheet = false
+                scope.launch {
+                    snackbarHostState.showSnackbar(message)
+                }
+            }
+        )
     }
 
     if (showRedeemCodeSheet) {

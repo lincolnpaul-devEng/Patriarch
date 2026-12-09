@@ -88,7 +88,7 @@ import com.google.maps.android.compose.rememberCameraPositionState
 import com.google.maps.android.compose.rememberMarkerState
 import kotlinx.coroutines.launch
 
-private val ItemCategories = listOf("Electronics", "Books", "Fashion", "Furniture", "Beauty", "Sports", "Services", "Other")
+private val ItemCategories = listOf("Electronics", "Books", "Fashion", "Food", "Furniture", "Beauty", "Sports", "Services", "Other")
 private val ItemConditions = listOf("NEW", "LIKE NEW", "GOOD", "FAIR")
 private val PickupTimings = listOf("IMMEDIATE", "TODAY", "THIS WEEKEND", "FLEXIBLE")
 private val GigUrgencies = listOf("NORMAL", "HIGH", "URGENT")

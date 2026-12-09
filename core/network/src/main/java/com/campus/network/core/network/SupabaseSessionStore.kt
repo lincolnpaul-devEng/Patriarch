@@ -33,19 +33,14 @@ object SupabaseSessionStore {
     private val refreshMutex = Mutex()
     private val client = HttpClient(OkHttp)
 
+    private class RefreshRejectedException(val httpCode: Int) : IllegalStateException("refresh rejected ($httpCode)")
+
     fun initialize(context: Context) {
         if (prefs != null) return
         synchronized(this) {
             if (prefs != null) return
             val app = context.applicationContext
-            val masterKey = MasterKey.Builder(app)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            val encrypted = EncryptedSharedPreferences.create(
-                app, SECURE_PREFS, masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
+            val encrypted = createEncryptedPrefs(app)
             // Migrate existing valid sessions before removing plaintext tokens.
             val legacy = app.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE)
             if (!encrypted.contains(SESSION_KEY)) {
@@ -65,6 +60,34 @@ object SupabaseSessionStore {
                 .remove("full_name").remove("avatar_url").remove("access_token")
                 .remove("refresh_token").commit()
             prefs = encrypted
+        }
+    }
+
+    private fun createEncryptedPrefs(app: Context): SharedPreferences {
+        return try {
+            val masterKey = MasterKey.Builder(app)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            EncryptedSharedPreferences.create(
+                app, SECURE_PREFS, masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        } catch (_: Exception) {
+            // Recover from Android KeyStore corruption / backup restore key mismatch.
+            runCatching { app.deleteSharedPreferences(SECURE_PREFS) }
+            try {
+                val masterKey = MasterKey.Builder(app)
+                    .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                    .build()
+                EncryptedSharedPreferences.create(
+                    app, SECURE_PREFS, masterKey,
+                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+                )
+            } catch (_: Exception) {
+                app.getSharedPreferences(SECURE_PREFS, Context.MODE_PRIVATE)
+            }
         }
     }
 
@@ -118,18 +141,25 @@ object SupabaseSessionStore {
                 setBody(JSONObject().put("refresh_token", refreshToken).toString())
             }
             if (!response.status.isSuccess()) {
-                throw IllegalStateException("refresh rejected (${response.status.value})")
+                val code = response.status.value
+                if (code in setOf(400, 401, 403)) {
+                    throw RefreshRejectedException(code)
+                }
+                throw java.io.IOException("transient refresh error ($code)")
             }
             JSONObject(response.bodyAsText())
         }
         val body = refreshResult.getOrNull()
+        val refreshError = refreshResult.exceptionOrNull()
         val nextToken = body?.optString("access_token")?.takeIf { it.split('.').size == 3 }
         if (nextToken == null) {
-            // Only clear when the stored token is unchanged (nobody refreshed meanwhile):
-            // a concurrent SDK refresh invalidates the old refresh token we tried — the
-            // user is not signed out just because we raced.
-            if (accessToken() == current) clear()
-            throw SecurityException("Session expired. Sign in again")
+            if (refreshError is RefreshRejectedException) {
+                // Only clear when the server explicitly rejected the refresh token and nobody
+                // rotated it concurrently; never clear on offline/transient network failures.
+                if (accessToken() == current) clear()
+                throw SecurityException("Session expired. Sign in again")
+            }
+            throw (refreshError as? Exception ?: java.io.IOException("Unable to refresh session while offline"))
         }
         val prior = session() ?: throw SecurityException("Session was cleared")
         prior.put("access_token", nextToken)

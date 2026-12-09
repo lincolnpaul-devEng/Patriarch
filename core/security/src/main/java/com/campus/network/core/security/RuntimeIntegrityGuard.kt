@@ -66,13 +66,16 @@ object RuntimeIntegrityGuard {
     fun evaluate(
         context: Context,
         expectedSignatureSha256: String,
-        enforceInstaller: Boolean = false
+        enforceInstaller: Boolean = false,
+        includeBlockingChecks: Boolean = true
     ): Report {
         val threats = mutableSetOf<Threat>()
         if (isDebuggerAttached()) threats += Threat.DEBUGGER_ATTACHED
         if (isBeingTraced()) threats += Threat.TRACER_PROCESS
-        if (hasInstrumentationFramework()) threats += Threat.INSTRUMENTATION_FRAMEWORK
-        if (isRooted()) threats += Threat.ROOTED_DEVICE
+        if (hasInstrumentationFramework(includeBlockingChecks = includeBlockingChecks)) {
+            threats += Threat.INSTRUMENTATION_FRAMEWORK
+        }
+        if (isRooted(includeBlockingChecks = includeBlockingChecks)) threats += Threat.ROOTED_DEVICE
         if (isEmulator()) threats += Threat.EMULATOR
         if (isDebuggableBuild(context)) threats += Threat.DEBUGGABLE_BUILD
         if (expectedSignatureSha256.isNotBlank() && !signatureMatches(context, expectedSignatureSha256)) {
@@ -96,7 +99,7 @@ object RuntimeIntegrityGuard {
         }
     }.getOrDefault(false)
 
-    private fun hasInstrumentationFramework(): Boolean {
+    private fun hasInstrumentationFramework(includeBlockingChecks: Boolean = true): Boolean {
         val mapsHit = runCatching {
             BufferedReader(FileReader("/proc/self/maps")).useLines { lines ->
                 lines.any { line ->
@@ -110,10 +113,12 @@ object RuntimeIntegrityGuard {
         val threadHit = runCatching {
             File("/proc/self/task").listFiles()?.any { task ->
                 val name = File(task, "comm").readText().trim().lowercase()
-                name.contains("frida") || name.contains("gum-js") || name.contains("gdbus")
+                name.contains("frida") || name.contains("gum-js")
             } ?: false
         }.getOrDefault(false)
         if (threadHit) return true
+
+        if (!includeBlockingChecks) return false
 
         // Default frida-server port on loopback.
         return runCatching {
@@ -121,9 +126,10 @@ object RuntimeIntegrityGuard {
         }.getOrDefault(false)
     }
 
-    private fun isRooted(): Boolean {
+    private fun isRooted(includeBlockingChecks: Boolean = true): Boolean {
         if (Build.TAGS?.contains("test-keys") == true) return true
         if (ROOT_PATHS.any { File(it).exists() }) return true
+        if (!includeBlockingChecks) return false
         return runCatching {
             val p = Runtime.getRuntime().exec(arrayOf("/system/xbin/which", "su"))
             val found = p.inputStream.bufferedReader().readLine() != null

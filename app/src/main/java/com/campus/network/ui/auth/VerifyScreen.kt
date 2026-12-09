@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -105,11 +106,11 @@ fun VerifyScreen(
     val haptic = LocalHapticFeedback.current
     val authClient = remember(context) { SupabaseGoogleAuthClient(context) }
 
-    var code by remember { mutableStateOf("") }
+    var code by rememberSaveable { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
     var isResending by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    var resendCooldown by remember { mutableStateOf(0) }
+    var resendCooldown by rememberSaveable { mutableStateOf(0) }
 
     // Countdown timer for resend
     LaunchedEffect(resendCooldown) {
@@ -120,6 +121,7 @@ fun VerifyScreen(
     }
 
     fun submitVerification() {
+        if (isLoading) return
         if (code.length < 6) {
             errorMessage = "Please enter the complete 6-digit code."
             return
@@ -127,16 +129,23 @@ fun VerifyScreen(
         coroutineScope.launch {
             isLoading = true
             errorMessage = null
-            val result = authClient.verifyOtp(
-                email = target,
-                token = code,
-                type = if (isPhone) "sms" else "signup"
-            )
-            isLoading = false
-            result.onSuccess { sessionUser ->
-                onVerificationSuccess(sessionUser)
-            }.onFailure { err ->
-                val friendly = SupabaseGoogleAuthClient.getFriendlyErrorMessage(err)
+            try {
+                val result = authClient.verifyOtp(
+                    email = target,
+                    token = code,
+                    type = if (isPhone) "sms" else "signup"
+                )
+                result.onSuccess { sessionUser ->
+                    onVerificationSuccess(sessionUser)
+                }.onFailure { err ->
+                    isLoading = false
+                    val friendly = SupabaseGoogleAuthClient.getFriendlyErrorMessage(err)
+                    errorMessage = friendly
+                    snackbarHostState.showSnackbar(friendly)
+                }
+            } catch (e: Throwable) {
+                isLoading = false
+                val friendly = SupabaseGoogleAuthClient.getFriendlyErrorMessage(e)
                 errorMessage = friendly
                 snackbarHostState.showSnackbar(friendly)
             }
@@ -172,6 +181,7 @@ fun VerifyScreen(
     }
 
     fun onKeyPress(key: String) {
+        if (isLoading) return
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         errorMessage = null
         if (key == "BACKSPACE") {
@@ -462,7 +472,12 @@ fun VerifyScreen(
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(bottom = 16.dp)
-        )
+        ) { data ->
+            com.campus.network.core.ui.components.CampusSuccessSnackBanner(
+                message = data.visuals.message,
+                onDismiss = { data.dismiss() }
+            )
+        }
     }
 }
 

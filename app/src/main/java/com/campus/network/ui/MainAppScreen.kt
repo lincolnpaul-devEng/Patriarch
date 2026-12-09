@@ -128,6 +128,7 @@ fun MainAppScreen(
 
     androidx.compose.runtime.LaunchedEffect(activeUserId, activeEmail) {
         if (activeUserId.isNotBlank()) {
+            (context.applicationContext as? com.campus.network.CampusApplication)?.ensureStreamChatInitialized()
             com.campus.network.core.ui.components.MoodCheckIn.setActiveUser(context, activeUserId)
             container.moodCheckInRepository.syncRecentMoods(activeUserId).onSuccess { entries ->
                 val snapshots = entries.map { e ->

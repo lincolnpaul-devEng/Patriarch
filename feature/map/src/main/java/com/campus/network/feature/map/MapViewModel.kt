@@ -525,15 +525,6 @@ class MapViewModel @Inject constructor(
             walkingNavigationController.updateUserLocationFallback(cached)
         }
         viewModelScope.launch {
-            runCatching { liveLocationClient.getLastOrCurrentLocation() }
-                .getOrNull()
-                ?.let { loc ->
-                    val coord = GeoCoordinate(loc.latitude, loc.longitude)
-                    _userLocation.value = coord
-                    walkingNavigationController.updateUserLocationFallback(coord)
-                }
-        }
-        viewModelScope.launch {
             placesRepository.places.collect { list ->
                 _latestAllPlaces.value = list.filterNot { it.id in LEGACY_HARDCODED_PLACE_IDS }
             }
@@ -548,7 +539,18 @@ class MapViewModel @Inject constructor(
                 .map { it?.stableUserId().orEmpty() }
                 .distinctUntilChanged()
                 .collect { userId ->
-                    refreshAllRemoteData(userId.ifBlank { null })
+                    if (userId.isNotBlank()) {
+                        launch {
+                            runCatching { liveLocationClient.getLastOrCurrentLocation() }
+                                .getOrNull()
+                                ?.let { loc ->
+                                    val coord = GeoCoordinate(loc.latitude, loc.longitude)
+                                    _userLocation.value = coord
+                                    walkingNavigationController.updateUserLocationFallback(coord)
+                                }
+                        }
+                        refreshAllRemoteData(userId)
+                    }
                 }
         }
         viewModelScope.launch {

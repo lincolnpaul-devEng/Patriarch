@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -68,11 +70,12 @@ import com.campus.network.core.data.ServerRepository
 import com.campus.network.core.data.StudentProfileRepository
 import com.campus.network.core.model.StudentProfile
 import com.campus.network.core.ui.components.HomescreenBackground
-import com.campus.network.core.ui.components.ScreenNavIndicatorDots
 import com.campus.network.feature.channels.ChannelsScreen
 import com.campus.network.feature.channels.ChannelsViewModel
+import com.campus.network.feature.channels.model.ChannelViewMode
 import com.campus.network.feature.hub.bestfootball.BestFootballMatchScreen
 import com.campus.network.feature.hub.bestfootball.UnreadFriendMessage
+import com.campus.network.feature.messages.MessagesScreenMode
 import com.campus.network.feature.messages.ThreadCategory
 import com.campus.network.feature.map.MapScreen
 import com.campus.network.feature.map.MapViewModel
@@ -82,6 +85,7 @@ import com.campus.network.feature.profile.ProfileScreen
 import com.campus.network.feature.profile.ProfileViewModel
 import com.campus.network.ui.navigation.Screen
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 private data class NavTabItem(
     val index: Int,
@@ -110,7 +114,31 @@ fun MainSwipeablePagerScreen(
 ) {
     val coroutineScope = rememberCoroutineScope()
     val pagerState = rememberPagerState(initialPage = initialPage) { 5 }
+    val channelsUiState by channelsViewModel.uiState.collectAsState()
     val messagesUiState by messagesViewModel.uiState.collectAsState()
+
+    val isInNestedSubScreen = when (pagerState.currentPage) {
+        1 -> channelsUiState.viewMode != ChannelViewMode.CHANNELS_HUB ||
+            channelsUiState.isServerProfileDrawerOpen ||
+            channelsUiState.selectedMemberForProfile != null
+        3 -> messagesUiState.currentScreen != MessagesScreenMode.THREADS
+        else -> false
+    }
+    val isPagerSwipeEnabled = !isInNestedSubScreen
+
+    fun navigateToTab(targetPage: Int) {
+        if (targetPage == pagerState.currentPage) return
+        coroutineScope.launch {
+            if (abs(targetPage - pagerState.currentPage) == 1) {
+                pagerState.animateScrollToPage(targetPage)
+            } else {
+                // WhatsApp-style direct jump for non-adjacent tabs so intermediate screens
+                // never flash or overlap across the viewport.
+                pagerState.scrollToPage(targetPage)
+            }
+        }
+    }
+
     val unreadFriendMessages = messagesUiState.threads
         .asSequence()
         .filter { it.category == ThreadCategory.DIRECT && it.unreadCount > 0 && it.peerName.isNotBlank() }
@@ -125,8 +153,8 @@ fun MainSwipeablePagerScreen(
         }
         .toList()
 
-    BackHandler(enabled = pagerState.currentPage != 0) {
-        coroutineScope.launch { pagerState.animateScrollToPage(0) }
+    BackHandler(enabled = pagerState.currentPage != 0 && !isInNestedSubScreen) {
+        navigateToTab(0)
     }
 
     val isDarkMode by CampusThemeController.isDarkMode.collectAsState()
@@ -171,10 +199,20 @@ fun MainSwipeablePagerScreen(
                 .fillMaxWidth()
                 .clipToBounds()
                 .consumeWindowInsets(WindowInsets.navigationBars),
-            userScrollEnabled = true,
+            userScrollEnabled = isPagerSwipeEnabled,
+            pageSpacing = 0.dp,
             beyondViewportPageCount = 0,
+            flingBehavior = PagerDefaults.flingBehavior(
+                state = pagerState,
+                pagerSnapDistance = PagerSnapDistance.atMost(1)
+            ),
             key = { page -> page }
         ) { page ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clipToBounds()
+        ) {
         when (page) {
             0 -> {
                 // Page 0: Homescreen (BestFootballMatchScreen)
@@ -185,7 +223,7 @@ fun MainSwipeablePagerScreen(
                     unreadFriendMessages = unreadFriendMessages,
                     isActivePage = pagerState.currentPage == 0,
                     onNavigateToProfile = {
-                        coroutineScope.launch { pagerState.animateScrollToPage(4) }
+                        navigateToTab(4)
                     },
                     onNavigateToGoLive = {
                         navController.navigate(Screen.LiveRoom.route) {
@@ -193,13 +231,13 @@ fun MainSwipeablePagerScreen(
                         }
                     },
                     onNavigateToChannels = {
-                        coroutineScope.launch { pagerState.animateScrollToPage(1) }
+                        navigateToTab(1)
                     },
                     onNavigateToMap = {
-                        coroutineScope.launch { pagerState.animateScrollToPage(2) }
+                        navigateToTab(2)
                     },
                     onNavigateToMessages = {
-                        coroutineScope.launch { pagerState.animateScrollToPage(3) }
+                        navigateToTab(3)
                     },
                     onNavigateToMarket = {
                         navController.navigate(Screen.Market.createRoute()) {
@@ -216,13 +254,13 @@ fun MainSwipeablePagerScreen(
                         viewModel = channelsViewModel,
                         isActivePage = pagerState.currentPage == 1,
                         onNavigateToChannelChat = {
-                            coroutineScope.launch { pagerState.animateScrollToPage(3) }
+                            navigateToTab(3)
                         },
                         onNavigateToMessages = {
-                            coroutineScope.launch { pagerState.animateScrollToPage(3) }
+                            navigateToTab(3)
                         },
                         onNavigateToProfile = {
-                            coroutineScope.launch { pagerState.animateScrollToPage(4) }
+                            navigateToTab(4)
                         },
                         onNavigateToNotifications = {
                             navController.navigate(Screen.Notifications.route)
@@ -237,16 +275,8 @@ fun MainSwipeablePagerScreen(
                                     serverTag = serverTag
                                 )
                             )
-                            coroutineScope.launch { pagerState.animateScrollToPage(3) }
+                            navigateToTab(3)
                         }
-                    )
-
-                    ScreenNavIndicatorDots(
-                        selectedPage = pagerState.currentPage,
-                        onSelectPage = { targetPage ->
-                            coroutineScope.launch { pagerState.animateScrollToPage(targetPage) }
-                        },
-                        modifier = Modifier.align(Alignment.TopCenter)
                     )
                 }
             }
@@ -259,7 +289,7 @@ fun MainSwipeablePagerScreen(
                         isActivePage = pagerState.currentPage == 2,
                         hasUnreadNotifications = unreadFriendMessages.isNotEmpty(),
                         onNavigateToMessages = {
-                            coroutineScope.launch { pagerState.animateScrollToPage(3) }
+                            navigateToTab(3)
                         },
                         onOpenDirectChat = { peerId, peerName ->
                             if (peerId.isNotBlank()) {
@@ -271,10 +301,10 @@ fun MainSwipeablePagerScreen(
                                     )
                                 )
                             }
-                            coroutineScope.launch { pagerState.animateScrollToPage(3) }
+                            navigateToTab(3)
                         },
                         onNavigateToProfile = {
-                            coroutineScope.launch { pagerState.animateScrollToPage(4) }
+                            navigateToTab(4)
                         },
                         onNavigateToNotifications = {
                             navController.navigate(Screen.Notifications.route)
@@ -284,14 +314,6 @@ fun MainSwipeablePagerScreen(
                                 DeltaSyncManager.get(context).retryFailedSyncs()
                             }
                         }
-                    )
-
-                    ScreenNavIndicatorDots(
-                        selectedPage = pagerState.currentPage,
-                        onSelectPage = { targetPage ->
-                            coroutineScope.launch { pagerState.animateScrollToPage(targetPage) }
-                        },
-                        modifier = Modifier.align(Alignment.TopCenter)
                     )
                 }
             }
@@ -303,10 +325,10 @@ fun MainSwipeablePagerScreen(
                         viewModel = messagesViewModel,
                         isActivePage = pagerState.currentPage == 3,
                         onNavigateBack = {
-                            coroutineScope.launch { pagerState.animateScrollToPage(0) }
+                            navigateToTab(0)
                         },
                         onNavigateToProfile = {
-                            coroutineScope.launch { pagerState.animateScrollToPage(4) }
+                            navigateToTab(4)
                         },
                         onNavigateToServer = { serverId: String ->
                             if (serverId.isNotBlank()) {
@@ -314,22 +336,14 @@ fun MainSwipeablePagerScreen(
                                     com.campus.network.feature.channels.ChannelsEvent.SelectServer(serverId)
                                 )
                             }
-                            coroutineScope.launch { pagerState.animateScrollToPage(1) }
+                            navigateToTab(1)
                         },
                         onAddServer = {
                             channelsViewModel.onEvent(
                                 com.campus.network.feature.channels.ChannelsEvent.AddServerClick
                             )
-                            coroutineScope.launch { pagerState.animateScrollToPage(1) }
+                            navigateToTab(1)
                         }
-                    )
-
-                    ScreenNavIndicatorDots(
-                        selectedPage = pagerState.currentPage,
-                        onSelectPage = { targetPage ->
-                            coroutineScope.launch { pagerState.animateScrollToPage(targetPage) }
-                        },
-                        modifier = Modifier.align(Alignment.TopCenter)
                     )
                 }
             }
@@ -342,7 +356,7 @@ fun MainSwipeablePagerScreen(
                         escrowOrdersLoader = escrowOrdersLoader,
                         isActivePage = pagerState.currentPage == 4,
                         onBackClick = {
-                            coroutineScope.launch { pagerState.animateScrollToPage(0) }
+                            navigateToTab(0)
                         },
                         onRetrySync = {
                             coroutineScope.launch {
@@ -370,16 +384,9 @@ fun MainSwipeablePagerScreen(
                             }
                         }
                     )
-
-                    ScreenNavIndicatorDots(
-                        selectedPage = pagerState.currentPage,
-                        onSelectPage = { targetPage ->
-                            coroutineScope.launch { pagerState.animateScrollToPage(targetPage) }
-                        },
-                        modifier = Modifier.align(Alignment.TopCenter)
-                    )
                 }
             }
+        }
         }
     }
 
@@ -417,7 +424,7 @@ fun MainSwipeablePagerScreen(
                                     role = Role.Tab,
                                     onClickLabel = "Open ${tab.title} tab"
                                 ) {
-                                    coroutineScope.launch { pagerState.animateScrollToPage(tab.index) }
+                                    navigateToTab(tab.index)
                                 }
                                 .semantics(mergeDescendants = true) {
                                     selected = isSelected

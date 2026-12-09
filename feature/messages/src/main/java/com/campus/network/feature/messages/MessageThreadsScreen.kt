@@ -180,27 +180,30 @@ fun MessageThreadsScreen(
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        // 1. Direct Messages Top Bar
+                        // 1. Messages Top Bar
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(56.dp)
-                                .padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                                .padding(start = 14.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Direct Messages",
-                                fontSize = 18.5.sp,
+                                text = "Messages",
+                                fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF1E1F22),
                                 letterSpacing = (-0.3).sp,
-                                modifier = Modifier.accessibleHeading()
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .accessibleHeading()
                             )
 
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                horizontalArrangement = Arrangement.spacedBy(0.dp)
                             ) {
                                 // Search toggle button
                                 IconButton(
@@ -225,19 +228,6 @@ fun MessageThreadsScreen(
                                         contentDescription = "Find Friends",
                                         tint = Color(0xFF4F46E5),
                                         modifier = Modifier.size(22.dp)
-                                    )
-                                }
-
-                                // New Chat Button
-                                IconButton(
-                                    onClick = { onEvent(MessagesEvent.OpenNewChat) },
-                                    modifier = Modifier.accessibleTouchTarget()
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Edit,
-                                        contentDescription = "New Chat",
-                                        tint = Color(0xFF1E1F22),
-                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
 
@@ -421,11 +411,10 @@ fun MessageThreadsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 14.dp, vertical = 4.dp)
-                                .defaultMinSize(minHeight = 48.dp)
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .fillMaxSize()
+                                    .fillMaxWidth()
                                     .padding(3.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -859,7 +848,9 @@ private fun ServerFilterTabPill(
                     text = label,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF1E1F22)
+                    color = Color(0xFF1E1F22),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 if (badgeCount > 0) {
                     Spacer(modifier = Modifier.width(5.dp))
@@ -903,7 +894,9 @@ private fun ServerFilterTabPill(
                     text = label,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium,
-                    color = Color(0xFF334155)
+                    color = Color(0xFF334155),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 if (badgeCount > 0) {
                     Spacer(modifier = Modifier.width(5.dp))

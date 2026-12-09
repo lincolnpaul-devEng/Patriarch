@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="market_back_cd">Rudi nyumbani</string>
+    <string name="market_search_placeholder">Tafuta soko…</string>
+    <string name="market_search_cd">Tafuta bidhaa na kazi chuoni</string>
+    <string name="market_clear_search_cd">Futa utafutaji</string>
+    <string name="market_sell_pill_label">Uza\nsasa</string>
+    <string name="market_sell_pill_cd">Uza bidhaa au weka tangazo</string>
+    <string name="market_my_selling_cd">Duka langu na mauzo</string>
+
+    <string name="market_banner_peek">SOKO LA CHUO</string>
+    <string name="market_banner_heading">NUNUA NA UZE\nCHUONI KWA\nUSALAMA NA\nHARAKA LEO</string>
+    <string name="market_banner_sub_open">Soko la chuo liko wazi kwako</string>
+
+    <string name="market_wallet_action_sell">Uza</string>
+    <string name="market_wallet_action_shop">Duka</string>
+    <string name="market_wallet_action_gigs">Kazi</string>
+    <string name="market_wallet_action_items">Bidhaa</string>
+
+    <string name="market_svc_all">Zote</string>
+    <string name="market_svc_electronics">Elektroniki</string>
+    <string name="market_svc_food">Chakula</string>
+    <string name="market_svc_books">Vitabu</string>
+    <string name="market_svc_fashion">Mitindo</string>
+    <string name="market_sell_pill_short">Uza</string>
+    <string name="market_svc_dorm">Samani</string>
+    <string name="market_svc_gigs">Kazi</string>
+    <string name="market_svc_more">Zaidi</string>
+
+    <string name="market_plus_banner_title">Biashara salama chuoni na ulinzi wa escrow</string>
+    <string name="market_plus_banner_cta_prefix">Fungua </string>
+    <string name="market_plus_banner_cta_brand">+DUKA</string>
+
+    <string name="market_section_featured">Maalum kwako</string>
+    <string name="market_card_newest_title">Bidhaa Mpya</string>
+    <string name="market_card_newest_badge">MPYA</string>
+    <string name="market_card_budget_top">Bei Nafuu</string>
+    <string name="market_card_budget_brand">+KSh</string>
+    <string name="market_card_food_top">Ofa ya</string>
+    <string name="market_card_food_highlight">Chakula</string>
+    <string name="market_card_gigs_top">Kazi Fupi</string>
+    <string name="market_card_gigs_sub">Haraka</string>
+
+    <string name="market_section_spotlight">Ofa chuoni</string>
+    <string name="market_section_gigs_spotlight">Kazi zinazopatikana</string>
+    <string name="market_section_nearby">Bidhaa karibu nawe</string>
+    <string name="market_section_quick_pick">Chagua haraka</string>
+    <string name="market_section_gigs_quick_pick">Kazi za haraka</string>
+
+    <string name="market_floating_top">UZA</string>
+    <string name="market_floating_bottom">BIDHAA</string>
+    <string name="market_floating_close_cd">Funga alama ya uuzaji</string>
+
+    <string name="market_flash_title">Ofa ya Soko</string>
+    <string name="market_flash_empty_sub">Weka bidhaa yako chuoni leo!</string>
+    <string name="market_flash_close_cd">Funga upau wa ofa</string>
+    <string name="market_flash_open_cd">Fungua ofa ya soko</string>
+
+    <string name="market_empty_title">Hakuna bidhaa bado</string>
+    <string name="market_empty_subtitle">Soko la chuo liko wazi — kuwa wa kwanza kuweka tangazo.</string>
+    <string name="market_empty_gigs_title">Hakuna kazi bado</string>
+    <string name="market_empty_gigs_subtitle">Bodi ya kazi iko wazi — chapisha kazi ya kwanza.</string>
+    <string name="market_empty_search_title">Hakuna matokeo</string>
+    <string name="market_empty_cta_post">Weka tangazo sasa</string>
+    <string name="market_reset_filters">Ondoa vichujio</string>
+    <string name="market_gig_detail_title">Maelezo ya Kazi</string>
+    <string name="market_gig_payout_label">Malipo</string>
+    <string name="market_gig_duration_label">Muda</string>
+    <string name="market_gig_spots_label">Nafasi</string>
+    <string name="market_gig_contact_cta">Wasiliana na Mtoa Kazi</string>
+    <string name="market_gig_close_cta">Funga</string>
+</resources>

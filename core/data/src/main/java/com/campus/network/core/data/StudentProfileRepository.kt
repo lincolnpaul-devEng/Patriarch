@@ -296,8 +296,10 @@ class StudentProfileRepository(
                 }
             }
         }
-        repositoryScope.launch {
-            refreshKnownProfiles()
+        if (SupabaseSessionStore.accessToken() != null) {
+            repositoryScope.launch {
+                refreshKnownProfiles()
+            }
         }
     }
 

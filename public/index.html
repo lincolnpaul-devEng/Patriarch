@@ -164,8 +164,8 @@
     
     <div class="badges">
       <span class="badge">v1.0.0</span>
-      <span class="badge">Android 8.0+</span>
-      <span class="badge">~73 MB</span>
+      <span class="badge">Android 8.0+ &middot; Universal</span>
+      <span id="size-badge" class="badge">Release APK</span>
     </div>
 
     <a href="/campus.apk" class="btn-download" download="campus.apk">
@@ -202,6 +202,15 @@
     if (qrImg) {
       qrImg.src = 'https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=' + encodeURIComponent(downloadUrl);
     }
+
+    // Fetch live APK size (follows 302 redirect cleanly on GitHub Releases / external hosts too)
+    fetch('/campus.apk', { method: 'HEAD' }).then((res) => {
+      const bytes = Number(res.headers.get('content-length'));
+      const badge = document.getElementById('size-badge');
+      if (res.ok && bytes > 0 && badge) {
+        badge.textContent = (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+      }
+    }).catch(() => {});
   </script>
 </body>
 </html>

@@ -61,6 +61,15 @@ data class LiveStreamRow(
 )
 
 @Serializable
+internal data class LiveStreamEndUpdateRow(
+    val is_live: Boolean,
+    val ended_at_epoch_ms: Long,
+    val duration_seconds: Int,
+    val peak_viewers: Int,
+    val like_count: Int
+)
+
+@Serializable
 data class StreamCommentRow(
     val id: String = "",
     val stream_id: String = "",
@@ -280,12 +289,12 @@ class LiveStreamRepository(
 
         runCatching {
             supabase.from("campus_live_streams").update(
-                mapOf(
-                    "is_live" to false,
-                    "ended_at_epoch_ms" to now,
-                    "duration_seconds" to durationSeconds,
-                    "peak_viewers" to finalPeak,
-                    "like_count" to finalLikes
+                LiveStreamEndUpdateRow(
+                    is_live = false,
+                    ended_at_epoch_ms = now,
+                    duration_seconds = durationSeconds,
+                    peak_viewers = finalPeak,
+                    like_count = finalLikes
                 )
             ) {
                 filter {

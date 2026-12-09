@@ -321,15 +321,12 @@ class ChannelsViewModel(
     private val initialMasterServersList = emptyList<ServerItem>()
 
     private val _serversList = MutableStateFlow<List<ServerItem>>(emptyList())
+    private var realtimeStarted = false
 
     init {
         _channelMessages.value = emptyMap()
         loadDefaultRules()
         seedDefaultServerMembers()
-        // Push any offline-queued channel messages as soon as the VM is alive
-        flushPendingChannelMessages()
-
-        realtimeClient.start(listOf("campus_server_channel_messages", "campus_channel_typing"))
         viewModelScope.launch {
             var wasConnected = false
             realtimeClient.isConnected.collect { connected ->
@@ -398,14 +395,17 @@ class ChannelsViewModel(
                 val studentId = profile?.studentId?.ifBlank { profile.universityEmail }.orEmpty().trim()
                 val email = profile?.universityEmail.orEmpty().trim().lowercase()
                 val activeUserId = studentId.ifBlank { email }
-                if (serverRepository != null) {
-                    runCatching {
-                        serverRepository.syncRemoteServers()
-                        if (studentId.isNotBlank() || email.isNotBlank()) {
+                if (activeUserId.isNotBlank()) {
+                    if (!realtimeStarted) {
+                        realtimeStarted = true
+                        realtimeClient.start(listOf("campus_server_channel_messages", "campus_channel_typing"))
+                        flushPendingChannelMessages()
+                    }
+                    if (serverRepository != null) {
+                        runCatching {
+                            serverRepository.syncRemoteServers()
                             serverRepository.syncRemoteMemberships(studentId, email)
                         }
-                    }
-                    if (activeUserId.isNotBlank()) {
                         launch {
                             runCatching {
                                 serverRepository.syncRemoteFriends(activeUserId, email)
@@ -416,8 +416,6 @@ class ChannelsViewModel(
                                 _friendRelationships.value = friends.associateBy { it.friendUserId }
                             }
                         }
-                    }
-                    if (studentId.isNotBlank() || email.isNotBlank()) {
                         serverRepository.getJoinedServerIds(studentId, email).collect { ids ->
                             _joinedServerIds.value = ids.toSet()
                         }

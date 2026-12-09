@@ -10,8 +10,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -60,10 +60,13 @@ fun RedPanel(
     onOpenStats: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val topBleedDp = if (prog > 0.92f) 160f * ((prog - 0.92f) / 0.08f).coerceIn(0f, 1f) else 0f
     Box(
         modifier = modifier
-            .offset(x = (-160).dp, y = translateY.dp)
-            .requiredSize(width = 713.dp, height = 1120.dp)
+            .fillMaxSize()
+            .offset(y = (translateY - topBleedDp).dp)
+            .wrapContentSize(align = Alignment.TopCenter, unbounded = true)
+            .size(width = 800.dp, height = 1280.dp)
             .background(Red)
     ) {
         // Red dot pattern: radial dots rgba(130,20,0,.20), size 14x14, fading to 0 at 60% height
@@ -94,7 +97,8 @@ fun RedPanel(
         if (allMatchesAlpha > 0.01f) {
             Box(
                 modifier = Modifier
-                    .offset(x = 160.dp, y = 76.dp)
+                    .align(Alignment.TopCenter)
+                    .offset(y = (76f + topBleedDp).dp)
                     .size(width = 393.dp, height = 48.dp)
                     .graphicsLayer { alpha = allMatchesAlpha }
                     .clickable(

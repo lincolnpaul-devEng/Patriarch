@@ -5,8 +5,6 @@
 -obfuscationdictionary proguard-dictionary.txt
 -classobfuscationdictionary proguard-dictionary.txt
 -packageobfuscationdictionary proguard-dictionary.txt
--overloadaggressively
--mergeinterfacesaggressively
 # Drop source/line metadata so stack traces and decompiled output carry no file names.
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,Exceptions
 
@@ -26,15 +24,6 @@
 -assumenosideeffects class java.lang.Throwable {
     public void printStackTrace(...);
 }
--assumenosideeffects class kotlin.jvm.internal.Intrinsics {
-    public static void checkNotNull(...);
-    public static void checkNotNullParameter(...);
-    public static void checkExpressionValueIsNotNull(...);
-    public static void checkNotNullExpressionValue(...);
-    public static void checkParameterIsNotNull(...);
-    public static void checkReturnedValueIsNotNull(...);
-    public static void checkFieldIsNotNull(...);
-}
 
 # ---- Required keeps (reflection / serialization) ----
 -keep class com.campus.network.CampusApplication { *; }
@@ -50,6 +39,10 @@
 # Kotlin coroutines / serialization (R8 full mode safe)
 -keepclassmembernames class kotlinx.** { volatile <fields>; }
 -dontwarn kotlinx.coroutines.debug.**
+-keep @kotlinx.serialization.Serializable class ** { *; }
+-keepclassmembers class * {
+    @kotlinx.serialization.SerialName <fields>;
+}
 -keep,includedescriptorclasses class com.campus.network.**$$serializer { *; }
 -keepclassmembers class com.campus.network.** {
     *** Companion;
@@ -57,6 +50,12 @@
 -keepclasseswithmembers class com.campus.network.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keepclassmembers class * implements android.os.Parcelable {
+    public static final ** CREATOR;
+}
+
+# Google Sign-In & Play Services
+-keep class com.google.android.gms.auth.api.signin.** { *; }
 
 # Stream Chat, Firebase, Play services ship consumer rules; silence optional deps.
 -dontwarn io.getstream.**

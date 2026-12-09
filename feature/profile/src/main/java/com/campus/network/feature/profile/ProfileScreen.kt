@@ -261,7 +261,7 @@ fun ProfileScreen(
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 100.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 100.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // -------------------------------------------------------------
@@ -510,7 +510,12 @@ fun ProfileScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 24.dp)
-        )
+        ) { data ->
+            com.campus.network.core.ui.components.CampusSuccessSnackBanner(
+                message = data.visuals.message,
+                onDismiss = { data.dismiss() }
+            )
+        }
     }
 
     // =================================================================

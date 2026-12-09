@@ -2,6 +2,9 @@ package com.campus.network.ui.auth
 
 import com.campus.network.core.ui.components.HomescreenOrange
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.util.Patterns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -50,6 +53,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -69,6 +73,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,10 +111,18 @@ import com.campus.network.core.ui.theme.BrandBlueAuth
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.common.api.ApiException
 import kotlinx.coroutines.launch
 
 private val BrandAuthBlue = BrandBlueAuth
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 /**
  * Auth Screen incorporating SocialPulse's Google Sign-In / Sign-Up + Supabase Email/Password Auth flow:
@@ -131,19 +144,20 @@ fun AuthScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val authClient = remember(context) { SupabaseGoogleAuthClient(context) }
 
-    var showAuthSheet by remember { mutableStateOf(false) }
+    var showAuthSheet by rememberSaveable { mutableStateOf(false) }
     // 0 = Log In, 1 = Sign Up (Register) - matching SocialPulse app/auth/flow.tsx
-    var activeTab by remember { mutableIntStateOf(0) }
+    var activeTab by rememberSaveable { mutableIntStateOf(0) }
     var isLoading by remember { mutableStateOf(false) }
+    var isAwaitingGooglePicker by remember { mutableStateOf(false) }
     var loadingMessage by remember { mutableStateOf("Connecting to Patriarch...") }
     var statusBannerMessage by remember { mutableStateOf<String?>(null) }
     var isStatusError by remember { mutableStateOf(false) }
 
-    // Form States (matching SocialPulse app/auth/flow.tsx)
-    var loginEmail by remember { mutableStateOf("") }
+    // Form States (non-sensitive inputs preserved across process/activity recreation)
+    var loginEmail by rememberSaveable { mutableStateOf("") }
     var loginPassword by remember { mutableStateOf("") }
-    var regFullName by remember { mutableStateOf("") }
-    var regEmail by remember { mutableStateOf("") }
+    var regFullName by rememberSaveable { mutableStateOf("") }
+    var regEmail by rememberSaveable { mutableStateOf("") }
     var regPassword by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
 
@@ -159,88 +173,58 @@ fun AuthScreen(
 
     fun handleGoogleAccountAuthenticated(account: GoogleSignInAccount) {
         coroutineScope.launch {
-            isLoading = true
-            loadingMessage = "Authenticating with Google..."
-            statusBannerMessage = null
-            val idToken = account.idToken
-            val rawEmail = account.email ?: ""
-            val displayName = account.displayName ?: ""
-            val photoUrl = account.photoUrl?.toString()
+            try {
+                isLoading = true
+                loadingMessage = "Authenticating with Google..."
+                statusBannerMessage = null
+                val idToken = account.idToken
+                val rawEmail = account.email ?: ""
+                val displayName = account.displayName ?: ""
+                val photoUrl = account.photoUrl?.toString()
 
-            if (rawEmail.isBlank()) {
-                isLoading = false
-                showFeedback("Unable to retrieve Google account email.", isError = true)
-                return@launch
-            }
-
-            val cleanEmail = rawEmail.trim().lowercase()
-            val cleanName = displayName.trim().ifBlank { cleanEmail.substringBefore("@").replace(".", " ") }
-
-            if (activeTab == 1) {
-                val existsBeforeAuth = studentProfileRepository?.validateUserExistsInDatabase(cleanEmail)?.getOrDefault(false) ?: false
-                if (existsBeforeAuth) {
+                if (rawEmail.isBlank()) {
                     isLoading = false
-                    showFeedback(
-                        "An account with $cleanEmail already exists. Please select Log In.",
-                        isError = true
-                    )
+                    showFeedback("Unable to retrieve Google account email.", isError = true)
                     return@launch
                 }
-            }
 
-            val result = if (!idToken.isNullOrBlank()) {
-                authClient.signInWithGoogleIdToken(
-                    idToken = idToken,
-                    fallbackEmail = cleanEmail,
-                    fallbackName = cleanName,
-                    fallbackAvatarUrl = photoUrl
-                )
-            } else {
-                Result.failure(IllegalStateException("Google ID token unavailable. Check the Google OAuth client configuration."))
-            }
+                val cleanEmail = rawEmail.trim().lowercase()
+                val cleanName = displayName.trim().ifBlank { cleanEmail.substringBefore("@").replace(".", " ") }
 
-            result.onSuccess { sessionUser ->
-                val finalEmail = sessionUser.email.ifBlank { cleanEmail }.lowercase()
-                val finalName = sessionUser.fullName ?: cleanName
-                val finalAvatar = sessionUser.avatarUrl ?: photoUrl
-
-                loadingMessage = "Verifying campus credentials..."
-                val exists = studentProfileRepository?.validateUserExistsInDatabase(finalEmail)?.getOrDefault(false) ?: true
-
-                if (activeTab == 0 && !exists) {
-                    authClient.signOut()
-                    isLoading = false
-                    showFeedback(
-                        "No registered account found for $finalEmail. If your account was deleted or you are a new student, please select Sign Up to register.",
-                        isError = true
+                val result = if (!idToken.isNullOrBlank()) {
+                    authClient.signInWithGoogleIdToken(
+                        idToken = idToken,
+                        fallbackEmail = cleanEmail,
+                        fallbackName = cleanName,
+                        fallbackAvatarUrl = photoUrl
                     )
-                    return@onSuccess
+                } else {
+                    Result.failure(IllegalStateException("Google ID token unavailable. Check the Google OAuth client configuration."))
                 }
 
-                if (activeTab == 1 && exists) {
-                    authClient.signOut()
-                    isLoading = false
-                    showFeedback(
-                        "An account with $finalEmail already exists. Please select Log In.",
-                        isError = true
-                    )
-                    return@onSuccess
-                }
+                result.onSuccess { sessionUser ->
+                    val finalEmail = sessionUser.email.ifBlank { cleanEmail }.lowercase()
+                    val finalName = sessionUser.fullName ?: cleanName
+                    val finalAvatar = sessionUser.avatarUrl ?: photoUrl
 
-                loadingMessage = "Opening campus dashboard..."
-                runCatching {
-                    onLoginSuccess(
-                        finalEmail,
-                        finalName,
-                        finalAvatar
-                    )
+                    loadingMessage = "Opening campus dashboard..."
+                    runCatching {
+                        onLoginSuccess(
+                            finalEmail,
+                            finalName,
+                            finalAvatar
+                        )
+                    }.onFailure { err ->
+                        isLoading = false
+                        showFeedback(SupabaseGoogleAuthClient.getFriendlyErrorMessage(err), isError = true)
+                    }
                 }.onFailure { err ->
                     isLoading = false
                     showFeedback(SupabaseGoogleAuthClient.getFriendlyErrorMessage(err), isError = true)
                 }
-            }.onFailure { err ->
+            } catch (e: Throwable) {
                 isLoading = false
-                showFeedback(SupabaseGoogleAuthClient.getFriendlyErrorMessage(err), isError = true)
+                showFeedback(SupabaseGoogleAuthClient.getFriendlyErrorMessage(e), isError = true)
             }
         }
     }
@@ -249,10 +233,16 @@ fun AuthScreen(
     val googleSignInLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        isAwaitingGooglePicker = false
         val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
         try {
             val account = task.getResult(ApiException::class.java)
-            handleGoogleAccountAuthenticated(account)
+            if (account != null) {
+                handleGoogleAccountAuthenticated(account)
+            } else {
+                isLoading = false
+                showFeedback("Could not read Google account details. Please try again.", isError = true)
+            }
         } catch (e: ApiException) {
             isLoading = false
             val isUserCancelled = e.statusCode == 12501 ||
@@ -261,117 +251,191 @@ fun AuthScreen(
             if (!isUserCancelled) {
                 showFeedback(SupabaseGoogleAuthClient.getFriendlyErrorMessage(e), isError = true)
             }
+        } catch (e: Throwable) {
+            isLoading = false
+            showFeedback(SupabaseGoogleAuthClient.getFriendlyErrorMessage(e), isError = true)
         }
     }
 
     fun launchGoogleSignIn() {
+        if (isLoading) return
+        val availability = runCatching {
+            GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context)
+        }.getOrDefault(ConnectionResult.SERVICE_MISSING)
+        if (availability != ConnectionResult.SUCCESS) {
+            showFeedback(
+                "Google Play Services is required for Google Sign-In on this device. Please update Google Play Services or use Email instead.",
+                isError = true
+            )
+            return
+        }
+
+        // Dismiss the bottom sheet before launching Play Services SignInHubActivity so we never
+        // stack 4 windows on low-RAM devices.
+        showAuthSheet = false
         isLoading = true
+        isAwaitingGooglePicker = true
         loadingMessage = "Opening Google Sign-In..."
         statusBannerMessage = null
-        val webClientId = BuildConfig.GOOGLE_CLIENT_ID_WEB
-        val gsoBuilder = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-            .requestEmail()
-            .requestProfile()
-        if (webClientId.isNotBlank()) {
-            gsoBuilder.requestIdToken(webClientId)
-        }
-        val googleSignInClient = GoogleSignIn.getClient(context, gsoBuilder.build())
-        googleSignInClient.signOut().addOnCompleteListener {
-            googleSignInLauncher.launch(googleSignInClient.signInIntent)
+
+        try {
+            val hostActivity = context.findActivity()
+            if (hostActivity != null && (hostActivity.isFinishing || hostActivity.isDestroyed)) {
+                isLoading = false
+                isAwaitingGooglePicker = false
+                return
+            }
+            val webClientId = BuildConfig.GOOGLE_CLIENT_ID_WEB
+            val gsoBuilder = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                .requestEmail()
+                .requestProfile()
+            if (webClientId.isNotBlank()) {
+                gsoBuilder.requestIdToken(webClientId)
+            }
+            val googleSignInClient = GoogleSignIn.getClient(hostActivity ?: context, gsoBuilder.build())
+            googleSignInClient.signOut()
+                .addOnCompleteListener {
+                    try {
+                        val currentActivity = context.findActivity()
+                        if (currentActivity != null && (currentActivity.isFinishing || currentActivity.isDestroyed)) {
+                            isLoading = false
+                            isAwaitingGooglePicker = false
+                            return@addOnCompleteListener
+                        }
+                        googleSignInLauncher.launch(googleSignInClient.signInIntent)
+                    } catch (launchErr: Throwable) {
+                        isLoading = false
+                        isAwaitingGooglePicker = false
+                        showFeedback(SupabaseGoogleAuthClient.getFriendlyErrorMessage(launchErr), isError = true)
+                    }
+                }
+                .addOnFailureListener { signOutErr ->
+                    isLoading = false
+                    isAwaitingGooglePicker = false
+                    showFeedback(SupabaseGoogleAuthClient.getFriendlyErrorMessage(signOutErr), isError = true)
+                }
+        } catch (e: Throwable) {
+            isLoading = false
+            isAwaitingGooglePicker = false
+            showFeedback(SupabaseGoogleAuthClient.getFriendlyErrorMessage(e), isError = true)
         }
     }
 
     fun handleEmailLogin() {
-        if (loginEmail.isBlank() || loginPassword.isBlank()) {
-            showFeedback("Missing credentials", isError = true)
+        if (isLoading) return
+        val cleanEmail = loginEmail.trim().lowercase()
+        if (cleanEmail.isBlank() || loginPassword.isBlank()) {
+            showFeedback("Please enter both your email address and password.", isError = true)
+            return
+        }
+        if (!Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
+            showFeedback("Please enter a valid email address.", isError = true)
             return
         }
         coroutineScope.launch {
-            isLoading = true
-            loadingMessage = "Verifying student account..."
-            statusBannerMessage = null
-            val cleanEmail = loginEmail.trim().lowercase()
+            try {
+                isLoading = true
+                loadingMessage = "Verifying student account..."
+                statusBannerMessage = null
 
-            val exists = studentProfileRepository?.validateUserExistsInDatabase(cleanEmail)?.getOrDefault(false) ?: true
-            if (!exists) {
-                isLoading = false
-                showFeedback("No registered account found for $cleanEmail. Please select Sign Up to register.", isError = true)
-                return@launch
-            }
+                val exists = studentProfileRepository?.validateUserExistsInDatabase(cleanEmail)?.getOrDefault(false) ?: true
+                if (!exists) {
+                    isLoading = false
+                    showFeedback("No registered account found for $cleanEmail. Please select Sign Up to register.", isError = true)
+                    return@launch
+                }
 
-            loadingMessage = "Logging in to Patriarch..."
-            val result = authClient.signInWithPassword(
-                email = cleanEmail,
-                password = loginPassword
-            )
-            result.onSuccess { user ->
-                loadingMessage = "Opening campus dashboard..."
-                runCatching {
-                    onLoginSuccess(user.email.lowercase(), user.fullName, user.avatarUrl)
+                loadingMessage = "Logging in to Patriarch..."
+                val result = authClient.signInWithPassword(
+                    email = cleanEmail,
+                    password = loginPassword
+                )
+                result.onSuccess { user ->
+                    loadingMessage = "Opening campus dashboard..."
+                    runCatching {
+                        onLoginSuccess(user.email.lowercase(), user.fullName, user.avatarUrl)
+                    }.onFailure { err ->
+                        isLoading = false
+                        showFeedback(SupabaseGoogleAuthClient.getFriendlyErrorMessage(err), isError = true)
+                    }
                 }.onFailure { err ->
                     isLoading = false
-                    showFeedback(SupabaseGoogleAuthClient.getFriendlyErrorMessage(err), isError = true)
+                    val friendly = SupabaseGoogleAuthClient.getFriendlyErrorMessage(err)
+                    if (err.message?.contains("Email not confirmed", ignoreCase = true) == true) {
+                        showAuthSheet = false
+                        onNavigateToVerify(cleanEmail, false)
+                    } else {
+                        showFeedback(friendly, isError = true)
+                    }
                 }
-            }.onFailure { err ->
+            } catch (e: Throwable) {
                 isLoading = false
-                val friendly = SupabaseGoogleAuthClient.getFriendlyErrorMessage(err)
-                if (err.message?.contains("Email not confirmed", ignoreCase = true) == true) {
-                    showAuthSheet = false
-                    onNavigateToVerify(cleanEmail, false)
-                } else {
-                    showFeedback(friendly, isError = true)
-                }
+                showFeedback(SupabaseGoogleAuthClient.getFriendlyErrorMessage(e), isError = true)
             }
         }
     }
 
     fun handleEmailRegister() {
-        if (regFullName.isBlank() || regEmail.isBlank() || regPassword.isBlank()) {
-            showFeedback("Fill all fields", isError = true)
+        if (isLoading) return
+        val cleanName = regFullName.trim()
+        val cleanEmail = regEmail.trim().lowercase()
+        if (cleanName.isBlank() || cleanEmail.isBlank() || regPassword.isBlank()) {
+            showFeedback("Please complete your name, email address, and password.", isError = true)
+            return
+        }
+        if (!Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
+            showFeedback("Please enter a valid email address.", isError = true)
+            return
+        }
+        if (regPassword.length < 6) {
+            showFeedback("Your password is too short. Please use at least 6 characters.", isError = true)
             return
         }
         coroutineScope.launch {
-            isLoading = true
-            loadingMessage = "Checking email availability..."
-            statusBannerMessage = null
-            val cleanEmail = regEmail.trim().lowercase()
-            val cleanName = regFullName.trim()
+            try {
+                isLoading = true
+                loadingMessage = "Checking email availability..."
+                statusBannerMessage = null
 
-            val exists = studentProfileRepository?.validateUserExistsInDatabase(cleanEmail)?.getOrDefault(false) ?: false
-            if (exists) {
-                isLoading = false
-                showFeedback("An account with $cleanEmail already exists. Please select Log In.", isError = true)
-                return@launch
-            }
-
-            loadingMessage = "Creating your account..."
-            val result = authClient.signUpWithEmail(
-                fullName = cleanName,
-                email = cleanEmail,
-                password = regPassword
-            )
-            isLoading = false
-            result.onSuccess { user ->
-                val finalEmail = user.email.ifBlank { cleanEmail }.lowercase()
-                val finalName = user.fullName ?: cleanName
-                // Dispatch real 6-digit verification code to student email via Resend
-                val otpResult = authClient.sendOtp(
-                    email = finalEmail,
-                    fullName = finalName
-                )
-                if (otpResult.isFailure) {
+                val exists = studentProfileRepository?.validateUserExistsInDatabase(cleanEmail)?.getOrDefault(false) ?: false
+                if (exists) {
                     isLoading = false
-                    showFeedback(
-                        SupabaseGoogleAuthClient.getFriendlyErrorMessage(otpResult.exceptionOrNull()),
-                        isError = true
-                    )
-                    return@onSuccess
+                    showFeedback("An account with $cleanEmail already exists. Please select Log In.", isError = true)
+                    return@launch
                 }
+
+                loadingMessage = "Creating your account..."
+                val result = authClient.signUpWithEmail(
+                    fullName = cleanName,
+                    email = cleanEmail,
+                    password = regPassword
+                )
+                result.onSuccess { user ->
+                    val finalEmail = user.email.ifBlank { cleanEmail }.lowercase()
+                    val finalName = user.fullName ?: cleanName
+                    // Dispatch real 6-digit verification code to student email via Resend
+                    val otpResult = authClient.sendOtp(
+                        email = finalEmail,
+                        fullName = finalName
+                    )
+                    if (otpResult.isFailure) {
+                        isLoading = false
+                        showFeedback(
+                            SupabaseGoogleAuthClient.getFriendlyErrorMessage(otpResult.exceptionOrNull()),
+                            isError = true
+                        )
+                        return@onSuccess
+                    }
+                    isLoading = false
+                    showAuthSheet = false
+                    onNavigateToVerify(finalEmail, false)
+                }.onFailure { err ->
+                    isLoading = false
+                    showFeedback(SupabaseGoogleAuthClient.getFriendlyErrorMessage(err), isError = true)
+                }
+            } catch (e: Throwable) {
                 isLoading = false
-                showAuthSheet = false
-                onNavigateToVerify(finalEmail, false)
-            }.onFailure { err ->
-                showFeedback(SupabaseGoogleAuthClient.getFriendlyErrorMessage(err), isError = true)
+                showFeedback(SupabaseGoogleAuthClient.getFriendlyErrorMessage(e), isError = true)
             }
         }
     }
@@ -423,6 +487,24 @@ fun AuthScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                if (statusBannerMessage != null && !showAuthSheet) {
+                    Surface(
+                        color = if (isStatusError) Color(0xFFFEE2E2) else Color(0xFFDCFCE7),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .accessibleLiveRegion(assertive = isStatusError)
+                    ) {
+                        Text(
+                            text = statusBannerMessage.orEmpty(),
+                            color = if (isStatusError) Color(0xFF991B1B) else Color(0xFF065F46),
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+
                 // 1. Solid White "Continue with Google" Pill Button
                 Button(
                     onClick = { launchGoogleSignIn() },
@@ -441,10 +523,18 @@ fun AuthScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
                     ) {
-                        GoogleLogoCanvas(modifier = Modifier.size(20.dp))
+                        if (isAwaitingGooglePicker) {
+                            CircularProgressIndicator(
+                                color = BrandAuthBlue,
+                                strokeWidth = 2.2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else {
+                            GoogleLogoCanvas(modifier = Modifier.size(20.dp))
+                        }
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = "Continue with Google",
+                            text = if (isAwaitingGooglePicker) "Opening Google..." else "Continue with Google",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color(0xFF0F172A)
@@ -459,6 +549,7 @@ fun AuthScreen(
                         statusBannerMessage = null
                         showAuthSheet = true
                     },
+                    enabled = !isLoading,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp),
@@ -485,6 +576,7 @@ fun AuthScreen(
                         .accessibleTouchTarget(minHeight = 48.dp)
                         .accessibleFocusIndicator(focusedColor = Color.White, shape = CircleShape)
                         .clickable(
+                            enabled = !isLoading,
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             role = Role.Button,
@@ -545,7 +637,12 @@ fun AuthScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-        )
+        ) { data ->
+            com.campus.network.core.ui.components.CampusSuccessSnackBanner(
+                message = data.visuals.message,
+                onDismiss = { data.dismiss() }
+            )
+        }
 
         // Unified Auth Modal Sheet (Log In <-> Sign Up)
         if (showAuthSheet) {
@@ -616,7 +713,7 @@ fun AuthScreen(
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = if (tab == 0) {
-                                    "Log in to manage your campus pulse."
+                                    "Log in to manage your Campus account."
                                 } else {
                                     "Create your verified campus account today."
                                 },
@@ -713,7 +810,10 @@ fun AuthScreen(
                             // LOGIN VIEW
                             OutlinedTextField(
                                 value = loginEmail,
-                                onValueChange = { loginEmail = it },
+                                onValueChange = {
+                                    loginEmail = it
+                                    statusBannerMessage = null
+                                },
                                 label = { Text("Email address", fontWeight = FontWeight.SemiBold) },
                                 placeholder = { Text("student@university.edu", color = Color(0xFF475569)) },
                                 leadingIcon = {
@@ -742,7 +842,10 @@ fun AuthScreen(
 
                             OutlinedTextField(
                                 value = loginPassword,
-                                onValueChange = { loginPassword = it },
+                                onValueChange = {
+                                    loginPassword = it
+                                    statusBannerMessage = null
+                                },
                                 label = { Text("Password", fontWeight = FontWeight.SemiBold) },
                                 placeholder = { Text("Enter your password", color = Color(0xFF475569)) },
                                 leadingIcon = {
@@ -855,7 +958,10 @@ fun AuthScreen(
                             // REGISTER VIEW
                             OutlinedTextField(
                                 value = regFullName,
-                                onValueChange = { regFullName = it },
+                                onValueChange = {
+                                    regFullName = it
+                                    statusBannerMessage = null
+                                },
                                 label = { Text("Full Name", fontWeight = FontWeight.SemiBold) },
                                 placeholder = { Text("e.g. Jordan Patel", color = Color(0xFF475569)) },
                                 leadingIcon = {
@@ -884,7 +990,10 @@ fun AuthScreen(
 
                             OutlinedTextField(
                                 value = regEmail,
-                                onValueChange = { regEmail = it },
+                                onValueChange = {
+                                    regEmail = it
+                                    statusBannerMessage = null
+                                },
                                 label = { Text("Campus Email address", fontWeight = FontWeight.SemiBold) },
                                 placeholder = { Text("student@university.edu", color = Color(0xFF475569)) },
                                 leadingIcon = {
@@ -913,7 +1022,10 @@ fun AuthScreen(
 
                             OutlinedTextField(
                                 value = regPassword,
-                                onValueChange = { regPassword = it },
+                                onValueChange = {
+                                    regPassword = it
+                                    statusBannerMessage = null
+                                },
                                 label = { Text("Password (6+ characters)", fontWeight = FontWeight.SemiBold) },
                                 placeholder = { Text("Create a strong password", color = Color(0xFF475569)) },
                                 leadingIcon = {
@@ -1031,9 +1143,13 @@ fun AuthScreen(
         }
     }
 
-    if (isLoading) {
+    if (isLoading && !isAwaitingGooglePicker) {
         Dialog(
-            onDismissRequest = { /* non-dismissible */ }
+            onDismissRequest = { /* non-dismissible */ },
+            properties = DialogProperties(
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false
+            )
         ) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
