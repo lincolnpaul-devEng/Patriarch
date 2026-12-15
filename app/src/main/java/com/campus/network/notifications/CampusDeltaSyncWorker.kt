@@ -23,6 +23,9 @@ class CampusDeltaSyncWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        if (com.campus.network.core.network.SupabaseSessionStore.accessToken() == null) {
+            return Result.success()
+        }
         return try {
             DeltaSyncManager.get(applicationContext).syncAll()
             Result.success()
@@ -56,6 +59,10 @@ class CampusDeltaSyncWorker(
                 ExistingPeriodicWorkPolicy.KEEP,
                 periodicWork
             )
+        }
+
+        fun cancel(context: Context) {
+            WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
         }
     }
 }

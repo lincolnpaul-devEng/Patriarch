@@ -44,6 +44,8 @@ android {
         resValue("string", "mapbox_access_token", mapboxToken)
         buildConfigField("String", "GOOGLE_CLIENT_ID_ANDROID", "\"${secretsProperties.getProperty("GOOGLE_CLIENT_ID_ANDROID", "")}\"")
         buildConfigField("String", "GOOGLE_CLIENT_ID_WEB", "\"${secretsProperties.getProperty("GOOGLE_CLIENT_ID_WEB", "")}\"")
+        buildConfigField("String", "APP_UPDATE_MANIFEST_URL", "\"https://modified-silo-476908-b3.web.app/version.json\"")
+        buildConfigField("String", "APP_UPDATE_APK_URL", "\"https://modified-silo-476908-b3.web.app/campus.apk\"")
 
     }
 
@@ -168,6 +170,9 @@ dependencies {
     implementation(libs.androidx.emoji2.bundled)
     implementation(libs.coil.compose)
     implementation(libs.coil.gif)
+    implementation(libs.rive.android) {
+        exclude(group = "androidx.lifecycle")
+    }
     implementation(libs.play.services.auth)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.firebase.messaging)

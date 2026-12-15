@@ -30,6 +30,7 @@ mapboxNav = "3.5.0"
 mapboxSearch = "2.5.0"
 arcore = "1.45.0"
 sceneview = "2.2.1"
+rive = "10.2.0"
 
 [libraries]
 # Emoji & Reaction Engine
@@ -115,8 +116,9 @@ coil-gif = { group = "io.coil-kt", name = "coil-gif", version.ref = "coil" }
 # Real QR Code Generator
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
 
-# Lottie Compose Animation
+# Lottie & Rive Animation
 lottie-compose = { group = "com.airbnb.android", name = "lottie-compose", version = "6.4.0" }
+rive-android = { group = "app.rive", name = "rive-android", version.ref = "rive" }
 
 # Background Polling & Push Notifications (WorkManager + Firebase Cloud Messaging)
 androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version = "2.9.0" }

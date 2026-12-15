@@ -237,6 +237,25 @@ object CampusNotificationPollManager {
                 val jsonArray = JSONArray(bodyStr)
                 if (jsonArray.length() == 0) return false
 
+                val actorIdsToResolve = buildList {
+                    for (i in 0 until jsonArray.length()) {
+                        val obj = jsonArray.optJSONObject(i) ?: continue
+                        val rowId = obj.optString("id")
+                        if (rowId.isBlank() || rowId == lastSeenId) continue
+                        val actorId = obj.optString("actor_user_id", "").trim()
+                        if (actorId.isNotBlank()) add(actorId)
+                    }
+                }.distinctBy { it.lowercase() }
+                val actorProfiles = if (actorIdsToResolve.isNotEmpty()) {
+                    runCatching {
+                        com.campus.network.core.data.SupabaseProfileNameResolver(
+                            com.campus.network.core.network.SupabaseSdkClientProvider.defaultClient
+                        ).resolveByExactUserIds(actorIdsToResolve)
+                    }.getOrDefault(emptyMap())
+                } else {
+                    emptyMap()
+                }
+
                 var postedAny = false
                 for (i in 0 until jsonArray.length()) {
                     val newestObj = jsonArray.getJSONObject(i)
@@ -255,8 +274,12 @@ object CampusNotificationPollManager {
                     val message = newestObj.optString("body", newestObj.optString("description", ""))
                     val type = newestObj.optString("type", "DIRECT_MESSAGE").uppercase()
                     val actorName = newestObj.optString("actor_name", "")
+                    val actorUserId = newestObj.optString("actor_user_id", "").trim()
+                    val resolvedActor = actorUserId.takeIf { it.isNotBlank() }?.let { actorProfiles[it.lowercase()] }
+                    val actorAvatarUrl = resolvedActor?.avatarUrl
+                    val effectiveActorName = resolvedActor?.name?.takeIf { it.isRealProfileDisplayName() } ?: actorName
                     if (type in setOf("FRIEND_REQUEST", "FRIEND_REQUEST_ACCEPTED", "DIRECT_MESSAGE") &&
-                        !actorName.isRealProfileDisplayName()
+                        !effectiveActorName.isRealProfileDisplayName()
                     ) {
                         continue
                     }
@@ -287,12 +310,14 @@ object CampusNotificationPollManager {
                             CampusSystemNotificationCenter.showLiveStreamNotification(
                                 context = context,
                                 streamId = streamId,
-                                hostName = actorName.ifBlank { title },
+                                hostName = effectiveActorName.ifBlank { title },
                                 streamTitle = payload?.optString("title")?.takeIf { it.isNotBlank() }
                                     ?: message.ifBlank { "Campus Live Stream" },
                                 viewerCount = payload?.optInt("viewer_count", 1) ?: 1,
                                 categoryTag = payload?.optString("category")?.takeIf { it.isNotBlank() }
-                                    ?: "CAMPUS LIVE"
+                                    ?: "CAMPUS LIVE",
+                                hostUserId = actorUserId,
+                                hostAvatarUrl = actorAvatarUrl
                             )
                         }
                         "MARKET_LISTING", "SAFEPAY_ORDER" -> {
@@ -312,43 +337,49 @@ object CampusNotificationPollManager {
                                 itemId = itemId,
                                 title = payload?.optString("title")?.takeIf { it.isNotBlank() }
                                     ?: message.ifBlank { "Campus listing" },
-                                sellerName = actorName,
+                                sellerName = effectiveActorName,
                                 priceLabel = priceLabel,
                                 category = payload?.optString("category").orEmpty(),
-                                isUpdate = payload?.optBoolean("is_update", false) == true || type == "SAFEPAY_ORDER"
+                                isUpdate = payload?.optBoolean("is_update", false) == true || type == "SAFEPAY_ORDER",
+                                sellerUserId = actorUserId,
+                                sellerAvatarUrl = actorAvatarUrl
                             )
                         }
                         "CHANNEL_MESSAGE", "CAMPUS_UPDATE" -> {
                             CampusSystemNotificationCenter.showCampusUpdateNotification(
                                 context = context,
                                 updateId = newestObj.optString("thread_id").takeIf { it.isNotBlank() } ?: id,
-                                guildName = actorName.ifBlank { title },
+                                guildName = effectiveActorName.ifBlank { title },
                                 headline = title,
-                                digestLines = listOf(message.ifBlank { title })
+                                digestLines = listOf(message.ifBlank { title }),
+                                actorUserId = actorUserId,
+                                actorAvatarUrl = actorAvatarUrl
                             )
                         }
                         "FRIEND_REQUEST" -> {
+                            val peerUserId = actorUserId.ifBlank {
+                                newestObj.optString("thread_id", "unknown_peer")
+                            }
                             CampusSystemNotificationCenter.showFriendRequestNotification(
                                 context = context,
-                                peerUserId = newestObj.optString(
-                                    "actor_user_id",
-                                    newestObj.optString("thread_id", "unknown_peer")
-                                ),
-                                peerName = actorName,
+                                peerUserId = peerUserId,
+                                peerName = effectiveActorName,
                                 serverId = newestObj.optString("server_id").ifBlank { null },
-                                body = "$actorName sent you a friend request"
+                                body = "$effectiveActorName sent you a friend request",
+                                peerAvatarUrl = actorAvatarUrl
                             )
                         }
                         "FRIEND_REQUEST_ACCEPTED" -> {
+                            val peerUserId = actorUserId.ifBlank {
+                                newestObj.optString("thread_id", "unknown_peer")
+                            }
                             CampusSystemNotificationCenter.showFriendRequestNotification(
                                 context = context,
-                                peerUserId = newestObj.optString(
-                                    "actor_user_id",
-                                    newestObj.optString("thread_id", "unknown_peer")
-                                ),
-                                peerName = actorName,
+                                peerUserId = peerUserId,
+                                peerName = effectiveActorName,
                                 serverId = newestObj.optString("server_id").ifBlank { null },
-                                body = "$actorName accepted your friend request"
+                                body = "$effectiveActorName accepted your friend request",
+                                peerAvatarUrl = actorAvatarUrl
                             )
                         }
                         else -> {
@@ -356,10 +387,12 @@ object CampusNotificationPollManager {
                                 context = context,
                                 threadId = newestObj.optString(
                                     "thread_id",
-                                    newestObj.optString("actor_user_id", "thread_unknown")
+                                    actorUserId.ifBlank { "thread_unknown" }
                                 ),
-                                senderName = actorName.ifBlank { title },
-                                messageText = message.ifBlank { "New campus message" }
+                                senderName = effectiveActorName.ifBlank { title },
+                                messageText = message.ifBlank { "New campus message" },
+                                senderUserId = actorUserId,
+                                senderAvatarUrl = actorAvatarUrl
                             )
                         }
                     }

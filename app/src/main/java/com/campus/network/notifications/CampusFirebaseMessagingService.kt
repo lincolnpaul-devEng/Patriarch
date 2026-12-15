@@ -1,6 +1,7 @@
 package com.campus.network.notifications
 
 import android.util.Log
+import com.campus.network.core.data.ResolvedCampusProfile
 import com.campus.network.core.data.SupabaseProfileNameResolver
 import com.campus.network.core.ui.notifications.CampusPushType
 import com.campus.network.core.ui.notifications.CampusSystemNotificationCenter
@@ -42,13 +43,15 @@ class CampusFirebaseMessagingService : FirebaseMessagingService() {
                 val senderId = data["senderId"] ?: data["peerId"] ?: return
                 val senderHandle = data["senderHandle"] ?: "@campus_peer"
                 notificationScope.launch {
-                    val senderName = resolveProfileName(senderId) ?: return@launch
+                    val senderProfile = resolveProfile(senderId) ?: return@launch
                     CampusSystemNotificationCenter.showDirectMessageNotification(
                         context = applicationContext,
                         threadId = threadId,
-                        senderName = senderName,
+                        senderName = senderProfile.name,
                         senderHandle = senderHandle,
-                        messageText = body
+                        messageText = body,
+                        senderUserId = senderId,
+                        senderAvatarUrl = senderProfile.avatarUrl
                     )
                 }
             }
@@ -60,14 +63,15 @@ class CampusFirebaseMessagingService : FirebaseMessagingService() {
                 val callSessionId = data["callSessionId"] ?: data["sessionId"]
 
                 notificationScope.launch {
-                    val callerName = resolveProfileName(peerId) ?: return@launch
+                    val callerProfile = resolveProfile(peerId) ?: return@launch
                     CampusSystemNotificationCenter.showIncomingCallNotification(
                         context = applicationContext,
                         peerId = peerId,
-                        callerName = callerName,
+                        callerName = callerProfile.name,
                         callerRoleOrHandle = callerRole,
                         isVideoCall = isVideo,
-                        callSessionId = callSessionId
+                        callSessionId = callSessionId,
+                        callerAvatarUrl = callerProfile.avatarUrl
                     )
                 }
             }
@@ -95,15 +99,17 @@ class CampusFirebaseMessagingService : FirebaseMessagingService() {
                 val sellerId = data["sellerId"] ?: data["sellerUserId"] ?: return
                 val orderRef = data["orderRef"]?.takeIf { it.isNotBlank() } ?: return
                 notificationScope.launch {
-                    val sellerName = resolveProfileName(sellerId) ?: return@launch
+                    val sellerProfile = resolveProfile(sellerId) ?: return@launch
                     CampusSystemNotificationCenter.showSafePayOrderNotification(
                         context = applicationContext,
                         orderRef = orderRef,
                         itemTitle = data["itemTitle"] ?: title,
                         amountFormatted = data["amount"].orEmpty(),
                         pickupSpotName = data["pickupSpot"].orEmpty().ifBlank { "Designated SafeSpot" },
-                        sellerName = sellerName,
-                        statusHeadline = body
+                        sellerName = sellerProfile.name,
+                        statusHeadline = body,
+                        sellerUserId = sellerId,
+                        sellerAvatarUrl = sellerProfile.avatarUrl
                     )
                 }
             }
@@ -117,18 +123,17 @@ class CampusFirebaseMessagingService : FirebaseMessagingService() {
                     ?: 1
                 val hostId = data["hostId"] ?: data["broadcasterId"] ?: data["actorUserId"]
                 notificationScope.launch {
-                    val hostName = if (!hostId.isNullOrBlank()) {
-                        resolveProfileName(hostId) ?: data["hostName"].orEmpty().ifBlank { title }
-                    } else {
-                        data["hostName"].orEmpty().ifBlank { title }
-                    }
+                    val hostProfile = if (!hostId.isNullOrBlank()) resolveProfile(hostId) else null
+                    val hostName = hostProfile?.name ?: data["hostName"].orEmpty().ifBlank { title }
                     CampusSystemNotificationCenter.showLiveStreamNotification(
                         context = applicationContext,
                         streamId = streamId,
                         hostName = hostName,
                         streamTitle = streamTitle,
                         viewerCount = viewers,
-                        categoryTag = categoryTag
+                        categoryTag = categoryTag,
+                        hostUserId = hostId.orEmpty(),
+                        hostAvatarUrl = hostProfile?.avatarUrl
                     )
                 }
             }
@@ -143,11 +148,8 @@ class CampusFirebaseMessagingService : FirebaseMessagingService() {
                     ?: false
                 val sellerId = data["sellerId"] ?: data["sellerUserId"] ?: data["actorUserId"]
                 notificationScope.launch {
-                    val sellerName = if (!sellerId.isNullOrBlank()) {
-                        resolveProfileName(sellerId) ?: data["sellerName"].orEmpty()
-                    } else {
-                        data["sellerName"].orEmpty()
-                    }
+                    val sellerProfile = if (!sellerId.isNullOrBlank()) resolveProfile(sellerId) else null
+                    val sellerName = sellerProfile?.name ?: data["sellerName"].orEmpty()
                     CampusSystemNotificationCenter.showMarketListingNotification(
                         context = applicationContext,
                         itemId = itemId,
@@ -155,7 +157,9 @@ class CampusFirebaseMessagingService : FirebaseMessagingService() {
                         sellerName = sellerName,
                         priceLabel = priceLabel,
                         category = category,
-                        isUpdate = isUpdate
+                        isUpdate = isUpdate,
+                        sellerUserId = sellerId.orEmpty(),
+                        sellerAvatarUrl = sellerProfile?.avatarUrl
                     )
                 }
             }
@@ -173,13 +177,14 @@ class CampusFirebaseMessagingService : FirebaseMessagingService() {
             CampusPushType.FRIEND_REQUEST -> {
                 val peerId = data["peerId"] ?: data["actorUserId"] ?: return
                 notificationScope.launch {
-                    val peerName = resolveProfileName(peerId) ?: return@launch
+                    val peerProfile = resolveProfile(peerId) ?: return@launch
                     CampusSystemNotificationCenter.showFriendRequestNotification(
                         context = applicationContext,
                         peerUserId = peerId,
-                        peerName = peerName,
+                        peerName = peerProfile.name,
                         serverId = data["serverId"],
-                        body = body
+                        body = body,
+                        peerAvatarUrl = peerProfile.avatarUrl
                     )
                 }
             }
@@ -191,12 +196,14 @@ class CampusFirebaseMessagingService : FirebaseMessagingService() {
         super.onDestroy()
     }
 
-    private suspend fun resolveProfileName(userId: String): String? =
+    private suspend fun resolveProfile(userId: String): ResolvedCampusProfile? =
         try {
-            SupabaseProfileNameResolver(SupabaseSdkClientProvider.defaultClient)
-                .resolve(listOf(userId))[userId.trim().lowercase()]
+            val cleanId = userId.trim()
+            if (cleanId.isEmpty()) null
+            else SupabaseProfileNameResolver(SupabaseSdkClientProvider.defaultClient)
+                .resolveByExactUserIds(listOf(cleanId))[cleanId.lowercase()]
         } catch (error: Exception) {
-            Log.w(TAG, "Could not resolve a notification name from campusprofile", error)
+            Log.w(TAG, "Could not resolve a notification profile from campusprofile", error)
             null
         }
 

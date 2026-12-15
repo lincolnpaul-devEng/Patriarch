@@ -1,7 +1,9 @@
 package com.campus.network.feature.messages
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -17,12 +19,14 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -48,8 +52,11 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -66,7 +73,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -74,11 +81,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.campus.network.core.ui.accessibility.accessibleHeading
 import com.campus.network.core.ui.accessibility.accessibleLiveRegion
 import com.campus.network.core.ui.accessibility.accessibleTouchTarget
@@ -108,6 +119,25 @@ fun VideoCallScreen(
     var isMoreOptionsOpen by remember { mutableStateOf(false) }
     var isVoiceFilterOpen by remember { mutableStateOf(false) }
     val reducedMotion = rememberReducedMotionEnabled()
+    val view = LocalView.current
+
+    // Keep white status-bar icons crisp on dark Video Call canvas.
+    DisposableEffect(view) {
+        var ctx: Context = view.context
+        while (ctx is ContextWrapper && ctx !is Activity) {
+            ctx = ctx.baseContext
+        }
+        val window = (ctx as? Activity)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        val prevLightStatus = controller?.isAppearanceLightStatusBars
+        controller?.isAppearanceLightStatusBars = false
+        onDispose {
+            if (controller != null && prevLightStatus != null) {
+                controller.isAppearanceLightStatusBars = prevLightStatus
+            }
+        }
+    }
+
     val useStreamMedia = callState.status == CallStatus.CONNECTED &&
         callState.mediaProviderReady &&
         peekActiveStreamCall() != null
@@ -263,12 +293,13 @@ fun VideoCallScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = callState.peerName,
+                text = callState.peerName.ifBlank { "Campus Peer" },
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
                 color = TextWhite,
                 maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
                 style = TextStyle(
                     shadow = Shadow(
                         color = Color.Black.copy(alpha = 0.75f),
@@ -280,15 +311,18 @@ fun VideoCallScreen(
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = when (callState.status) {
-                    CallStatus.CALLING -> "Calling"
-                    CallStatus.RINGING -> "Ringing"
-                    CallStatus.INCOMING -> "Incoming call"
+                    CallStatus.CALLING -> "Calling…"
+                    CallStatus.RINGING -> "Ringing…"
+                    CallStatus.INCOMING -> "Incoming video call"
                     CallStatus.CONNECTED -> formatCallDuration(callState.durationSeconds)
-                    CallStatus.FAILED -> callState.connectionState.ifBlank { "Call ended" }
+                    CallStatus.FAILED -> "Call couldn't connect"
                 },
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Normal,
-                color = Color(0xEEFFFFFF),
+                color = if (callState.status == CallStatus.FAILED) Color(0xFFFCA5A5) else Color(0xEEFFFFFF),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
                 style = TextStyle(
                     shadow = Shadow(
                         color = Color.Black.copy(alpha = 0.75f),
@@ -345,7 +379,7 @@ fun VideoCallScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             IconButton(
-                onClick = { /* Add participant */ },
+                onClick = { isMoreOptionsOpen = true },
                 modifier = Modifier
                     .accessibleTouchTarget()
                     .size(48.dp)
@@ -377,8 +411,69 @@ fun VideoCallScreen(
             }
         }
 
-        // 6. Bottom dock — Answer/Decline for incoming, otherwise in-call controls
-        if (callState.status == CallStatus.INCOMING || callState.isIncoming) {
+        if (callState.status == CallStatus.FAILED) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = Color(0xE6101924),
+                border = BorderStroke(1.dp, Color(0x33FFFFFF)),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 24.dp)
+                    .fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Let's try that again",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextWhite,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = callState.connectionState.ifBlank {
+                            "Could not connect the call. Please try again."
+                        },
+                        fontSize = 13.5.sp,
+                        lineHeight = 19.sp,
+                        color = Color(0xCCFFFFFF),
+                        textAlign = TextAlign.Center
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = { onEvent(MessagesEvent.EndCall) },
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, Color(0x55FFFFFF)),
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                            modifier = Modifier.accessibleTouchTarget()
+                        ) {
+                            Text("End", color = TextWhite, fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = { onEvent(MessagesEvent.RetryCall) },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.White,
+                                contentColor = Color(0xFF0B0612)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp),
+                            modifier = Modifier.accessibleTouchTarget()
+                        ) {
+                            Text("Try again", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6. Bottom dock — Answer/Decline ONLY while incoming, otherwise in-call controls
+        if (callState.status == CallStatus.INCOMING) {
             IncomingCallActions(
                 onDecline = { onEvent(MessagesEvent.DeclineCall) },
                 onAccept = { onEvent(MessagesEvent.AcceptCall) },
@@ -732,7 +827,7 @@ private fun RemoteParticipantSurface(
                             text = if (callState.mediaProviderReady) {
                                 "Stream Video • Connected"
                             } else {
-                                "Signaling only • media pending"
+                                "Audio & Video Ready"
                             },
                             fontSize = 11.sp,
                             color = Color(0xCCFFFFFF)

@@ -197,6 +197,7 @@ sealed interface MessagesEvent {
         val isVideo: Boolean
     ) : MessagesEvent
     object EndCall : MessagesEvent
+    object RetryCall : MessagesEvent
     object DeclineCall : MessagesEvent
     object ToggleMute : MessagesEvent
     object ToggleSpeaker : MessagesEvent

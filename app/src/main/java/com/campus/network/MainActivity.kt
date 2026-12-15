@@ -12,15 +12,23 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import com.campus.network.core.ui.notifications.CampusSystemNotificationCenter
 import com.campus.network.core.ui.theme.CampusNetworkTheme
 import com.campus.network.core.ui.theme.CampusThemeController
 import com.campus.network.notifications.CampusNotificationPollManager
 import com.campus.network.ui.MainAppScreen
+import com.campus.network.update.AppUpdateManager
+import com.campus.network.update.RemoteAppVersion
+import com.campus.network.update.UpdateRequiredScreen
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+    private val requiredAppUpdate = MutableStateFlow<RemoteAppVersion?>(null)
+    private var lastUpdateCheckAtMs: Long = 0L
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -35,22 +43,30 @@ class MainActivity : ComponentActivity() {
         }
 
         CampusSystemNotificationCenter.emitDeepLinkFromIntent(intent)
+        checkForCloudAppUpdate(force = true)
 
         val app = application as CampusApplication
 
         setContent {
             val isDarkMode by CampusThemeController.isDarkMode.collectAsState()
+            val pendingUpdate by requiredAppUpdate.collectAsState()
             CampusNetworkTheme(darkTheme = isDarkMode) {
-                MainAppScreen(
-                    container = app.container,
-                    streamChatEngine = app.streamChatEngine
-                )
+                val update = pendingUpdate
+                if (update != null) {
+                    UpdateRequiredScreen(remoteVersion = update)
+                } else {
+                    MainAppScreen(
+                        container = app.container,
+                        streamChatEngine = app.streamChatEngine
+                    )
+                }
             }
         }
     }
 
     override fun onStart() {
         super.onStart()
+        checkForCloudAppUpdate(force = false)
         CampusNotificationPollManager.resumeForegroundPolling(this)
         val container = (application as CampusApplication).container
         container.liveStreamRealtimeCoordinator.resumeIfStarted()
@@ -80,5 +96,26 @@ class MainActivity : ComponentActivity() {
         if (requestCode == 101 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
             CampusNotificationPollManager.triggerNextPolledNotification(this)
         }
+    }
+
+    private fun checkForCloudAppUpdate(force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastUpdateCheckAtMs < UPDATE_CHECK_THROTTLE_MS) return
+        lastUpdateCheckAtMs = now
+        lifecycleScope.launch {
+            val update = AppUpdateManager.checkForUpdate(
+                manifestUrl = BuildConfig.APP_UPDATE_MANIFEST_URL,
+                fallbackApkUrl = BuildConfig.APP_UPDATE_APK_URL,
+                localVersionCode = BuildConfig.VERSION_CODE,
+                localVersionName = BuildConfig.VERSION_NAME
+            )
+            if (update != null) {
+                requiredAppUpdate.value = update
+            }
+        }
+    }
+
+    companion object {
+        private const val UPDATE_CHECK_THROTTLE_MS = 60_000L
     }
 }

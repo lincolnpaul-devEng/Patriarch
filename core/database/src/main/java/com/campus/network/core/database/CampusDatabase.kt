@@ -64,7 +64,7 @@ import com.campus.network.core.database.entity.ServerInviteEntity
         CampusPlaceEntity::class,
         CampusEventEntity::class
     ],
-    version = 18,
+    version = 19,
     exportSchema = true
 )
 abstract class CampusDatabase : RoomDatabase() {
@@ -157,6 +157,17 @@ abstract class CampusDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_18_19 = object : Migration(18, 19) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `chat_messages` ADD COLUMN `ownerUserId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_chat_messages_ownerUserId_channelId_timestampEpochMs` " +
+                        "ON `chat_messages` (`ownerUserId`, `channelId`, `timestampEpochMs`)"
+                )
+                db.execSQL("DELETE FROM `chat_messages` WHERE `ownerUserId` = ''")
+            }
+        }
+
         private fun repairOfflineSyncColumns(db: SupportSQLiteDatabase, tableName: String) {
             val columns = mutableListOf<Pair<String, String?>>()
             db.query("PRAGMA table_info(`$tableName`)").use { cursor ->
@@ -233,7 +244,7 @@ abstract class CampusDatabase : RoomDatabase() {
                     CampusDatabase::class.java,
                     "campus_network.db"
                 )
-                    .addMigrations(MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18)
+                    .addMigrations(MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19)
                     .build()
                     .also { INSTANCE = it }
             }

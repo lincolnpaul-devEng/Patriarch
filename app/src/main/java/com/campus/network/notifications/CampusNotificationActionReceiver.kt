@@ -47,6 +47,7 @@ class CampusNotificationActionReceiver : BroadcastReceiver() {
                                 ?.takeIf { it.isNotBlank() } ?: return@launch
                             val peerName = intent.getStringExtra(CampusSystemNotificationCenter.EXTRA_PEER_NAME).orEmpty()
                             val peerHandle = intent.getStringExtra(CampusSystemNotificationCenter.EXTRA_PEER_HANDLE) ?: ""
+                            val peerUserId = intent.getStringExtra(CampusSystemNotificationCenter.EXTRA_PEER_USER_ID).orEmpty()
 
                             CampusSystemNotificationCenter.onInlineReplySubmitted(
                                 context = appContext,
@@ -54,7 +55,8 @@ class CampusNotificationActionReceiver : BroadcastReceiver() {
                                 threadId = threadId,
                                 peerName = peerName,
                                 peerHandle = peerHandle,
-                                replyText = replyText
+                                replyText = replyText,
+                                peerUserId = peerUserId
                             )
                         }
                     }

@@ -67,11 +67,37 @@ interface ChatMessageDao {
     @Query("SELECT * FROM chat_messages WHERE channelId = :channelId ORDER BY timestampEpochMs ASC")
     fun getMessagesForChannel(channelId: String): Flow<List<ChatMessageEntity>>
 
+    @Query(
+        """
+        SELECT * FROM chat_messages
+        WHERE :ownerUserId != '' AND LOWER(ownerUserId) = LOWER(:ownerUserId) AND channelId = :channelId
+        ORDER BY timestampEpochMs ASC
+        """
+    )
+    fun getMessagesForChannelForOwner(ownerUserId: String, channelId: String): Flow<List<ChatMessageEntity>>
+
     @Query("SELECT * FROM chat_messages ORDER BY timestampEpochMs DESC")
     fun observeAllMessages(): Flow<List<ChatMessageEntity>>
 
+    @Query(
+        """
+        SELECT * FROM chat_messages
+        WHERE :ownerUserId != '' AND LOWER(ownerUserId) = LOWER(:ownerUserId)
+        ORDER BY timestampEpochMs DESC
+        """
+    )
+    fun observeAllMessagesForOwner(ownerUserId: String): Flow<List<ChatMessageEntity>>
+
     @Query("SELECT DISTINCT channelId FROM chat_messages")
     suspend fun getDistinctChannelIds(): List<String>
+
+    @Query(
+        """
+        SELECT DISTINCT channelId FROM chat_messages
+        WHERE :ownerUserId != '' AND LOWER(ownerUserId) = LOWER(:ownerUserId)
+        """
+    )
+    suspend fun getDistinctChannelIdsForOwner(ownerUserId: String): List<String>
 
     @Query(
         """
@@ -113,11 +139,27 @@ interface ChatMessageDao {
     @Query("SELECT * FROM chat_messages WHERE isOptimistic = 1 OR syncStatus = 'PENDING' ORDER BY timestampEpochMs ASC")
     suspend fun getPendingMessages(): List<ChatMessageEntity>
 
+    @Query(
+        """
+        SELECT * FROM chat_messages
+        WHERE :ownerUserId != '' AND LOWER(ownerUserId) = LOWER(:ownerUserId)
+          AND (isOptimistic = 1 OR syncStatus = 'PENDING')
+        ORDER BY timestampEpochMs ASC
+        """
+    )
+    suspend fun getPendingMessagesForOwner(ownerUserId: String): List<ChatMessageEntity>
+
     @Query("DELETE FROM chat_messages WHERE id = :messageId")
     suspend fun deleteMessage(messageId: String)
 
     @Query("DELETE FROM chat_messages WHERE channelId = :channelId")
     suspend fun clearChannelMessages(channelId: String)
+
+    @Query("DELETE FROM chat_messages WHERE ownerUserId = '' OR LOWER(ownerUserId) != LOWER(:activeOwnerUserId)")
+    suspend fun purgeMessagesNotOwnedBy(activeOwnerUserId: String)
+
+    @Query("DELETE FROM chat_messages")
+    suspend fun clearAllMessages()
 
     @Query("UPDATE chat_messages SET syncStatus = :status, syncId = :syncId WHERE id = :messageId")
     suspend fun updateChatMessageSyncStatus(messageId: String, status: String, syncId: String?)

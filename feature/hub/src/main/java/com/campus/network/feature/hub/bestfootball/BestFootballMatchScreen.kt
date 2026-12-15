@@ -9,9 +9,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +37,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -62,6 +69,7 @@ fun BestFootballMatchScreen(
     campusStats: com.campus.network.core.data.CampusStatsRepository.CampusStats =
         com.campus.network.core.data.CampusStatsRepository.CampusStats.Empty,
     unreadFriendMessages: List<UnreadFriendMessage> = emptyList(),
+    promoAdSlides: List<HomePromoAdSlide> = DefaultHomePromoAdSlides,
     isActivePage: Boolean = true,
     onNavigateToProfile: () -> Unit = {},
     onNavigateToGoLive: () -> Unit = {},
@@ -402,64 +410,23 @@ fun BestFootballMatchScreen(
                     }
                 }
 
-                // Product (Snack Ordering) Card: exact look of GO LIVE card, placed on the right of the user name on the same row (y = 116.dp), height = 142.dp (matching the two names)
-                Box(
+                // Automated Info/Ad Card: maintains exact stationary card shape & position while cycling interior content
+                AutomatedPromoAdCard(
+                    slides = promoAdSlides,
+                    isActivePage = isActivePage,
+                    isOverlayOpen = viewState != "home",
+                    onSlideAction = { action ->
+                        when (action) {
+                            HomePromoAdAction.OPEN_MARKET -> onNavigateToMarket()
+                            HomePromoAdAction.OPEN_CHANNELS -> onNavigateToChannels()
+                            HomePromoAdAction.OPEN_LIVE_ROOM -> onNavigateToGoLive()
+                            HomePromoAdAction.OPEN_MAP -> onNavigateToMap()
+                        }
+                    },
                     modifier = Modifier
                         .offset(x = 270.dp, y = 116.dp)
                         .size(width = 108.dp, height = 142.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(White)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onNavigateToMarket
-                        )
-                        .semantics(mergeDescendants = true) {
-                            role = Role.Button
-                            contentDescription = "Open Campus Market, Buy or Sell"
-                        }
-                ) {
-                    // Fold at top right: 38x26, triangle Lilac + line Purple@.55
-                    Canvas(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .size(width = 38.dp, height = 26.dp)
-                    ) {
-                        val fold = Path().apply {
-                            moveTo(0f, 0f)
-                            lineTo(size.width, 0f)
-                            lineTo(size.width, size.height)
-                            close()
-                        }
-                        drawPath(fold, color = Lilac)
-                        drawLine(
-                            color = Purple.copy(alpha = 0.55f),
-                            start = Offset(0f, 0f),
-                            end = Offset(size.width, size.height),
-                            strokeWidth = 2.4f.dp.toPx()
-                        )
-                    }
-
-                    // "BUY OR\nSELL" text at (12, 16)
-                    Box(modifier = Modifier.offset(x = 12.dp, y = 16.dp)) {
-                        DText(
-                            text = "BUY OR\nSELL",
-                            size = 23f,
-                            color = Ink,
-                            lineHeight = 21f
-                        )
-                    }
-
-                    // "NOW" indicator below it at (12, 64)
-                    Box(modifier = Modifier.offset(x = 12.dp, y = 64.dp)) {
-                        DText(
-                            text = "NOW",
-                            size = 32f,
-                            color = Red,
-                            strokeEm = 0.02f
-                        )
-                    }
-                }
+                )
 
                 // Dial Layer
                 DialLayer(
@@ -499,7 +466,7 @@ fun BestFootballMatchScreen(
                             translationX = pcTx
                         }
                         .clip(RoundedCornerShape(20.dp))
-                        .background(White)
+                        .background(Ink)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -510,6 +477,43 @@ fun BestFootballMatchScreen(
                             contentDescription = "Go Live now"
                         }
                 ) {
+                    // Lightweight looping stream preview video + poster fallback
+                    GoLiveCardVideoBackdrop(modifier = Modifier.fillMaxSize())
+
+                    // Top & bottom subtle scrims for crisp text and floating-like contrast
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .height(106.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.Black.copy(alpha = 0.66f),
+                                        Color.Black.copy(alpha = 0.30f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(68.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.Transparent,
+                                        Color.Black.copy(alpha = 0.44f)
+                                    )
+                                )
+                            )
+                    )
+
+                    // Rising live like hearts overlay
+                    LiveStreamLikeOverlay(modifier = Modifier.fillMaxSize())
+
                     // Fold at top right: 44x30, triangle Lilac + line Purple@.55
                     Canvas(
                         modifier = Modifier
@@ -536,31 +540,33 @@ fun BestFootballMatchScreen(
                         DText(
                             text = "GO\nLiVE",
                             size = 25f,
-                            color = Ink,
+                            color = White,
                             lineHeight = 23f
                         )
                     }
 
-                    // "NOW" indicator at (12, 66)
-                    Box(modifier = Modifier.offset(x = 12.dp, y = 66.dp)) {
+                    // High-contrast "NOW" live pill at (12, 64)
+                    Row(
+                        modifier = Modifier
+                            .offset(x = 12.dp, y = 64.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(Red)
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(White)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
                         DText(
                             text = "NOW",
-                            size = 31f,
-                            color = Red,
+                            size = 13f,
+                            color = White,
                             strokeEm = 0.02f
                         )
-                    }
-
-                    // Portrait star 150x150 at (-12, bottom -6)
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .offset(x = (-12).dp, y = 6.dp)
-                            .size(150.dp)
-                    ) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            drawFace("star", size.width)
-                        }
                     }
                 }
 

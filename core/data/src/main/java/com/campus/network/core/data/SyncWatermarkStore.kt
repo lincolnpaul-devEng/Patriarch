@@ -42,6 +42,6 @@ object SyncWatermarkStore {
 
     /** Clears all watermarks (forces full re-sync of all tables). */
     fun clearAllWatermarks() {
-        p().edit().clear().apply()
+        p().edit().clear().commit()
     }
 }

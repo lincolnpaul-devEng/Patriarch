@@ -21,6 +21,76 @@ class SupabaseProfileNameResolver(
     suspend fun resolveWithAvatars(userIds: Collection<String>): Map<String, ResolvedCampusProfile> =
         resolveProfiles(userIds, includeAvatar = true)
 
+    /**
+     * Resolves profiles strictly by exact account identifiers (`user_id`, `id`, `student_id`,
+     * or `university_email`), never by display name, so two users with the same name can never
+     * cross-contaminate each other's avatar URL.
+     */
+    suspend fun resolveByExactUserIds(userIds: Collection<String>): Map<String, ResolvedCampusProfile> {
+        val requestedIds = userIds.map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+        if (requestedIds.isEmpty()) return emptyMap()
+
+        val requestedLowerSet = requestedIds.map { it.lowercase() }.toSet()
+        val uuidRegex = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+        val profiles: List<CampusProfileRow> = runCatching {
+            supabase.from("campusprofile")
+                .select(columns = Columns.raw("id,user_id,student_id,university_email,full_name,avatar_url")) {
+                    filter {
+                        or {
+                            requestedIds.forEach { userId ->
+                                if (userId.matches(uuidRegex)) {
+                                    eq("user_id", userId)
+                                    eq("id", userId)
+                                }
+                                eq("student_id", userId)
+                                val lower = userId.lowercase()
+                                if (lower != userId) eq("student_id", lower)
+                                val upper = userId.uppercase()
+                                if (upper != userId) eq("student_id", upper)
+                                if ('@' in userId) {
+                                    eq("university_email", userId)
+                                    if (lower != userId) eq("university_email", lower)
+                                }
+                            }
+                        }
+                    }
+                    limit(200)
+                }
+                .decodeList<CampusProfileRow>()
+        }.getOrDefault(emptyList())
+
+        val profilesById = mutableMapOf<String, ResolvedCampusProfile>()
+        for (profile in profiles) {
+            val exactKeys = listOfNotNull(
+                profile.id,
+                profile.user_id,
+                profile.student_id,
+                profile.university_email
+            ).map { it.trim() }.filter { it.isNotEmpty() }
+            if (exactKeys.none { it.lowercase() in requestedLowerSet }) continue
+
+            val cleanName = cleanDisplayName(profile.full_name)
+            if (!cleanName.isRealProfileDisplayName()) continue
+
+            val avatarUrl = profile.avatar_url
+                ?.trim()
+                ?.takeIf {
+                    it.isNotEmpty() &&
+                        !it.startsWith("avatar_", ignoreCase = true) &&
+                        (it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true))
+                }
+            val resolved = ResolvedCampusProfile(cleanName.trim(), avatarUrl)
+            exactKeys.forEach { id ->
+                profilesById[id] = resolved
+                profilesById[id.lowercase()] = resolved
+            }
+        }
+        return profilesById
+    }
+
     private suspend fun resolveProfiles(
         userIds: Collection<String>,
         includeAvatar: Boolean

@@ -28,6 +28,7 @@ object SupabaseSessionStore {
     private const val LEGACY_PREFS = "socialpulse-auth-token"
     private const val SECURE_PREFS = "campus-auth-session"
     private const val SESSION_KEY = "session"
+    private const val LAST_ACTIVE_ACCOUNT_KEY = "last_active_account_id"
 
     @Volatile private var prefs: SharedPreferences? = null
     private val refreshMutex = Mutex()
@@ -113,6 +114,23 @@ object SupabaseSessionStore {
 
     fun accessToken(): String? = session()?.optString("access_token")?.takeIf { it.split('.').size == 3 }
 
+    fun currentAuthUserId(): String? {
+        val fromSession = session()?.optString("user_id")?.trim()?.takeIf { it.isNotBlank() }
+        if (fromSession != null) return fromSession
+        val token = accessToken() ?: return null
+        return decodeJwtPayload(token)?.optString("sub")?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    fun getLastActiveAccountId(): String? =
+        prefs?.getString(LAST_ACTIVE_ACCOUNT_KEY, null)?.trim()?.takeIf { it.isNotBlank() }
+
+    fun setLastActiveAccountId(accountId: String?) {
+        val clean = accountId?.trim().orEmpty()
+        prefs?.edit()?.apply {
+            if (clean.isBlank()) remove(LAST_ACTIVE_ACCOUNT_KEY) else putString(LAST_ACTIVE_ACCOUNT_KEY, clean)
+        }?.commit()
+    }
+
     suspend fun validAccessToken(supabaseUrl: String, anonKey: String): String = refreshMutex.withLock {
         val current = accessToken() ?: throw SecurityException("Sign in to access campus data")
         val expiresAt = decodeJwtPayload(current)?.optLong("exp", 0L) ?: 0L
@@ -182,7 +200,7 @@ object SupabaseSessionStore {
                 put("avatar_url", user.avatarUrl)
                 put("access_token", user.accessToken)
                 put("refresh_token", user.refreshToken)
-            }.toString()).apply()
+            }.toString()).commit()
     }
 
     fun clear() {
@@ -191,6 +209,12 @@ object SupabaseSessionStore {
         CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
             SupabaseSdkClientProvider.clearSession()
         }
+    }
+
+    /** Synchronously clears persisted and in-memory SDK session before switching accounts. */
+    suspend fun clearAndAwait() {
+        prefs?.edit()?.remove(SESSION_KEY)?.commit()
+        SupabaseSdkClientProvider.clearSession()
     }
 
     /**
@@ -218,7 +242,7 @@ object SupabaseSessionStore {
         if (session.accessToken.isNotBlank()) target.put("access_token", session.accessToken)
         if (session.refreshToken.isNotBlank()) target.put("refresh_token", session.refreshToken)
         checkNotNull(prefs) { "SupabaseSessionStore must be initialized by the Application" }
-            .edit().putString(SESSION_KEY, target.toString()).apply()
+            .edit().putString(SESSION_KEY, target.toString()).commit()
     }
 
     /** A [SessionManager] that persists SDK sessions in the same encrypted store the app uses. */

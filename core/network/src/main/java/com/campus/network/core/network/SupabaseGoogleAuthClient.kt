@@ -247,6 +247,15 @@ class SupabaseGoogleAuthClient(
 
     fun signOut() {
         SupabaseSessionStore.clear()
+        clearLocalAuthPrefs()
+    }
+
+    suspend fun signOutAndAwait() {
+        SupabaseSessionStore.clearAndAwait()
+        clearLocalAuthPrefs()
+    }
+
+    private fun clearLocalAuthPrefs() {
         val hadSeenIntro = hasSeenIntroOnboarding()
         prefs.edit()
             .remove(KEY_RAW_SESSION)
@@ -256,7 +265,7 @@ class SupabaseGoogleAuthClient(
             .remove(KEY_AVATAR_URL)
             .remove(KEY_ACCESS_TOKEN)
             .remove(KEY_REFRESH_TOKEN)
-            .apply()
+            .commit()
         setHasSeenIntroOnboarding(hadSeenIntro)
     }
 

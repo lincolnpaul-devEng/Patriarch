@@ -151,6 +151,61 @@ class SupabaseSessionStoreTest {
         assertEquals(expiredJwt, SupabaseSessionStore.accessToken())
     }
 
+    @Test
+    fun sessionStore_currentAuthUserIdReadsSessionAndJwtSubFallback() {
+        val jwt = createSampleJwt(3600)
+        SupabaseSessionStore.save(
+            AuthenticatedSessionUser(
+                userId = "uid-account-a",
+                email = "a@campus.ac.ke",
+                fullName = "Account A",
+                avatarUrl = null,
+                accessToken = jwt,
+                refreshToken = "refresh-a"
+            )
+        )
+        assertEquals("uid-account-a", SupabaseSessionStore.currentAuthUserId())
+
+        // When user_id is blank in JSON, fall back to JWT sub claim.
+        SupabaseSessionStore.save(
+            AuthenticatedSessionUser(
+                userId = "",
+                email = "a@campus.ac.ke",
+                fullName = "Account A",
+                avatarUrl = null,
+                accessToken = jwt,
+                refreshToken = "refresh-a"
+            )
+        )
+        assertEquals("test-user-id", SupabaseSessionStore.currentAuthUserId())
+    }
+
+    @Test
+    fun sessionStore_lastActiveAccountBoundaryAndClearAndAwait() = runBlocking {
+        SupabaseSessionStore.setLastActiveAccountId("  account-A@campus.ac.ke  ")
+        assertEquals("account-A@campus.ac.ke", SupabaseSessionStore.getLastActiveAccountId())
+
+        val jwt = createSampleJwt(1800)
+        SupabaseSessionStore.save(
+            AuthenticatedSessionUser(
+                userId = "uid-a",
+                email = "a@campus.ac.ke",
+                fullName = "Account A",
+                avatarUrl = null,
+                accessToken = jwt,
+                refreshToken = "refresh-a"
+            )
+        )
+        assertNotNull(SupabaseSessionStore.session())
+
+        runCatching { SupabaseSessionStore.clearAndAwait() }
+        assertNull(SupabaseSessionStore.session())
+        assertNull(SupabaseSessionStore.accessToken())
+
+        SupabaseSessionStore.setLastActiveAccountId(null)
+        assertNull(SupabaseSessionStore.getLastActiveAccountId())
+    }
+
     /**
      * Minimal in-memory FakeSharedPreferences for hermetic JVM unit testing.
      */

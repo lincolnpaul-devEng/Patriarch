@@ -691,9 +691,18 @@ class StudentProfileRepository(
     }
 
     suspend fun signOut() = withContext(ioDispatcher) {
+        // Wipe Room tables FIRST so downstream observers never see an empty profile
+        // while the previous account's messages/threads are still sitting in SQLite.
+        runCatching {
+            profileDao?.clearProfile()
+        }
+        runCatching {
+            database?.clearAllTables()
+        }
         _isAuthenticatedSession.value = false
         _isGuestSession.value = false
         _knownProfiles.value = emptyMap()
+        _accountStorage.value = AccountStorageUsage.Empty
         _studentProfile.value = StudentProfile(
             studentId = "",
             fullName = "",
@@ -710,9 +719,6 @@ class StudentProfileRepository(
             alternateProfiles = emptyList(),
             onboardingPreferences = OnboardingPreferences()
         )
-        runCatching {
-            profileDao?.clearProfile()
-        }
     }
 
     suspend fun isEmailRegistered(email: String): Boolean = withContext(ioDispatcher) {

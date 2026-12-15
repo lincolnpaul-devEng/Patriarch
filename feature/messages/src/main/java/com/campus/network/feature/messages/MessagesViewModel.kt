@@ -10,6 +10,7 @@ import com.campus.network.core.database.entity.ChatMessageEntity
 import com.campus.network.core.data.CallSignalingRepository
 import com.campus.network.core.data.CampusInboxNotifier
 import com.campus.network.core.data.DirectChatTypingRepository
+import com.campus.network.core.data.ResolvedCampusProfile
 import com.campus.network.core.data.ServerRepository
 import com.campus.network.core.data.StudentProfileRepository
 import com.campus.network.core.data.SupabaseProfileNameResolver
@@ -26,6 +27,7 @@ import com.campus.network.core.model.cleanDisplayName
 import com.campus.network.core.model.cleanProfileDisplayName
 import com.campus.network.core.model.firstName
 import com.campus.network.core.model.initials
+import com.campus.network.core.model.isDirectMessageParticipant
 import com.campus.network.core.model.isRealProfileDisplayName
 import com.campus.network.core.model.stableUserId
 import com.campus.network.core.network.CloudinaryUploader
@@ -34,6 +36,7 @@ import com.campus.network.core.network.RealtimeEventType
 import com.campus.network.core.network.StreamChatEngine
 import com.campus.network.core.network.SupabaseRealtimeClient
 import com.campus.network.core.network.SupabaseSdkClientProvider
+import com.campus.network.core.network.SupabaseSessionStore
 import com.campus.network.core.network.call.CallMediaProvider
 import com.campus.network.core.network.call.CallMediaProviderRegistry
 import com.campus.network.core.ui.notifications.CampusSystemNotificationCenter
@@ -48,6 +51,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -124,7 +128,9 @@ class MessagesViewModel(
     private var dmTypingPollJob: Job? = null
     private var dmTypingHeartbeatJob: Job? = null
     private var activeChannelObservationJob: Job? = null
+    private var allMessagesObservationJob: Job? = null
     private var activeCallSessionId: String? = null
+    private var lastAttemptedCallThread: ConversationThread? = null
     private val seenIncomingSessionIds = mutableSetOf<String>()
     private val seenRemoteMessageIds = mutableSetOf<String>()
     private val _currentProfile = MutableStateFlow<StudentProfile?>(null)
@@ -132,6 +138,77 @@ class MessagesViewModel(
     private val initialThreads = emptyList<ConversationThread>()
 
     private val threadMessagesMap = mutableMapOf<String, List<DirectMessageItem>>()
+    private var lastObservedUserId: String? = null
+    private val sessionGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
+    /**
+     * Deterministic UserSession teardown (WhatsApp / Messenger pattern):
+     * bumps generation fence, stops realtime & pollers, wipes all in-memory state.
+     */
+    fun clearSession() {
+        sessionGeneration.incrementAndGet()
+        inboxPollJob?.cancel()
+        inboxPollJob = null
+        incomingInvitePollJob?.cancel()
+        incomingInvitePollJob = null
+        dmTypingPollJob?.cancel()
+        dmTypingPollJob = null
+        dmTypingHeartbeatJob?.cancel()
+        dmTypingHeartbeatJob = null
+        activeChannelObservationJob?.cancel()
+        activeChannelObservationJob = null
+        allMessagesObservationJob?.cancel()
+        allMessagesObservationJob = null
+        callTimerJob?.cancel()
+        callTimerJob = null
+        callSignalPollJob?.cancel()
+        callSignalPollJob = null
+        realtimeClient.stop()
+        threadMessagesMap.clear()
+        seenRemoteMessageIds.clear()
+        seenIncomingSessionIds.clear()
+        remoteProfileNames.clear()
+        remoteProfileAvatars.clear()
+        lastDmSyncWatermarkMs = 0L
+        activeCallSessionId = null
+        lastAttemptedCallThread = null
+        lastObservedUserId = ""
+        CampusSystemNotificationCenter.activeVisibleThreadId = null
+        _uiState.update {
+            it.copy(
+                threads = emptyList(),
+                selectedThread = null,
+                messages = emptyList(),
+                activeChatTypingLabel = null,
+                callState = null,
+                currentScreen = MessagesScreenMode.THREADS
+            )
+        }
+    }
+
+    private fun activateSessionForUser(userId: String) {
+        val cleanId = userId.trim()
+        if (cleanId.isBlank()) return
+        val gen = sessionGeneration.get()
+        viewModelScope.launch {
+            chatMessageDao?.purgeMessagesNotOwnedBy(cleanId)
+            purgeInvalidDmChannels(cleanId)
+        }
+        allMessagesObservationJob?.cancel()
+        allMessagesObservationJob = viewModelScope.launch {
+            chatMessageDao?.observeAllMessagesForOwner(cleanId)?.collect { allMessages ->
+                if (sessionGeneration.get() == gen &&
+                    resolveCurrentUserId().equals(cleanId, ignoreCase = true)
+                ) {
+                    rebuildThreadsFromLocalMessages(allMessages)
+                }
+            }
+        }
+        realtimeClient.start(listOf("campus_chat_messages", "campus_dm_typing"))
+        startIncomingInvitePoll()
+        startInboxMessagePoll()
+        startDmTypingPresencePoll(focusThreadId = null)
+    }
 
     private val _uiState = MutableStateFlow(
         MessagesUiState(
@@ -187,10 +264,14 @@ class MessagesViewModel(
         val myId = resolveCurrentUserId()
         val normalizedId = normalizePeerUserId(rawPeerId, myId)
 
-        // 1. Check known profiles by normalized ID, email, UUID, or clean name
-        val known = studentProfileRepository.findKnownProfile(normalizedId)
-            ?: studentProfileRepository.findKnownProfile(cleanName)
-            ?: studentProfileRepository.findKnownProfile(rawPeerId)
+        // 1. Check known profiles by stable id. Only fall back to a display-name lookup when no
+        //    id is available — a name can belong to several accounts and would re-route the DM.
+        val known = if (normalizedId.isNotBlank()) {
+            studentProfileRepository.findKnownProfile(normalizedId)
+                ?: studentProfileRepository.findKnownProfile(rawPeerId)
+        } else {
+            studentProfileRepository.findKnownProfile(cleanName)
+        }
 
         if (known != null) {
             val stableId = known.stableUserId().ifBlank { normalizedId }
@@ -271,12 +352,19 @@ class MessagesViewModel(
 
     private fun observeChannelMessages(channelId: String, currentUserId: String) {
         val dao = chatMessageDao ?: return
+        val ownerId = resolveCurrentUserId().ifBlank { currentUserId }.trim()
+        if (ownerId.isBlank()) return
+        val gen = sessionGeneration.get()
         activeChannelObservationJob?.cancel()
         activeChannelObservationJob = viewModelScope.launch {
-            dao.getMessagesForChannel(channelId).collect { entities ->
+            dao.getMessagesForChannelForOwner(ownerId, channelId).collect { entities ->
+                if (sessionGeneration.get() != gen ||
+                    !resolveCurrentUserId().equals(ownerId, ignoreCase = true)
+                ) {
+                    return@collect
+                }
                 if (entities.isNotEmpty()) {
-                    val uid = resolveCurrentUserId().ifBlank { currentUserId }
-                    val mapped = entities.map { e -> mapEntityToMessage(e, uid) }
+                    val mapped = entities.map { e -> mapEntityToMessage(e, ownerId) }
                     threadMessagesMap[channelId] = mapped
                     if (_uiState.value.selectedThread?.id == channelId) {
                         _uiState.update { it.copy(messages = mapped) }
@@ -291,8 +379,33 @@ class MessagesViewModel(
             studentProfileRepository.studentProfile.collect { profile ->
                 _currentProfile.value = profile
                 val currentUserId = profile.stableUserId()
-                // Recompute isMine for in-memory threads when identity becomes available / changes.
-                if (currentUserId.isNotBlank()) {
+                appContext?.let { ctx ->
+                    CampusSystemNotificationCenter.setActiveUserProfile(
+                        context = ctx,
+                        userId = currentUserId.ifBlank { null },
+                        avatarUrl = profile.avatarUrl
+                    )
+                }
+                val previousUserId = lastObservedUserId
+                if (currentUserId.isBlank()) {
+                    if (!previousUserId.isNullOrBlank()) {
+                        clearSession()
+                    }
+                    lastObservedUserId = ""
+                    _uiState.update { current ->
+                        current.copy(
+                            studentProfile = profile,
+                            currentUserNote = profile.statusNote ?: current.currentUserNote
+                        )
+                    }
+                } else {
+                    val isAccountSwitchOrActivation = previousUserId.isNullOrBlank() ||
+                        !previousUserId.equals(currentUserId, ignoreCase = true)
+                    if (isAccountSwitchOrActivation) {
+                        clearSession()
+                        lastObservedUserId = currentUserId
+                        activateSessionForUser(currentUserId)
+                    }
                     registerPushTokenIfPossible(currentUserId)
                     threadMessagesMap.keys.toList().forEach { channelId ->
                         val remapped = threadMessagesMap[channelId]?.map { msg ->
@@ -311,13 +424,6 @@ class MessagesViewModel(
                             } else {
                                 current.messages
                             }
-                        )
-                    }
-                } else {
-                    _uiState.update { current ->
-                        current.copy(
-                            studentProfile = profile,
-                            currentUserNote = profile.statusNote ?: current.currentUserNote
                         )
                     }
                 }
@@ -349,12 +455,11 @@ class MessagesViewModel(
             }
         }
 
-        // Subscribe to Supabase Realtime WebSocket for low-latency DM, receipt & typing delivery
-        realtimeClient.start(listOf("campus_chat_messages", "campus_dm_typing"))
+        // Realtime WebSocket collectors (started per-session in activateSessionForUser)
         viewModelScope.launch {
             var wasConnected = false
             realtimeClient.isConnected.collect { connected ->
-                if (connected && !wasConnected) {
+                if (connected && !wasConnected && resolveCurrentUserId().isNotBlank()) {
                     pollIncomingDirectMessages()
                     _uiState.value.selectedThread?.id?.let { activeId ->
                         syncRemoteMessagesForChannel(activeId)
@@ -365,6 +470,7 @@ class MessagesViewModel(
         }
         viewModelScope.launch {
             realtimeClient.changes.collect { change ->
+                if (resolveCurrentUserId().isBlank()) return@collect
                 when (change.table) {
                     "campus_chat_messages" -> handleRealtimeMessageChange(
                         eventType = change.eventType,
@@ -385,24 +491,6 @@ class MessagesViewModel(
                         }
                     }
                 }
-            }
-        }
-
-        // Poll Supabase for incoming RINGING invites addressed to this user.
-        startIncomingInvitePoll()
-        startInboxMessagePoll()
-        // Hub-level typing poll so thread list shows green "X is typing…"
-        startDmTypingPresencePoll(focusThreadId = null)
-
-        // Drop legacy bogus DM rows (e.g. thread_general from channel-id leaks)
-        viewModelScope.launch {
-            purgeInvalidDmChannels()
-        }
-
-        // Rebuild thread list + real unread counts from local Room cache
-        viewModelScope.launch {
-            chatMessageDao?.observeAllMessages()?.collect { allMessages ->
-                rebuildThreadsFromLocalMessages(allMessages)
             }
         }
 
@@ -438,9 +526,13 @@ class MessagesViewModel(
         return false
     }
 
-    private suspend fun purgeInvalidDmChannels() {
+    private suspend fun purgeInvalidDmChannels(ownerUserId: String) {
         val dao = chatMessageDao ?: return
-        val ids = runCatching { dao.getDistinctChannelIds() }.getOrDefault(emptyList())
+        val ids = if (ownerUserId.isNotBlank()) {
+            runCatching { dao.getDistinctChannelIdsForOwner(ownerUserId) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
         ids.filter { isInvalidDmThreadId(it) }.forEach { badId ->
             runCatching { dao.clearChannelMessages(badId) }
             threadMessagesMap.remove(badId)
@@ -456,16 +548,48 @@ class MessagesViewModel(
     }
 
     private fun rebuildThreadsFromLocalMessages(allMessages: List<ChatMessageEntity>) {
-        if (allMessages.isEmpty()) {
+        val currentUserId = resolveCurrentUserId()
+        if (currentUserId.isBlank()) {
             _uiState.update { state ->
-                state.copy(threads = state.threads.filterNot { isInvalidDmThreadId(it.id) })
+                state.copy(
+                    threads = emptyList(),
+                    selectedThread = null,
+                    messages = emptyList(),
+                    currentScreen = MessagesScreenMode.THREADS
+                )
             }
             return
         }
-        val currentUserId = resolveCurrentUserId()
-        val byChannel = allMessages
-            .filterNot { isInvalidDmThreadId(it.channelId) }
-            .groupBy { it.channelId }
+        val scopedMessages = allMessages
+            .filter { msg ->
+                msg.ownerUserId.equals(currentUserId, ignoreCase = true) &&
+                    !isInvalidDmThreadId(msg.channelId) &&
+                    if (msg.channelId.startsWith("dm_", ignoreCase = true)) {
+                        isDirectMessageParticipant(msg.channelId, currentUserId)
+                    } else {
+                        msg.senderId.equals(currentUserId, ignoreCase = true)
+                    }
+            }
+        if (scopedMessages.isEmpty()) {
+            _uiState.update { state ->
+                val kept = state.threads.filter {
+                    !isInvalidDmThreadId(it.id) && isDirectMessageParticipant(it.id, currentUserId)
+                }
+                val selected = state.selectedThread?.takeIf { sel -> kept.any { it.id == sel.id } }
+                state.copy(
+                    threads = kept,
+                    selectedThread = selected,
+                    messages = if (selected == null) emptyList() else state.messages,
+                    currentScreen = if (selected == null && state.currentScreen == MessagesScreenMode.CHAT) {
+                        MessagesScreenMode.THREADS
+                    } else {
+                        state.currentScreen
+                    }
+                )
+            }
+            return
+        }
+        val byChannel = scopedMessages.groupBy { it.channelId }
         val existingById = _uiState.value.threads.associateBy { it.id }
         val rebuilt = byChannel.mapNotNull { (channelId, msgs) ->
             val ordered = msgs.sortedBy { it.timestampEpochMs }
@@ -480,7 +604,9 @@ class MessagesViewModel(
                     !msg.senderId.equals(currentUserId, ignoreCase = true)
             }
             val prior = existingById[channelId]
-            val peerUserId = peerMsg?.senderId?.takeIf { it.isNotBlank() } ?: prior?.peerUserId.orEmpty()
+            val peerUserId = com.campus.network.core.model.directMessagePeerId(channelId, currentUserId)
+                ?: peerMsg?.senderId?.takeIf { it.isNotBlank() }
+                ?: prior?.peerUserId.orEmpty()
             val resolvedName = profileNameFor(peerUserId)
                 ?: peerMsg?.senderName?.takeIf(String::isRealProfileDisplayName)
                 ?: prior?.peerName?.takeIf(String::isRealProfileDisplayName)
@@ -524,7 +650,10 @@ class MessagesViewModel(
         // Keep any in-memory threads that have no local messages yet (freshly opened)
         val rebuiltIds = rebuilt.map { it.id }.toSet()
         val extras = _uiState.value.threads.mapNotNull { thread ->
-            if (thread.id in rebuiltIds || isInvalidDmThreadId(thread.id)) {
+            if (thread.id in rebuiltIds ||
+                isInvalidDmThreadId(thread.id) ||
+                !isDirectMessageParticipant(thread.id, currentUserId)
+            ) {
                 null
             } else {
                 profileNameFor(thread.peerUserId)?.let { name ->
@@ -549,8 +678,9 @@ class MessagesViewModel(
                 ?: profileAvatarFor(canonicalName)
                 ?: thread.avatarUrl
 
-            val key = canonicalName.lowercase().takeIf { it.isNotBlank() && it != "campus peer" }
-                ?: canonicalId.lowercase().takeIf { it.isNotBlank() }
+            // Key by stable account id. Display names are NOT unique (two "Mike"s are different
+            // people) — merging by name routed messages into the wrong conversation.
+            val key = canonicalId.lowercase().takeIf { it.isNotBlank() }
                 ?: thread.id
             if (seenPeers.add(key)) {
                 deduplicated.add(
@@ -562,9 +692,7 @@ class MessagesViewModel(
                 )
             } else {
                 val idx = deduplicated.indexOfFirst {
-                    val itClean = cleanDisplayName(it.peerName).lowercase()
-                    (itClean.isNotBlank() && itClean == canonicalName.lowercase()) ||
-                        (it.peerUserId.isNotBlank() && it.peerUserId.equals(canonicalId, ignoreCase = true)) ||
+                    (it.peerUserId.isNotBlank() && it.peerUserId.equals(canonicalId, ignoreCase = true)) ||
                         (it.peerUserId.isNotBlank() && it.peerUserId.equals(thread.peerUserId, ignoreCase = true))
                 }
                 if (idx >= 0) {
@@ -667,15 +795,20 @@ class MessagesViewModel(
         val row = recordJson?.let {
             runCatching { realtimeJson.decodeFromString(DirectChatMessageRow.serializer(), it) }.getOrNull()
         } ?: return
+        val gen = sessionGeneration.get()
         ingestRemoteDirectMessage(
             obj = row,
-            isUpdateEvent = eventType == RealtimeEventType.UPDATE
+            isUpdateEvent = eventType == RealtimeEventType.UPDATE,
+            expectedGeneration = gen
         )
     }
 
     private suspend fun pollIncomingDirectMessages() {
+        val gen = sessionGeneration.get()
         val me = resolveCurrentUserId()
         if (me.isBlank()) return
+        SupabaseSdkClientProvider.ensureSessionLoaded()
+        if (SupabaseSessionStore.accessToken() == null) return
         val watermark = lastDmSyncWatermarkMs
         val list = runCatching {
             supabase.from("campus_chat_messages").select {
@@ -688,13 +821,21 @@ class MessagesViewModel(
                 limit(50)
             }.decodeList<DirectChatMessageRow>()
         }.getOrNull() ?: return
+        if (sessionGeneration.get() != gen || !resolveCurrentUserId().equals(me, ignoreCase = true)) return
         if (list.isEmpty()) return
 
         val senderIds = list.map { it.sender_id }.filter { it.isNotBlank() }
-        val profileNames = runCatching { resolveProfileNames(senderIds) }.getOrDefault(emptyMap())
+        val exactProfiles = runCatching { profileNameResolver.resolveByExactUserIds(senderIds) }.getOrDefault(emptyMap())
+        val profileNames = if (exactProfiles.isNotEmpty()) {
+            exactProfiles.mapValues { it.value.name }
+        } else {
+            runCatching { resolveProfileNames(senderIds) }.getOrDefault(emptyMap())
+        }
+        if (sessionGeneration.get() != gen || !resolveCurrentUserId().equals(me, ignoreCase = true)) return
         val channelsNeedingDeliveryAck = mutableSetOf<String>()
 
         for (obj in list.reversed()) {
+            if (sessionGeneration.get() != gen) return
             if (obj.timestamp_epoch_ms > lastDmSyncWatermarkMs) {
                 lastDmSyncWatermarkMs = obj.timestamp_epoch_ms
             }
@@ -702,13 +843,16 @@ class MessagesViewModel(
                 obj = obj,
                 isUpdateEvent = obj.id in seenRemoteMessageIds,
                 preResolvedNames = profileNames,
-                deferDeliveryAck = true
+                preResolvedExactProfiles = exactProfiles,
+                deferDeliveryAck = true,
+                expectedGeneration = gen
             )
             if (deliveredChannel != null) {
                 channelsNeedingDeliveryAck.add(deliveredChannel)
             }
         }
         for (channelId in channelsNeedingDeliveryAck) {
+            if (sessionGeneration.get() != gen) return
             markChannelDelivered(channelId)
         }
     }
@@ -721,8 +865,11 @@ class MessagesViewModel(
         obj: DirectChatMessageRow,
         isUpdateEvent: Boolean,
         preResolvedNames: Map<String, String>? = null,
-        deferDeliveryAck: Boolean = false
+        preResolvedExactProfiles: Map<String, ResolvedCampusProfile>? = null,
+        deferDeliveryAck: Boolean = false,
+        expectedGeneration: Long = sessionGeneration.get()
     ): String? {
+        if (sessionGeneration.get() != expectedGeneration) return null
         val me = resolveCurrentUserId()
         if (me.isBlank()) return null
         val id = obj.id
@@ -731,9 +878,15 @@ class MessagesViewModel(
 
         val isKnownThread = _uiState.value.threads.any { it.id == channelId } ||
             threadMessagesMap.containsKey(channelId)
-        val isMyDm = channelId.contains(me, ignoreCase = true)
+        val isMyDm = com.campus.network.core.model.isDirectMessageParticipant(channelId, me)
         val isSenderMe = obj.sender_id.equals(me, ignoreCase = true)
-        if (!isKnownThread && !isMyDm && !isSenderMe) return null
+        // Only ingest rows where I am an exact participant. A thread being "known" is not
+        // enough: it may have been polluted by a previously leaked row.
+        if (channelId.startsWith("dm_", ignoreCase = true)) {
+            if (!isMyDm && !isSenderMe) return null
+        } else if (!isKnownThread && !isSenderMe) {
+            return null
+        }
 
         val activeThreadId = _uiState.value.selectedThread?.id
         val viewingChat = _uiState.value.currentScreen == MessagesScreenMode.CHAT
@@ -776,6 +929,9 @@ class MessagesViewModel(
             )
         val isDeliveredEffective = obj.is_delivered || (!isMine)
         val isReadEffective = viewingThis || obj.is_read
+        if (sessionGeneration.get() != expectedGeneration || !resolveCurrentUserId().equals(me, ignoreCase = true)) {
+            return null
+        }
         val entity = ChatMessageEntity(
             id = id,
             channelId = channelId,
@@ -789,7 +945,8 @@ class MessagesViewModel(
             replyToText = obj.reply_to_text?.takeIf { it.isNotBlank() },
             isMine = isMine,
             isDelivered = isDeliveredEffective,
-            isRead = isReadEffective
+            isRead = isReadEffective,
+            ownerUserId = me
         )
         chatMessageDao?.insertMessage(entity)
 
@@ -810,12 +967,33 @@ class MessagesViewModel(
             return null
         }
         if (!isMine && !obj.is_read && senderName.isNotBlank()) {
+            val cleanSenderId = senderId.trim()
+            val exactSenderProfile = if (cleanSenderId.isNotBlank()) {
+                preResolvedExactProfiles?.get(cleanSenderId.lowercase())
+                    ?: runCatching {
+                        profileNameResolver.resolveByExactUserIds(listOf(cleanSenderId))[cleanSenderId.lowercase()]
+                    }.getOrNull()
+            } else {
+                null
+            }
+            val senderAvatarUrl = if (exactSenderProfile != null) {
+                exactSenderProfile.avatarUrl
+            } else if (cleanSenderId.isNotBlank()) {
+                studentProfileRepository.knownProfiles.value.values.firstOrNull {
+                    it.stableUserId().equals(cleanSenderId, ignoreCase = true) ||
+                        it.universityEmail.equals(cleanSenderId, ignoreCase = true)
+                }?.avatarUrl
+            } else {
+                null
+            }
             appContext?.let { ctx ->
                 CampusSystemNotificationCenter.showDirectMessageNotification(
                     context = ctx,
                     threadId = channelId,
                     senderName = senderName,
-                    messageText = obj.text.ifBlank { "Sent you a message" }
+                    messageText = obj.text.ifBlank { "Sent you a message" },
+                    senderUserId = cleanSenderId,
+                    senderAvatarUrl = senderAvatarUrl
                 )
             }
         }
@@ -839,9 +1017,7 @@ class MessagesViewModel(
         if (id.isBlank()) return ""
         if (id.startsWith("dm_")) {
             val without = id.removePrefix("dm_")
-            if (myUserId.isNotBlank() && without.contains(myUserId, ignoreCase = true)) {
-                return without.replace(myUserId, "", ignoreCase = true).trim('_')
-            }
+            com.campus.network.core.model.directMessagePeerId(id, myUserId)?.let { return it }
             val parts = without.split("_").filter { it.isNotBlank() }
             if (parts.size >= 2) {
                 return if (myUserId.isNotBlank() && parts[0].equals(myUserId, ignoreCase = true)) parts[1] else parts[0]
@@ -870,10 +1046,7 @@ class MessagesViewModel(
         if (thread.peerUserId.isNotBlank()) return thread.peerUserId
         val id = thread.id.trim()
         if (id.startsWith("dm_") && myUserId.isNotBlank()) {
-            val without = id.removePrefix("dm_")
-            if (without.contains(myUserId, ignoreCase = true)) {
-                return without.replace(myUserId, "", ignoreCase = true).trim('_')
-            }
+            com.campus.network.core.model.directMessagePeerId(id, myUserId)?.let { return it }
         }
         return thread.peerHandle.removePrefix("@").ifBlank { id.removePrefix("thread_") }
     }
@@ -894,12 +1067,12 @@ class MessagesViewModel(
 
         val currentUserId = resolveCurrentUserId()
 
+        // Match strictly by channel / account id. Never by display name: names are not unique.
         val existing = _uiState.value.threads.find {
             it.id == threadId || it.id == event.peerId ||
                 it.id == "thread_${event.peerId}" ||
-                it.peerUserId.equals(safePeerUserId, ignoreCase = true) ||
-                it.peerUserId.equals(peerUserId, ignoreCase = true) ||
-                (safePeerName != "Campus Peer" && it.peerName.cleanProfileDisplayName().equals(safePeerName, ignoreCase = true))
+                (safePeerUserId.isNotBlank() && it.peerUserId.equals(safePeerUserId, ignoreCase = true)) ||
+                (peerUserId.isNotBlank() && it.peerUserId.equals(peerUserId, ignoreCase = true))
         }
         if (existing != null) {
             val canonicalThread = existing.copy(
@@ -917,8 +1090,7 @@ class MessagesViewModel(
                         if (thread.id == canonicalThread.id) {
                             canonicalThread
                         } else if (
-                            (safePeerUserId.isNotBlank() && thread.peerUserId.equals(safePeerUserId, ignoreCase = true)) ||
-                            (safePeerName != "Campus Peer" && thread.peerName.cleanProfileDisplayName().equals(safePeerName, ignoreCase = true))
+                            safePeerUserId.isNotBlank() && thread.peerUserId.equals(safePeerUserId, ignoreCase = true)
                         ) {
                             null
                         } else {
@@ -967,8 +1139,7 @@ class MessagesViewModel(
                 selectedThread = newThread,
                 threads = listOf(newThread) + it.threads.filterNot { thread ->
                     thread.id == threadId ||
-                        (safePeerUserId.isNotBlank() && thread.peerUserId.equals(safePeerUserId, ignoreCase = true)) ||
-                        (safePeerName != "Campus Peer" && thread.peerName.cleanProfileDisplayName().equals(safePeerName, ignoreCase = true))
+                        (safePeerUserId.isNotBlank() && thread.peerUserId.equals(safePeerUserId, ignoreCase = true))
                 },
                 messages = messages,
                 activeChatTypingLabel = null
@@ -1009,7 +1180,7 @@ class MessagesViewModel(
 
         _uiState.update { state ->
             val updatedThreads = state.threads.map { t ->
-                if (t.id == threadId || t.peerName.equals(peerName, ignoreCase = true)) {
+                if (t.id == threadId) {
                     t.copy(
                         lastMessage = "You: $cleanText",
                         lastTimestamp = "Just now",
@@ -1039,7 +1210,8 @@ class MessagesViewModel(
                 isDelivered = false,
                 isRead = false,
                 syncStatus = SyncStatus.PENDING.name,
-                syncId = java.util.UUID.randomUUID().toString()
+                syncId = java.util.UUID.randomUUID().toString(),
+                ownerUserId = authorId
             )
             viewModelScope.launch {
                 chatMessageDao?.insertMessage(entity)
@@ -1125,9 +1297,7 @@ class MessagesViewModel(
                         val cleanResolved = cleanDisplayName(resolvedName)
                         _uiState.update { state ->
                             val updatedThreads = state.threads.map { t ->
-                                if (t.id == threadId || t.peerUserId.equals(targetPeerId, ignoreCase = true) ||
-                                    t.peerName.cleanProfileDisplayName().equals(cleanResolved, ignoreCase = true)
-                                ) {
+                                if (t.id == threadId || t.peerUserId.equals(targetPeerId, ignoreCase = true)) {
                                     t.copy(
                                         peerName = cleanResolved,
                                         avatarUrl = resolvedAvatar ?: t.avatarUrl
@@ -1135,8 +1305,7 @@ class MessagesViewModel(
                                 } else t
                             }
                             val updatedSelected = if (state.selectedThread?.id == threadId ||
-                                state.selectedThread?.peerUserId.equals(targetPeerId, ignoreCase = true) ||
-                                state.selectedThread?.peerName?.cleanProfileDisplayName().equals(cleanResolved, ignoreCase = true)
+                                state.selectedThread?.peerUserId.equals(targetPeerId, ignoreCase = true)
                             ) {
                                 state.selectedThread?.copy(
                                     peerName = cleanResolved,
@@ -1242,7 +1411,8 @@ class MessagesViewModel(
                     isDelivered = false,
                     isRead = false,
                     syncStatus = SyncStatus.PENDING.name,
-                    syncId = java.util.UUID.randomUUID().toString()
+                    syncId = java.util.UUID.randomUUID().toString(),
+                    ownerUserId = authorId
                 )
 
                 viewModelScope.launch {
@@ -1450,6 +1620,14 @@ class MessagesViewModel(
                 stopCall(remoteNotify = true)
             }
 
+            is MessagesEvent.RetryCall -> {
+                val targetThread = lastAttemptedCallThread ?: _uiState.value.selectedThread
+                val targetType = _uiState.value.callState?.callType ?: CallType.AUDIO
+                if (targetThread != null) {
+                    startCall(targetThread, targetType)
+                }
+            }
+
             is MessagesEvent.ToggleMute -> {
                 val nextMuted = !(_uiState.value.callState?.isMuted ?: false)
                 viewModelScope.launch {
@@ -1500,13 +1678,23 @@ class MessagesViewModel(
 
             is MessagesEvent.PresentIncomingCall -> {
                 viewModelScope.launch {
-                    val peerName = resolveProfileNames(listOf(event.peerId))[event.peerId.lowercase()]
+                    val cleanPeerId = event.peerId.trim()
+                    val exactCaller = if (cleanPeerId.isNotBlank()) {
+                        runCatching {
+                            profileNameResolver.resolveByExactUserIds(listOf(cleanPeerId))[cleanPeerId.lowercase()]
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
+                    val peerName = exactCaller?.name
+                        ?: resolveProfileNames(listOf(event.peerId))[event.peerId.lowercase()]
                     if (peerName != null) {
                         presentIncomingCall(
                             sessionId = event.sessionId,
                             peerId = event.peerId,
                             peerName = peerName,
-                            isVideo = event.isVideo
+                            isVideo = event.isVideo,
+                            peerAvatarUrl = exactCaller?.avatarUrl
                         )
                     }
                 }
@@ -1739,7 +1927,8 @@ class MessagesViewModel(
                             isDelivered = false,
                             isRead = false,
                             syncStatus = SyncStatus.PENDING.name,
-                            syncId = java.util.UUID.randomUUID().toString()
+                            syncId = java.util.UUID.randomUUID().toString(),
+                            ownerUserId = broadcastAuthorId
                         )
                         viewModelScope.launch {
                             chatMessageDao?.insertMessage(entity)
@@ -1781,7 +1970,24 @@ class MessagesViewModel(
         }
     }
 
+    private fun friendlyCallFailureMessage(err: Throwable): String {
+        val raw = err.message?.trim().orEmpty().lowercase()
+        return when {
+            raw.contains("unknownhost") ||
+                raw.contains("unable to resolve") ||
+                raw.contains("connect") ||
+                raw.contains("timeout") ||
+                raw.contains("network") ||
+                raw.contains("socket") ||
+                raw.contains("eof") ->
+                "No internet connection. Please check your network and try again."
+            else ->
+                "Could not connect the call. Please try again."
+        }
+    }
+
     private fun startCall(thread: ConversationThread, type: CallType) {
+        lastAttemptedCallThread = thread
         val callerId = resolveCurrentUserId()
         if (callerId.isBlank()) {
             Log.w(TAG, "Cannot start call without stable user id")
@@ -1869,7 +2075,7 @@ class MessagesViewModel(
                     state.copy(
                         callState = state.callState?.copy(
                             status = CallStatus.FAILED,
-                            connectionState = err.message ?: "Signaling failed"
+                            connectionState = friendlyCallFailureMessage(err)
                         )
                     )
                 }
@@ -1893,6 +2099,8 @@ class MessagesViewModel(
     }
 
     private fun resolveCalleeId(thread: ConversationThread): String {
+        val explicitPeerId = thread.peerUserId.trim()
+        if (explicitPeerId.isNotBlank()) return explicitPeerId
         val myId = resolveCurrentUserId().lowercase()
         val id = thread.id.trim()
         if (id.startsWith("dm_")) {
@@ -1900,13 +2108,9 @@ class MessagesViewModel(
             // dm_{a}_{b} where a/b are sorted stable ids (may contain underscores — take remaining)
             // Our channel format is dm_${min}_${max} with sorted full ids joined by single underscore
             // between two ids. Safer: strip known self id from channel.
-            val withoutPrefix = id.removePrefix("dm_")
-            if (myId.isNotBlank() && withoutPrefix.contains(myId)) {
-                val other = withoutPrefix
-                    .replace(myId, "")
-                    .trim('_')
-                if (other.isNotBlank()) return other
-            }
+            com.campus.network.core.model.directMessagePeerId(id, myId)
+                ?.takeIf { it.isNotBlank() }
+                ?.let { return it }
         }
         // Marketplace / legacy threads may use peer handle as id — still signal with that key.
         return id.removePrefix("thread_").ifBlank { thread.peerHandle.removePrefix("@") }
@@ -1916,7 +2120,8 @@ class MessagesViewModel(
         sessionId: String,
         peerId: String,
         peerName: String,
-        isVideo: Boolean
+        isVideo: Boolean,
+        peerAvatarUrl: String? = null
     ) {
         if (_uiState.value.callState != null &&
             _uiState.value.callState?.callSessionId == sessionId &&
@@ -1970,7 +2175,8 @@ class MessagesViewModel(
                 callerName = peerName,
                 callerRoleOrHandle = "Campus call",
                 isVideoCall = isVideo,
-                callSessionId = sessionId
+                callSessionId = sessionId,
+                callerAvatarUrl = peerAvatarUrl
             )
         }
     }
@@ -2001,7 +2207,7 @@ class MessagesViewModel(
                         connectionState = if (callMediaProvider.isConfigured) {
                             "Connected • ${callMediaProvider.displayName}"
                         } else {
-                            "Connected • signaling (plug CallMediaProvider for peer A/V)"
+                            "Connected"
                         }
                     )
                 )
@@ -2045,7 +2251,7 @@ class MessagesViewModel(
                                     connectionState = if (callMediaProvider.isConfigured) {
                                         "Connected • ${callMediaProvider.displayName}"
                                     } else {
-                                        "Connected • signaling (plug CallMediaProvider for peer A/V)"
+                                        "Connected"
                                     }
                                 )
                             )
@@ -2087,13 +2293,23 @@ class MessagesViewModel(
                 val ringing = callSignalingRepository.fetchIncomingRinging(me)
                 val invite = ringing.firstOrNull { it.id !in seenIncomingSessionIds } ?: continue
                 seenIncomingSessionIds.add(invite.id)
-                val callerName = resolveProfileNames(listOf(invite.callerId))[invite.callerId.lowercase()]
+                val cleanCallerId = invite.callerId.trim()
+                val exactCaller = if (cleanCallerId.isNotBlank()) {
+                    runCatching {
+                        profileNameResolver.resolveByExactUserIds(listOf(cleanCallerId))[cleanCallerId.lowercase()]
+                    }.getOrNull()
+                } else {
+                    null
+                }
+                val callerName = exactCaller?.name
+                    ?: resolveProfileNames(listOf(invite.callerId))[invite.callerId.lowercase()]
                     ?: continue
                 presentIncomingCall(
                     sessionId = invite.id,
                     peerId = invite.callerId,
                     peerName = callerName,
-                    isVideo = invite.mediaKind == CallMediaKind.VIDEO
+                    isVideo = invite.mediaKind == CallMediaKind.VIDEO,
+                    peerAvatarUrl = exactCaller?.avatarUrl
                 )
             }
         }
@@ -2170,6 +2386,14 @@ class MessagesViewModel(
     }
 
     private suspend fun syncRemoteMessagesForChannel(channelId: String) {
+        val gen = sessionGeneration.get()
+        val currentUserId = resolveCurrentUserId()
+        if (currentUserId.isBlank()) return
+        if (channelId.startsWith("dm_", ignoreCase = true) &&
+            !isDirectMessageParticipant(channelId, currentUserId)
+        ) {
+            return
+        }
         val rawList = runCatching {
             supabase.from("campus_chat_messages").select {
                 filter {
@@ -2181,13 +2405,22 @@ class MessagesViewModel(
         }.onFailure {
             Log.w(TAG, "syncRemoteMessagesForChannel fetch error: ${it.message}", it)
         }.getOrNull() ?: return
+        if (sessionGeneration.get() != gen ||
+            !resolveCurrentUserId().equals(currentUserId, ignoreCase = true)
+        ) {
+            return
+        }
         if (rawList.isEmpty()) return
 
         val list = rawList.reversed()
-        val currentUserId = resolveCurrentUserId()
         val senderIds = list.map { it.sender_id }
         val profileNames = runCatching { resolveProfileNames(senderIds) }
             .getOrDefault(emptyMap())
+        if (sessionGeneration.get() != gen ||
+            !resolveCurrentUserId().equals(currentUserId, ignoreCase = true)
+        ) {
+            return
+        }
         val entities = mutableListOf<ChatMessageEntity>()
         val reactionsById = mutableMapOf<String, String?>()
         var hasIncomingUndelivered = false
@@ -2219,9 +2452,15 @@ class MessagesViewModel(
                     replyToText = obj.reply_to_text?.takeIf { it.isNotBlank() },
                     isMine = isMine,
                     isDelivered = obj.is_delivered || !isMine,
-                    isRead = obj.is_read || (viewingThis && !isMine)
+                    isRead = obj.is_read || (viewingThis && !isMine),
+                    ownerUserId = currentUserId
                 )
             )
+        }
+        if (sessionGeneration.get() != gen ||
+            !resolveCurrentUserId().equals(currentUserId, ignoreCase = true)
+        ) {
+            return
         }
         chatMessageDao?.let { dao ->
             entities.forEach { dao.insertMessage(it) }
@@ -2246,9 +2485,15 @@ class MessagesViewModel(
             Log.e(TAG, "flushPendingMessages skipped — chatMessageDao not wired")
             return
         }
+        val gen = sessionGeneration.get()
+        val me = resolveCurrentUserId()
+        if (me.isBlank()) return
         viewModelScope.launch {
-            val pending = runCatching { dao.getPendingMessages() }.getOrDefault(emptyList())
+            val pending = runCatching { dao.getPendingMessagesForOwner(me) }.getOrDefault(emptyList())
             for (msg in pending) {
+                if (sessionGeneration.get() != gen || !resolveCurrentUserId().equals(me, ignoreCase = true)) {
+                    break
+                }
                 // Mandatory remote upsert; stays pending until Supabase accepts it.
                 dispatchMessageToRemote(msg)
             }

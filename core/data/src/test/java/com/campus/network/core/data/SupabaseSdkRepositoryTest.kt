@@ -29,6 +29,7 @@ import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -361,6 +362,91 @@ class SupabaseSdkRepositoryTest {
         assertTrue(result.isNotEmpty())
         val anyHasAvatar = result.values.any { it.avatarUrl != null }
         assertTrue("At least one profile should have an avatar URL", anyHasAvatar)
+    }
+
+    @Test
+    fun `resolveByExactUserIds returns exact user avatar and never matches by full_name`() = runBlocking {
+        var capturedQuery = ""
+        val engine = MockEngine { request ->
+            capturedQuery = request.url.encodedQuery
+            respond(
+                content = campusProfilesJson,
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+            )
+        }
+        val client = createSupabaseClient(
+            supabaseUrl = "https://test.supabase.co",
+            supabaseKey = "test-anon-key"
+        ) {
+            httpEngine = engine
+            install(Auth) {
+                sessionManager = MemorySessionManager()
+                codeVerifierCache = MemoryCodeVerifierCache()
+                enableLifecycleCallbacks = false
+            }
+            install(Postgrest) {
+                serializer = KotlinXSerializer(Json {
+                    ignoreUnknownKeys = true
+                    isLenient = true
+                    coerceInputValues = true
+                })
+            }
+        }
+        val resolver = SupabaseProfileNameResolver(client)
+
+        val result = resolver.resolveByExactUserIds(listOf("STD-3880914068"))
+
+        assertFalse("Query must never filter by full_name", capturedQuery.contains("full_name.eq."))
+        assertEquals(
+            "https://res.cloudinary.com/dpupj8sr0/image/upload/v1792448134/vjbugqvjgwu3vxrqgbjv.jpg",
+            result["std-3880914068"]?.avatarUrl
+        )
+        assertNull("Other user with same display name must not be returned", result["maujihtech@gmail.com"])
+        assertNull("Result must never be indexed by display name", result["lincoln paul"])
+
+        val byDisplayNameOnly = resolver.resolveByExactUserIds(listOf("Lincoln Paul"))
+        assertTrue("Display name alone must resolve nothing", byDisplayNameOnly.isEmpty())
+    }
+
+    @Test
+    fun `resolveByExactUserIds keeps null or preset avatars isolated from another user's photo`() = runBlocking {
+        val mixedProfilesJson = """
+            [
+              {
+                "id": "11111111-1111-1111-1111-111111111111",
+                "user_id": "11111111-1111-1111-1111-111111111111",
+                "student_id": "STD-100",
+                "full_name": "Lincoln Paul",
+                "university_email": "lincoln1@ku.ac.ke",
+                "avatar_url": "https://res.cloudinary.com/demo/image/upload/lincoln1.jpg"
+              },
+              {
+                "id": "22222222-2222-2222-2222-222222222222",
+                "user_id": "22222222-2222-2222-2222-222222222222",
+                "student_id": "STD-200",
+                "full_name": "Lincoln Paul",
+                "university_email": "lincoln2@ku.ac.ke",
+                "avatar_url": "avatar_default"
+              },
+              {
+                "id": "33333333-3333-3333-3333-333333333333",
+                "user_id": "33333333-3333-3333-3333-333333333333",
+                "student_id": "STD-300",
+                "full_name": "Lincoln Paul",
+                "university_email": "lincoln3@ku.ac.ke",
+                "avatar_url": null
+              }
+            ]
+        """.trimIndent()
+        val client = buildMockClient(mixedProfilesJson)
+        val resolver = SupabaseProfileNameResolver(client)
+
+        val result = resolver.resolveByExactUserIds(listOf("STD-100", "STD-200", "STD-300"))
+
+        assertEquals("https://res.cloudinary.com/demo/image/upload/lincoln1.jpg", result["std-100"]?.avatarUrl)
+        assertNull("Preset avatar_ string must normalize to null", result["std-200"]?.avatarUrl)
+        assertNull("Missing avatar_url must remain null", result["std-300"]?.avatarUrl)
     }
 
     // ══════════════════════════════════════════════════════════════════════

@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
@@ -15,6 +17,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.Build
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.campus.network.core.model.isRealProfileDisplayName
@@ -22,13 +25,21 @@ import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.IconCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 enum class CampusPushType {
     DIRECT_MESSAGE,
@@ -124,11 +135,18 @@ object CampusSystemNotificationCenter {
 
     private const val GROUP_KEY_MESSAGES = "com.campus.network.GROUP_DIRECT_MESSAGES"
     private const val MESSAGE_GROUP_SUMMARY_ID = 1000
+    private const val AVATAR_SIZE_PX = 144
+    private const val MAX_AVATAR_BYTES = 8L * 1024L * 1024L
 
     private const val PREFS_NAME = "campus_notification_prefs"
     private const val KEY_PUSH_ENABLED = "push_notifications_enabled"
     private const val KEY_FCM_TOKEN = "fcm_registration_token"
     private const val KEY_ACTIVE_USER_ID = "active_user_id_for_inbox"
+
+    private data class ThreadPeerAvatar(
+        val userId: String,
+        val avatarUrl: String?
+    )
 
     /**
      * Tracks the threadId of the Direct Chat currently open and visible on screen.
@@ -146,7 +164,26 @@ object CampusSystemNotificationCenter {
 
     private val threadHistories = ConcurrentHashMap<String, MutableList<QueuedNotificationBubble>>()
     private val threadSenderNames = ConcurrentHashMap<String, String>()
+    private val threadPeerAvatars = ConcurrentHashMap<String, ThreadPeerAvatar>()
     private val pendingInlineReplies = ConcurrentHashMap<String, MutableList<CampusInlineReplyEvent>>()
+    private val sessionGeneration = AtomicLong(0L)
+
+    @Volatile
+    private var activeUserIdMemory: String? = null
+
+    @Volatile
+    private var activeUserAvatarUrl: String? = null
+
+    private val notificationIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val avatarHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(6, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
 
     /**
      * In-memory LruCaches for notification avatar and banner bitmaps so repeated messages
@@ -257,10 +294,37 @@ object CampusSystemNotificationCenter {
     }
 
     fun setActiveUserId(context: Context, userId: String?) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_ACTIVE_USER_ID, userId?.trim().orEmpty())
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val newId = userId?.trim().orEmpty()
+        val previousId = activeUserIdMemory
+            ?: prefs.getString(KEY_ACTIVE_USER_ID, null)?.trim().orEmpty()
+        if (newId.isBlank() || !newId.equals(previousId, ignoreCase = true)) {
+            sessionGeneration.incrementAndGet()
+            threadHistories.clear()
+            threadSenderNames.clear()
+            threadPeerAvatars.clear()
+            activeUserAvatarUrl = null
+            synchronized(avatarBitmapCache) {
+                avatarBitmapCache.evictAll()
+            }
+        }
+        activeUserIdMemory = newId.ifBlank { null }
+        prefs.edit()
+            .putString(KEY_ACTIVE_USER_ID, newId)
             .apply()
+    }
+
+    fun setActiveUserProfile(context: Context, userId: String?, avatarUrl: String?) {
+        setActiveUserId(context, userId)
+        if (!activeUserIdMemory.isNullOrBlank()) {
+            activeUserAvatarUrl = sanitizeHttpAvatarUrl(avatarUrl)
+        }
+    }
+
+    fun cancelAllUserNotifications(context: Context) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancelAll()
+        }
     }
 
     fun getActiveUserId(context: Context): String? {
@@ -295,7 +359,9 @@ object CampusSystemNotificationCenter {
         messageText: String,
         conversationTitle: String? = null,
         avatarColorArgb: Int = 0xFF014784.toInt(),
-        isSilentUpdate: Boolean = false
+        isSilentUpdate: Boolean = false,
+        senderUserId: String = "",
+        senderAvatarUrl: String? = null
     ) {
         if (!canPostNotifications(context) || !senderName.isRealProfileDisplayName()) return
         // Suppress duplicate heads-up notification if the user is actively viewing this exact chat thread
@@ -304,10 +370,20 @@ object CampusSystemNotificationCenter {
         ensureChannelsCreated(context)
 
         val notificationId = threadId.hashCode().let { if (it < 0) -it else it } + 1001
+        val cleanSenderId = senderUserId.trim()
+        val cleanAvatarUrl = sanitizeHttpAvatarUrl(senderAvatarUrl)
+        if (cleanSenderId.isNotBlank()) {
+            threadPeerAvatars[threadId] = ThreadPeerAvatar(
+                userId = cleanSenderId,
+                avatarUrl = cleanAvatarUrl
+            )
+        } else {
+            threadPeerAvatars.remove(threadId)
+        }
         threadSenderNames[threadId] = senderName
 
         val history = threadHistories.getOrPut(threadId) { mutableListOf() }
-        synchronized(history) {
+        val historySnapshot = synchronized(history) {
             history.add(
                 QueuedNotificationBubble(
                     senderName = senderName,
@@ -319,19 +395,30 @@ object CampusSystemNotificationCenter {
             if (history.size > 6) {
                 history.removeAt(0)
             }
+            history.toList()
         }
 
-        postMessagingStyleNotification(
-            context = context,
-            notificationId = notificationId,
-            threadId = threadId,
-            peerName = senderName,
-            peerHandle = senderHandle,
-            conversationTitle = conversationTitle,
-            avatarColorArgb = avatarColorArgb,
-            history = history.toList(),
-            isSilentUpdate = isSilentUpdate
-        )
+        val gen = sessionGeneration.get()
+        val needsFetch = needsBackgroundAvatarFetch(cleanSenderId, cleanAvatarUrl) ||
+            needsBackgroundAvatarFetch(activeUserIdMemory, activeUserAvatarUrl)
+
+        dispatchForNotificationPost(needsFetch, gen) {
+            if (!isSilentUpdate && activeVisibleThreadId == threadId) return@dispatchForNotificationPost
+            postMessagingStyleNotification(
+                context = context,
+                notificationId = notificationId,
+                threadId = threadId,
+                peerName = senderName,
+                peerHandle = senderHandle,
+                conversationTitle = conversationTitle,
+                avatarColorArgb = avatarColorArgb,
+                history = historySnapshot,
+                isSilentUpdate = isSilentUpdate,
+                peerUserId = cleanSenderId,
+                peerAvatarUrl = cleanAvatarUrl,
+                expectedGeneration = gen
+            )
+        }
     }
 
     private fun postMessagingStyleNotification(
@@ -343,20 +430,35 @@ object CampusSystemNotificationCenter {
         conversationTitle: String?,
         avatarColorArgb: Int,
         history: List<QueuedNotificationBubble>,
-        isSilentUpdate: Boolean
+        isSilentUpdate: Boolean,
+        peerUserId: String = "",
+        peerAvatarUrl: String? = null,
+        expectedGeneration: Long = sessionGeneration.get()
     ) {
-        val selfAvatar = createCircularAvatarBitmap("You", 0xFF0284C7.toInt())
-        val peerAvatar = createCircularAvatarBitmap(peerName, avatarColorArgb)
+        val selfAvatar = resolveAvatarBitmapBlocking(
+            userId = activeUserIdMemory,
+            avatarUrl = activeUserAvatarUrl,
+            fallbackName = "You",
+            bgColorArgb = 0xFF0284C7.toInt(),
+            expectedGeneration = expectedGeneration
+        )
+        val peerAvatar = resolveAvatarBitmapBlocking(
+            userId = peerUserId,
+            avatarUrl = peerAvatarUrl,
+            fallbackName = peerName,
+            bgColorArgb = avatarColorArgb,
+            expectedGeneration = expectedGeneration
+        )
 
         val selfPerson = Person.Builder()
             .setName("You")
-            .setKey("self_user")
+            .setKey(activeUserIdMemory?.takeIf { it.isNotBlank() } ?: "self_user")
             .setIcon(IconCompat.createWithBitmap(selfAvatar))
             .build()
 
         val peerPerson = Person.Builder()
             .setName(peerName)
-            .setKey(threadId)
+            .setKey(peerUserId.ifBlank { threadId })
             .setIcon(IconCompat.createWithBitmap(peerAvatar))
             .build()
 
@@ -375,6 +477,7 @@ object CampusSystemNotificationCenter {
             putExtra(EXTRA_THREAD_ID, threadId)
             putExtra(EXTRA_PEER_NAME, peerName)
             putExtra(EXTRA_PEER_HANDLE, peerHandle)
+            if (peerUserId.isNotBlank()) putExtra(EXTRA_PEER_USER_ID, peerUserId)
         }
         val contentPendingIntent = PendingIntent.getActivity(
             context,
@@ -395,6 +498,7 @@ object CampusSystemNotificationCenter {
             putExtra(EXTRA_THREAD_ID, threadId)
             putExtra(EXTRA_PEER_NAME, peerName)
             putExtra(EXTRA_PEER_HANDLE, peerHandle)
+            if (peerUserId.isNotBlank()) putExtra(EXTRA_PEER_USER_ID, peerUserId)
         }
 
         val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -511,7 +615,8 @@ object CampusSystemNotificationCenter {
         threadId: String,
         peerName: String,
         peerHandle: String,
-        replyText: String
+        replyText: String,
+        peerUserId: String = ""
     ) {
         val timeLabel = SimpleDateFormat("h:mm a", Locale.US).format(Date())
         val event = CampusInlineReplyEvent(
@@ -527,7 +632,7 @@ object CampusSystemNotificationCenter {
 
         // Append user's own reply bubble to the notification's MessagingStyle conversation
         val history = threadHistories.getOrPut(threadId) { mutableListOf() }
-        synchronized(history) {
+        val historySnapshot = synchronized(history) {
             history.add(
                 QueuedNotificationBubble(
                     senderName = "You",
@@ -539,25 +644,47 @@ object CampusSystemNotificationCenter {
             if (history.size > 6) {
                 history.removeAt(0)
             }
+            history.toList()
         }
 
+        val cleanPeerId = peerUserId.trim()
+        val storedPeer = threadPeerAvatars[threadId]
+        val matchedAvatarUrl = if (
+            storedPeer != null &&
+            cleanPeerId.isNotBlank() &&
+            storedPeer.userId.equals(cleanPeerId, ignoreCase = true)
+        ) {
+            storedPeer.avatarUrl
+        } else {
+            null
+        }
+        val gen = sessionGeneration.get()
+        val needsFetch = needsBackgroundAvatarFetch(cleanPeerId, matchedAvatarUrl) ||
+            needsBackgroundAvatarFetch(activeUserIdMemory, activeUserAvatarUrl)
+
         // Re-post the notification silently so the Android inline reply spinner stops and displays "You: <replyText>"
-        postMessagingStyleNotification(
-            context = context,
-            notificationId = notificationId,
-            threadId = threadId,
-            peerName = peerName,
-            peerHandle = peerHandle,
-            conversationTitle = null,
-            avatarColorArgb = 0xFF014784.toInt(),
-            history = history.toList(),
-            isSilentUpdate = true
-        )
+        dispatchForNotificationPost(needsFetch, gen) {
+            postMessagingStyleNotification(
+                context = context,
+                notificationId = notificationId,
+                threadId = threadId,
+                peerName = peerName,
+                peerHandle = peerHandle,
+                conversationTitle = null,
+                avatarColorArgb = 0xFF014784.toInt(),
+                history = historySnapshot,
+                isSilentUpdate = true,
+                peerUserId = cleanPeerId,
+                peerAvatarUrl = matchedAvatarUrl,
+                expectedGeneration = gen
+            )
+        }
     }
 
     fun onMarkThreadAsRead(context: Context, notificationId: Int, threadId: String) {
         threadHistories.remove(threadId)
         threadSenderNames.remove(threadId)
+        threadPeerAvatars.remove(threadId)
         _markReadFlow.tryEmit(CampusMarkReadEvent(threadId = threadId))
         NotificationManagerCompat.from(context).cancel(notificationId)
         postOrUpdateMessageGroupSummary(context)
@@ -572,73 +699,100 @@ object CampusSystemNotificationCenter {
         callerName: String,
         callerRoleOrHandle: String,
         isVideoCall: Boolean,
-        callSessionId: String? = null
+        callSessionId: String? = null,
+        callerAvatarUrl: String? = null
     ) {
         if (!canPostNotifications(context) || !callerName.isRealProfileDisplayName()) return
         ensureChannelsCreated(context)
 
         val notificationId = 2001 + (peerId.hashCode().let { if (it < 0) -it else it } % 900)
-        val callerAvatar = createCircularAvatarBitmap(callerName, 0xFF059669.toInt())
+        val cleanCallerId = peerId.trim()
+        val cleanAvatarUrl = sanitizeHttpAvatarUrl(callerAvatarUrl)
+        val gen = sessionGeneration.get()
 
-        val callerPerson = Person.Builder()
-            .setName(callerName)
-            .setKey(peerId)
-            .setIcon(IconCompat.createWithBitmap(callerAvatar))
-            .setImportant(true)
-            .build()
+        fun buildAndNotifyIncomingCall(callerAvatar: Bitmap, isSilentRePost: Boolean) {
+            val callerPerson = Person.Builder()
+                .setName(callerName)
+                .setKey(cleanCallerId.ifBlank { callerName })
+                .setIcon(IconCompat.createWithBitmap(callerAvatar))
+                .setImportant(true)
+                .build()
 
-        // Answer Intent -> Opens MainActivity in Incoming Call Mode (Accept/Decline — not outgoing dial)
-        val answerIntent = createMainActivityIntent(context).apply {
-            putExtra(EXTRA_PUSH_TYPE, CampusPushType.INCOMING_CALL.name)
-            putExtra(EXTRA_THREAD_ID, peerId)
-            putExtra(EXTRA_PEER_NAME, callerName)
-            putExtra(EXTRA_IS_VIDEO_CALL, isVideoCall)
-            if (!callSessionId.isNullOrBlank()) putExtra(EXTRA_CALL_SESSION_ID, callSessionId)
-        }
-        val answerPendingIntent = PendingIntent.getActivity(
-            context,
-            notificationId + 1,
-            answerIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        // Decline Intent -> Cancels Call Notification via BroadcastReceiver
-        val declineIntent = Intent().apply {
-            setClassName(context.packageName, "com.campus.network.notifications.CampusNotificationActionReceiver")
-            action = ACTION_DECLINE_CALL
-            putExtra(EXTRA_NOTIFICATION_ID, notificationId)
-            putExtra(EXTRA_THREAD_ID, peerId)
-        }
-        val declinePendingIntent = PendingIntent.getBroadcast(
-            context,
-            notificationId + 2,
-            declineIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val callTypeLabel = if (isVideoCall) "Incoming Campus Video Call" else "Incoming Campus Audio Call"
-
-        val builder = NotificationCompat.Builder(context, CHANNEL_INCOMING_CALLS)
-            .setSmallIcon(android.R.drawable.stat_sys_phone_call)
-            .setLargeIcon(callerAvatar)
-            .setContentTitle(callerName)
-            .setContentText("$callTypeLabel • $callerRoleOrHandle")
-            .setColor(0xFF059669.toInt())
-            .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setOngoing(true)
-            .setAutoCancel(true)
-            .setContentIntent(answerPendingIntent)
-            .setFullScreenIntent(answerPendingIntent, true)
-            .setStyle(
-                NotificationCompat.CallStyle.forIncomingCall(
-                    callerPerson,
-                    declinePendingIntent,
-                    answerPendingIntent
-                ).setIsVideo(isVideoCall)
+            // Answer Intent -> Opens MainActivity in Incoming Call Mode (Accept/Decline — not outgoing dial)
+            val answerIntent = createMainActivityIntent(context).apply {
+                putExtra(EXTRA_PUSH_TYPE, CampusPushType.INCOMING_CALL.name)
+                putExtra(EXTRA_THREAD_ID, peerId)
+                putExtra(EXTRA_PEER_NAME, callerName)
+                putExtra(EXTRA_IS_VIDEO_CALL, isVideoCall)
+                if (!callSessionId.isNullOrBlank()) putExtra(EXTRA_CALL_SESSION_ID, callSessionId)
+            }
+            val answerPendingIntent = PendingIntent.getActivity(
+                context,
+                notificationId + 1,
+                answerIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-        notifySafely(context, notificationId, builder.build())
+            // Decline Intent -> Cancels Call Notification via BroadcastReceiver
+            val declineIntent = Intent().apply {
+                setClassName(context.packageName, "com.campus.network.notifications.CampusNotificationActionReceiver")
+                action = ACTION_DECLINE_CALL
+                putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+                putExtra(EXTRA_THREAD_ID, peerId)
+            }
+            val declinePendingIntent = PendingIntent.getBroadcast(
+                context,
+                notificationId + 2,
+                declineIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val callTypeLabel = if (isVideoCall) "Incoming Campus Video Call" else "Incoming Campus Audio Call"
+
+            val builder = NotificationCompat.Builder(context, CHANNEL_INCOMING_CALLS)
+                .setSmallIcon(android.R.drawable.stat_sys_phone_call)
+                .setLargeIcon(callerAvatar)
+                .setContentTitle(callerName)
+                .setContentText("$callTypeLabel • $callerRoleOrHandle")
+                .setColor(0xFF059669.toInt())
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setOngoing(true)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(isSilentRePost)
+                .setContentIntent(answerPendingIntent)
+                .setFullScreenIntent(answerPendingIntent, true)
+                .setStyle(
+                    NotificationCompat.CallStyle.forIncomingCall(
+                        callerPerson,
+                        declinePendingIntent,
+                        answerPendingIntent
+                    ).setIsVideo(isVideoCall)
+                )
+
+            notifySafely(context, notificationId, builder.build())
+        }
+
+        if (Looper.myLooper() != Looper.getMainLooper() || !needsBackgroundAvatarFetch(cleanCallerId, cleanAvatarUrl)) {
+            val callerAvatar = resolveAvatarBitmapBlocking(
+                userId = cleanCallerId,
+                avatarUrl = cleanAvatarUrl,
+                fallbackName = callerName,
+                bgColorArgb = 0xFF059669.toInt(),
+                expectedGeneration = gen
+            )
+            buildAndNotifyIncomingCall(callerAvatar, isSilentRePost = false)
+        } else {
+            val fallbackAvatar = createCircularAvatarBitmap(callerName, 0xFF059669.toInt())
+            buildAndNotifyIncomingCall(fallbackAvatar, isSilentRePost = false)
+            notificationIoScope.launch {
+                if (sessionGeneration.get() != gen) return@launch
+                val photo = loadCircularPhotoBitmapBlocking(cleanCallerId, cleanAvatarUrl, gen) ?: return@launch
+                if (sessionGeneration.get() == gen) {
+                    buildAndNotifyIncomingCall(photo, isSilentRePost = true)
+                }
+            }
+        }
     }
 
     /**
@@ -729,73 +883,88 @@ object CampusSystemNotificationCenter {
         amountFormatted: String,
         pickupSpotName: String,
         sellerName: String,
-        statusHeadline: String = "Escrow Locked • Ready for QR Handoff"
+        statusHeadline: String = "Escrow Locked • Ready for QR Handoff",
+        sellerUserId: String = "",
+        sellerAvatarUrl: String? = null
     ) {
         if (!canPostNotifications(context)) return
         ensureChannelsCreated(context)
 
         val notificationId = 4000 + (orderRef.hashCode().let { if (it < 0) -it else it } % 900)
-        val avatarBitmap = createCircularAvatarBitmap("SP", 0xFF059669.toInt())
-        val bannerBitmap = createRichBannerBitmap(
-            badgeLabel = "SAFEPAY ESCROW • $orderRef",
-            headline = itemTitle,
-            subline = "$amountFormatted • Pickup at $pickupSpotName",
-            startColorArgb = 0xFF014784.toInt(),
-            endColorArgb = 0xFF059669.toInt()
-        )
+        val cleanSellerId = sellerUserId.trim()
+        val cleanAvatarUrl = sanitizeHttpAvatarUrl(sellerAvatarUrl)
+        val gen = sessionGeneration.get()
+        val needsFetch = needsBackgroundAvatarFetch(cleanSellerId, cleanAvatarUrl)
 
-        val openOrderIntent = createMainActivityIntent(context).apply {
-            putExtra(EXTRA_PUSH_TYPE, CampusPushType.SAFEPAY_ORDER.name)
-            putExtra(EXTRA_ORDER_REF, orderRef)
-            putExtra(EXTRA_PEER_NAME, sellerName)
+        dispatchForNotificationPost(needsFetch, gen) {
+            val avatarBitmap = resolveAvatarBitmapBlocking(
+                userId = cleanSellerId,
+                avatarUrl = cleanAvatarUrl,
+                fallbackName = sellerName.ifBlank { "SP" },
+                bgColorArgb = 0xFF059669.toInt(),
+                expectedGeneration = gen
+            )
+            val bannerBitmap = createRichBannerBitmap(
+                badgeLabel = "SAFEPAY ESCROW • $orderRef",
+                headline = itemTitle,
+                subline = "$amountFormatted • Pickup at $pickupSpotName",
+                startColorArgb = 0xFF014784.toInt(),
+                endColorArgb = 0xFF059669.toInt()
+            )
+
+            val openOrderIntent = createMainActivityIntent(context).apply {
+                putExtra(EXTRA_PUSH_TYPE, CampusPushType.SAFEPAY_ORDER.name)
+                putExtra(EXTRA_ORDER_REF, orderRef)
+                putExtra(EXTRA_PEER_NAME, sellerName)
+            }
+            val openOrderPendingIntent = PendingIntent.getActivity(
+                context,
+                notificationId,
+                openOrderIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val chatSellerIntent = createMainActivityIntent(context).apply {
+                putExtra(EXTRA_PUSH_TYPE, CampusPushType.SAFEPAY_ORDER.name)
+                putExtra(EXTRA_ORDER_REF, orderRef)
+                putExtra(EXTRA_PEER_NAME, sellerName)
+            }
+            val chatSellerPendingIntent = PendingIntent.getActivity(
+                context,
+                notificationId + 300,
+                chatSellerIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val builder = NotificationCompat.Builder(context, CHANNEL_SAFEPAY_MARKET)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+                .setLargeIcon(avatarBitmap)
+                .setColor(0xFF059669.toInt())
+                .setSubText("SafePay Escrow")
+                .setContentTitle("$statusHeadline ($amountFormatted)")
+                .setContentText("$itemTitle • Meet $sellerName at $pickupSpotName")
+                .setStyle(
+                    NotificationCompat.BigPictureStyle()
+                        .bigPicture(bannerBitmap)
+                        .setBigContentTitle("$statusHeadline • $amountFormatted")
+                        .setSummaryText("$itemTitle • Pickup at $pickupSpotName")
+                )
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(openOrderPendingIntent)
+                .setAutoCancel(true)
+                .addAction(
+                    android.R.drawable.ic_menu_camera,
+                    "Scan QR Code",
+                    openOrderPendingIntent
+                )
+                .addAction(
+                    android.R.drawable.sym_action_chat,
+                    "Message Seller",
+                    chatSellerPendingIntent
+                )
+
+            notifySafely(context, notificationId, builder.build())
         }
-        val openOrderPendingIntent = PendingIntent.getActivity(
-            context,
-            notificationId,
-            openOrderIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val chatSellerIntent = createMainActivityIntent(context).apply {
-            putExtra(EXTRA_PUSH_TYPE, CampusPushType.SAFEPAY_ORDER.name)
-            putExtra(EXTRA_ORDER_REF, orderRef)
-            putExtra(EXTRA_PEER_NAME, sellerName)
-        }
-        val chatSellerPendingIntent = PendingIntent.getActivity(
-            context,
-            notificationId + 300,
-            chatSellerIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val builder = NotificationCompat.Builder(context, CHANNEL_SAFEPAY_MARKET)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
-            .setLargeIcon(avatarBitmap)
-            .setColor(0xFF059669.toInt())
-            .setSubText("SafePay Escrow")
-            .setContentTitle("$statusHeadline ($amountFormatted)")
-            .setContentText("$itemTitle • Meet $sellerName at $pickupSpotName")
-            .setStyle(
-                NotificationCompat.BigPictureStyle()
-                    .bigPicture(bannerBitmap)
-                    .setBigContentTitle("$statusHeadline • $amountFormatted")
-                    .setSummaryText("$itemTitle • Pickup at $pickupSpotName")
-            )
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setContentIntent(openOrderPendingIntent)
-            .setAutoCancel(true)
-            .addAction(
-                android.R.drawable.ic_menu_camera,
-                "Scan QR Code",
-                openOrderPendingIntent
-            )
-            .addAction(
-                android.R.drawable.sym_action_chat,
-                "Message Seller",
-                chatSellerPendingIntent
-            )
-
-        notifySafely(context, notificationId, builder.build())
     }
 
     /**
@@ -807,57 +976,75 @@ object CampusSystemNotificationCenter {
         hostName: String,
         streamTitle: String,
         viewerCount: Int,
-        categoryTag: String = "CAMPUS LIVE"
+        categoryTag: String = "CAMPUS LIVE",
+        hostUserId: String = "",
+        hostAvatarUrl: String? = null
     ) {
         if (!canPostNotifications(context)) return
         if (streamId.isNotBlank() && activeVisibleStreamId.equals(streamId, ignoreCase = true)) return
         ensureChannelsCreated(context)
 
         val notificationId = 5000 + (streamId.hashCode().let { if (it < 0) -it else it } % 900)
-        val hostAvatar = createCircularAvatarBitmap(hostName, 0xFFE11D48.toInt())
-        val streamBanner = createRichBannerBitmap(
-            badgeLabel = "LIVE NOW • $viewerCount WATCHING",
-            headline = streamTitle,
-            subline = "Hosted by $hostName • $categoryTag",
-            startColorArgb = 0xFF0F172A.toInt(),
-            endColorArgb = 0xFFE11D48.toInt()
-        )
+        val cleanHostId = hostUserId.trim()
+        val cleanAvatarUrl = sanitizeHttpAvatarUrl(hostAvatarUrl)
+        val gen = sessionGeneration.get()
+        val needsFetch = needsBackgroundAvatarFetch(cleanHostId, cleanAvatarUrl)
 
-        val watchIntent = createMainActivityIntent(context).apply {
-            putExtra(EXTRA_PUSH_TYPE, CampusPushType.LIVE_STREAM.name)
-            putExtra(EXTRA_STREAM_ID, streamId)
+        dispatchForNotificationPost(needsFetch, gen) {
+            if (streamId.isNotBlank() && activeVisibleStreamId.equals(streamId, ignoreCase = true)) {
+                return@dispatchForNotificationPost
+            }
+            val hostAvatar = resolveAvatarBitmapBlocking(
+                userId = cleanHostId,
+                avatarUrl = cleanAvatarUrl,
+                fallbackName = hostName,
+                bgColorArgb = 0xFFE11D48.toInt(),
+                expectedGeneration = gen
+            )
+            val streamBanner = createRichBannerBitmap(
+                badgeLabel = "LIVE NOW • $viewerCount WATCHING",
+                headline = streamTitle,
+                subline = "Hosted by $hostName • $categoryTag",
+                startColorArgb = 0xFF0F172A.toInt(),
+                endColorArgb = 0xFFE11D48.toInt()
+            )
+
+            val watchIntent = createMainActivityIntent(context).apply {
+                putExtra(EXTRA_PUSH_TYPE, CampusPushType.LIVE_STREAM.name)
+                putExtra(EXTRA_STREAM_ID, streamId)
+            }
+            val watchPendingIntent = PendingIntent.getActivity(
+                context,
+                notificationId,
+                watchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val builder = NotificationCompat.Builder(context, CHANNEL_LIVE_STREAMS)
+                .setSmallIcon(android.R.drawable.presence_video_online)
+                .setLargeIcon(hostAvatar)
+                .setColor(0xFFE11D48.toInt())
+                .setSubText("LIVE • $viewerCount watching")
+                .setContentTitle("$hostName is live: $streamTitle")
+                .setContentText("Tap to join the live campus broadcast ($viewerCount students watching)")
+                .setStyle(
+                    NotificationCompat.BigPictureStyle()
+                        .bigPicture(streamBanner)
+                        .setBigContentTitle("$hostName is LIVE on Campus")
+                        .setSummaryText("$streamTitle • $viewerCount students watching")
+                )
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setContentIntent(watchPendingIntent)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .addAction(
+                    android.R.drawable.ic_media_play,
+                    "Watch Live",
+                    watchPendingIntent
+                )
+
+            notifySafely(context, notificationId, builder.build())
         }
-        val watchPendingIntent = PendingIntent.getActivity(
-            context,
-            notificationId,
-            watchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val builder = NotificationCompat.Builder(context, CHANNEL_LIVE_STREAMS)
-            .setSmallIcon(android.R.drawable.presence_video_online)
-            .setLargeIcon(hostAvatar)
-            .setColor(0xFFE11D48.toInt())
-            .setSubText("LIVE • $viewerCount watching")
-            .setContentTitle("$hostName is live: $streamTitle")
-            .setContentText("Tap to join the live campus broadcast ($viewerCount students watching)")
-            .setStyle(
-                NotificationCompat.BigPictureStyle()
-                    .bigPicture(streamBanner)
-                    .setBigContentTitle("$hostName is LIVE on Campus")
-                    .setSummaryText("$streamTitle • $viewerCount students watching")
-            )
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setContentIntent(watchPendingIntent)
-            .setAutoCancel(true)
-            .setOnlyAlertOnce(true)
-            .addAction(
-                android.R.drawable.ic_media_play,
-                "Watch Live",
-                watchPendingIntent
-            )
-
-        notifySafely(context, notificationId, builder.build())
     }
 
     /**
@@ -871,60 +1058,72 @@ object CampusSystemNotificationCenter {
         sellerName: String,
         priceLabel: String,
         category: String = "",
-        isUpdate: Boolean = false
+        isUpdate: Boolean = false,
+        sellerUserId: String = "",
+        sellerAvatarUrl: String? = null
     ) {
         if (!canPostNotifications(context)) return
         ensureChannelsCreated(context)
 
         val notificationId = 4500 + (itemId.hashCode().let { if (it < 0) -it else it } % 900)
-        val avatar = createCircularAvatarBitmap(
-            sellerName.takeIf { it.isNotBlank() } ?: "M",
-            0xFF007AFF.toInt()
-        )
-        val headline = if (isUpdate) "Market update for you" else "New listing matches your searches"
-        val body = buildString {
-            append(title)
-            if (priceLabel.isNotBlank()) append(" · ").append(priceLabel)
-            if (category.isNotBlank()) append(" · ").append(category)
-            if (sellerName.isNotBlank()) append(" · by ").append(sellerName)
-        }
+        val cleanSellerId = sellerUserId.trim()
+        val cleanAvatarUrl = sanitizeHttpAvatarUrl(sellerAvatarUrl)
+        val gen = sessionGeneration.get()
+        val needsFetch = needsBackgroundAvatarFetch(cleanSellerId, cleanAvatarUrl)
 
-        val openIntent = createMainActivityIntent(context).apply {
-            putExtra(EXTRA_PUSH_TYPE, CampusPushType.MARKET_LISTING.name)
-            putExtra(EXTRA_ITEM_ID, itemId)
-            putExtra(EXTRA_PEER_NAME, sellerName)
-        }
-        val openPendingIntent = PendingIntent.getActivity(
-            context,
-            notificationId,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val builder = NotificationCompat.Builder(context, CHANNEL_SAFEPAY_MARKET)
-            .setSmallIcon(android.R.drawable.ic_menu_info_details)
-            .setLargeIcon(avatar)
-            .setColor(0xFF007AFF.toInt())
-            .setSubText(if (isUpdate) "Market update" else "Campus Market")
-            .setContentTitle(headline)
-            .setContentText(body)
-            .setStyle(
-                NotificationCompat.BigTextStyle()
-                    .bigText(body)
-                    .setBigContentTitle(headline)
-                    .setSummaryText(if (category.isNotBlank()) category else "Tap to browse listing")
+        dispatchForNotificationPost(needsFetch, gen) {
+            val avatar = resolveAvatarBitmapBlocking(
+                userId = cleanSellerId,
+                avatarUrl = cleanAvatarUrl,
+                fallbackName = sellerName.takeIf { it.isNotBlank() } ?: "M",
+                bgColorArgb = 0xFF007AFF.toInt(),
+                expectedGeneration = gen
             )
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setContentIntent(openPendingIntent)
-            .setAutoCancel(true)
-            .setOnlyAlertOnce(true)
-            .addAction(
-                android.R.drawable.ic_menu_view,
-                "View listing",
-                openPendingIntent
+            val headline = if (isUpdate) "Market update for you" else "New listing matches your searches"
+            val body = buildString {
+                append(title)
+                if (priceLabel.isNotBlank()) append(" · ").append(priceLabel)
+                if (category.isNotBlank()) append(" · ").append(category)
+                if (sellerName.isNotBlank()) append(" · by ").append(sellerName)
+            }
+
+            val openIntent = createMainActivityIntent(context).apply {
+                putExtra(EXTRA_PUSH_TYPE, CampusPushType.MARKET_LISTING.name)
+                putExtra(EXTRA_ITEM_ID, itemId)
+                putExtra(EXTRA_PEER_NAME, sellerName)
+            }
+            val openPendingIntent = PendingIntent.getActivity(
+                context,
+                notificationId,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-        notifySafely(context, notificationId, builder.build())
+            val builder = NotificationCompat.Builder(context, CHANNEL_SAFEPAY_MARKET)
+                .setSmallIcon(android.R.drawable.ic_menu_info_details)
+                .setLargeIcon(avatar)
+                .setColor(0xFF007AFF.toInt())
+                .setSubText(if (isUpdate) "Market update" else "Campus Market")
+                .setContentTitle(headline)
+                .setContentText(body)
+                .setStyle(
+                    NotificationCompat.BigTextStyle()
+                        .bigText(body)
+                        .setBigContentTitle(headline)
+                        .setSummaryText(if (category.isNotBlank()) category else "Tap to browse listing")
+                )
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setContentIntent(openPendingIntent)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .addAction(
+                    android.R.drawable.ic_menu_view,
+                    "View listing",
+                    openPendingIntent
+                )
+
+            notifySafely(context, notificationId, builder.build())
+        }
     }
 
     /**
@@ -935,48 +1134,63 @@ object CampusSystemNotificationCenter {
         updateId: String,
         guildName: String,
         headline: String,
-        digestLines: List<String>
+        digestLines: List<String>,
+        actorUserId: String = "",
+        actorAvatarUrl: String? = null
     ) {
         if (!canPostNotifications(context)) return
         ensureChannelsCreated(context)
 
         val notificationId = 6000 + (updateId.hashCode().let { if (it < 0) -it else it } % 900)
-        val guildAvatar = createCircularAvatarBitmap(guildName, 0xFF5865F2.toInt())
+        val cleanActorId = actorUserId.trim()
+        val cleanAvatarUrl = sanitizeHttpAvatarUrl(actorAvatarUrl)
+        val gen = sessionGeneration.get()
+        val needsFetch = needsBackgroundAvatarFetch(cleanActorId, cleanAvatarUrl)
 
-        val openGuildIntent = createMainActivityIntent(context).apply {
-            putExtra(EXTRA_PUSH_TYPE, CampusPushType.CAMPUS_UPDATE.name)
-            putExtra(EXTRA_CHANNEL_ID, updateId)
-        }
-        val openGuildPendingIntent = PendingIntent.getActivity(
-            context,
-            notificationId,
-            openGuildIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val inboxStyle = NotificationCompat.InboxStyle()
-            .setBigContentTitle(guildName)
-            .setSummaryText("${digestLines.size} new academic updates")
-        digestLines.forEach { line -> inboxStyle.addLine(line) }
-
-        val builder = NotificationCompat.Builder(context, CHANNEL_CAMPUS_UPDATES)
-            .setSmallIcon(android.R.drawable.stat_notify_more)
-            .setLargeIcon(guildAvatar)
-            .setColor(0xFF5865F2.toInt())
-            .setSubText(guildName)
-            .setContentTitle(headline)
-            .setContentText(digestLines.firstOrNull() ?: headline)
-            .setStyle(inboxStyle)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setContentIntent(openGuildPendingIntent)
-            .setAutoCancel(true)
-            .addAction(
-                android.R.drawable.ic_menu_agenda,
-                "Open Channels",
-                openGuildPendingIntent
+        dispatchForNotificationPost(needsFetch, gen) {
+            val guildAvatar = resolveAvatarBitmapBlocking(
+                userId = cleanActorId,
+                avatarUrl = cleanAvatarUrl,
+                fallbackName = guildName,
+                bgColorArgb = 0xFF5865F2.toInt(),
+                expectedGeneration = gen
             )
 
-        notifySafely(context, notificationId, builder.build())
+            val openGuildIntent = createMainActivityIntent(context).apply {
+                putExtra(EXTRA_PUSH_TYPE, CampusPushType.CAMPUS_UPDATE.name)
+                putExtra(EXTRA_CHANNEL_ID, updateId)
+            }
+            val openGuildPendingIntent = PendingIntent.getActivity(
+                context,
+                notificationId,
+                openGuildIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val inboxStyle = NotificationCompat.InboxStyle()
+                .setBigContentTitle(guildName)
+                .setSummaryText("${digestLines.size} new academic updates")
+            digestLines.forEach { line -> inboxStyle.addLine(line) }
+
+            val builder = NotificationCompat.Builder(context, CHANNEL_CAMPUS_UPDATES)
+                .setSmallIcon(android.R.drawable.stat_notify_more)
+                .setLargeIcon(guildAvatar)
+                .setColor(0xFF5865F2.toInt())
+                .setSubText(guildName)
+                .setContentTitle(headline)
+                .setContentText(digestLines.firstOrNull() ?: headline)
+                .setStyle(inboxStyle)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setContentIntent(openGuildPendingIntent)
+                .setAutoCancel(true)
+                .addAction(
+                    android.R.drawable.ic_menu_agenda,
+                    "Open Channels",
+                    openGuildPendingIntent
+                )
+
+            notifySafely(context, notificationId, builder.build())
+        }
     }
 
     /**
@@ -987,42 +1201,56 @@ object CampusSystemNotificationCenter {
         peerUserId: String,
         peerName: String,
         serverId: String? = null,
-        body: String? = null
+        body: String? = null,
+        peerAvatarUrl: String? = null
     ) {
         if (!canPostNotifications(context) || !peerName.isRealProfileDisplayName()) return
         ensureChannelsCreated(context)
 
         val notificationId = 7100 + (peerUserId.hashCode().let { if (it < 0) -it else it } % 800)
-        val avatar = createCircularAvatarBitmap(peerName, 0xFF22C55E.toInt())
-        val openIntent = createMainActivityIntent(context).apply {
-            putExtra(EXTRA_PUSH_TYPE, CampusPushType.FRIEND_REQUEST.name)
-            putExtra(EXTRA_PEER_USER_ID, peerUserId)
-            putExtra(EXTRA_PEER_NAME, peerName)
-            if (!serverId.isNullOrBlank()) putExtra(EXTRA_SERVER_ID, serverId)
-        }
-        val contentPendingIntent = PendingIntent.getActivity(
-            context,
-            notificationId,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val cleanPeerId = peerUserId.trim()
+        val cleanAvatarUrl = sanitizeHttpAvatarUrl(peerAvatarUrl)
+        val gen = sessionGeneration.get()
+        val needsFetch = needsBackgroundAvatarFetch(cleanPeerId, cleanAvatarUrl)
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_CAMPUS_UPDATES)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setLargeIcon(avatar)
-            .setColor(0xFF22C55E.toInt())
-            .setContentTitle("Friend request")
-            .setContentText(body ?: "$peerName sent you a friend request")
-            .setStyle(
-                NotificationCompat.BigTextStyle()
-                    .bigText(body ?: "$peerName wants to connect on Campus")
+        dispatchForNotificationPost(needsFetch, gen) {
+            val avatar = resolveAvatarBitmapBlocking(
+                userId = cleanPeerId,
+                avatarUrl = cleanAvatarUrl,
+                fallbackName = peerName,
+                bgColorArgb = 0xFF22C55E.toInt(),
+                expectedGeneration = gen
             )
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
-            .setContentIntent(contentPendingIntent)
-            .setAutoCancel(true)
+            val openIntent = createMainActivityIntent(context).apply {
+                putExtra(EXTRA_PUSH_TYPE, CampusPushType.FRIEND_REQUEST.name)
+                putExtra(EXTRA_PEER_USER_ID, peerUserId)
+                putExtra(EXTRA_PEER_NAME, peerName)
+                if (!serverId.isNullOrBlank()) putExtra(EXTRA_SERVER_ID, serverId)
+            }
+            val contentPendingIntent = PendingIntent.getActivity(
+                context,
+                notificationId,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
 
-        notifySafely(context, notificationId, builder.build())
+            val builder = NotificationCompat.Builder(context, CHANNEL_CAMPUS_UPDATES)
+                .setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setLargeIcon(avatar)
+                .setColor(0xFF22C55E.toInt())
+                .setContentTitle("Friend request")
+                .setContentText(body ?: "$peerName sent you a friend request")
+                .setStyle(
+                    NotificationCompat.BigTextStyle()
+                        .bigText(body ?: "$peerName wants to connect on Campus")
+                )
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+                .setContentIntent(contentPendingIntent)
+                .setAutoCancel(true)
+
+            notifySafely(context, notificationId, builder.build())
+        }
     }
 
     fun emitDeepLinkFromIntent(intent: Intent?) {
@@ -1129,15 +1357,146 @@ object CampusSystemNotificationCenter {
         NotificationManagerCompat.from(context).notify(id, notification)
     }
 
+    internal fun sanitizeHttpAvatarUrl(url: String?): String? {
+        val trimmed = url?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.startsWith("avatar_", ignoreCase = true)) return null
+        return trimmed.takeIf {
+            it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
+        }
+    }
+
+    internal fun buildAvatarPhotoCacheKey(userId: String?, avatarUrl: String?): String? {
+        val uid = userId?.trim()?.lowercase(Locale.US).orEmpty()
+        if (uid.isBlank()) return null
+        val cleanUrl = sanitizeHttpAvatarUrl(avatarUrl) ?: return null
+        return "photo|$uid|$cleanUrl"
+    }
+
+    private fun getCachedPhotoBitmap(userId: String?, avatarUrl: String?): Bitmap? {
+        val cacheKey = buildAvatarPhotoCacheKey(userId, avatarUrl) ?: return null
+        return synchronized(avatarBitmapCache) {
+            avatarBitmapCache.get(cacheKey)?.takeIf { !it.isRecycled }
+        }
+    }
+
+    private fun needsBackgroundAvatarFetch(userId: String?, avatarUrl: String?): Boolean {
+        if (buildAvatarPhotoCacheKey(userId, avatarUrl) == null) return false
+        return getCachedPhotoBitmap(userId, avatarUrl) == null
+    }
+
+    private fun dispatchForNotificationPost(
+        needsFetch: Boolean,
+        expectedGeneration: Long,
+        postAction: () -> Unit
+    ) {
+        if (!needsFetch || Looper.myLooper() != Looper.getMainLooper()) {
+            postAction()
+        } else {
+            notificationIoScope.launch {
+                if (sessionGeneration.get() == expectedGeneration) {
+                    postAction()
+                }
+            }
+        }
+    }
+
+    private fun resolveAvatarBitmapBlocking(
+        userId: String?,
+        avatarUrl: String?,
+        fallbackName: String,
+        bgColorArgb: Int,
+        expectedGeneration: Long
+    ): Bitmap {
+        return loadCircularPhotoBitmapBlocking(userId, avatarUrl, expectedGeneration)
+            ?: createCircularAvatarBitmap(fallbackName, bgColorArgb)
+    }
+
+    private fun loadCircularPhotoBitmapBlocking(
+        userId: String?,
+        avatarUrl: String?,
+        expectedGeneration: Long
+    ): Bitmap? {
+        val cacheKey = buildAvatarPhotoCacheKey(userId, avatarUrl) ?: return null
+        getCachedPhotoBitmap(userId, avatarUrl)?.let { return it }
+
+        if (Looper.myLooper() == Looper.getMainLooper()) return null
+        if (sessionGeneration.get() != expectedGeneration) return null
+
+        val cleanUrl = sanitizeHttpAvatarUrl(avatarUrl) ?: return null
+        val bytes = runCatching {
+            val request = Request.Builder().url(cleanUrl).get().build()
+            avatarHttpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@runCatching null
+                val body = response.body ?: return@runCatching null
+                val len = body.contentLength()
+                if (len > MAX_AVATAR_BYTES) return@runCatching null
+                body.bytes().takeIf { it.isNotEmpty() && it.size <= MAX_AVATAR_BYTES }
+            }
+        }.getOrNull() ?: return null
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sampleSize = 1
+        while ((bounds.outWidth / sampleSize) >= AVATAR_SIZE_PX * 2 &&
+            (bounds.outHeight / sampleSize) >= AVATAR_SIZE_PX * 2
+        ) {
+            sampleSize *= 2
+        }
+
+        val decodeOptions = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions) ?: return null
+
+        val cropSize = minOf(decoded.width, decoded.height)
+        val cropX = (decoded.width - cropSize) / 2
+        val cropY = (decoded.height - cropSize) / 2
+        val square = if (cropX == 0 && cropY == 0 && decoded.width == decoded.height) {
+            decoded
+        } else {
+            Bitmap.createBitmap(decoded, cropX, cropY, cropSize, cropSize).also {
+                decoded.recycle()
+            }
+        }
+
+        val scaled = if (square.width == AVATAR_SIZE_PX && square.height == AVATAR_SIZE_PX) {
+            square
+        } else {
+            Bitmap.createScaledBitmap(square, AVATAR_SIZE_PX, AVATAR_SIZE_PX, true).also {
+                square.recycle()
+            }
+        }
+
+        val circular = Bitmap.createBitmap(AVATAR_SIZE_PX, AVATAR_SIZE_PX, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(circular)
+        val shader = BitmapShader(scaled, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            this.shader = shader
+        }
+        val radius = AVATAR_SIZE_PX / 2f
+        canvas.drawCircle(radius, radius, radius, paint)
+        scaled.recycle()
+
+        if (sessionGeneration.get() == expectedGeneration) {
+            synchronized(avatarBitmapCache) {
+                avatarBitmapCache.put(cacheKey, circular)
+            }
+        }
+        return circular
+    }
+
     private fun createCircularAvatarBitmap(name: String, bgColorArgb: Int): Bitmap {
-        val cacheKey = "${name.trim().lowercase(Locale.US)}_$bgColorArgb"
+        val cacheKey = "initials|${name.trim().lowercase(Locale.US)}|$bgColorArgb"
         synchronized(avatarBitmapCache) {
             avatarBitmapCache.get(cacheKey)?.let { cached ->
                 if (!cached.isRecycled) return cached
             }
         }
 
-        val sizePx = 144
+        val sizePx = AVATAR_SIZE_PX
         val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 

@@ -226,7 +226,13 @@ class SupabaseRealtimeClient(
             while (isActive) {
                 var heartbeatJob: Job? = null
                 try {
-                    val token = accessTokenProvider()?.takeIf { it.isNotBlank() } ?: supabaseKey
+                    val token = accessTokenProvider()?.takeIf { it.isNotBlank() }
+                    if (token == null) {
+                        _isConnected.value = false
+                        delay(backoffMs)
+                        backoffMs = (backoffMs * 2L).coerceAtMost(MAX_BACKOFF_MS)
+                        continue
+                    }
                     httpClient.webSocket(urlString = wsUrl) {
                         subscribedTables.forEach { table ->
                             val joinFrame = buildPostgresChangesJoinFrame(

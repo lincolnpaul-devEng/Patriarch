@@ -140,6 +140,31 @@ fun directMessageChannelId(userA: String, userB: String): String {
     return "dm_${parts[0]}_${parts[1]}"
 }
 
+/**
+ * Returns the other participant of a canonical `dm_{a}_{b}` channel when [myUserId] is an
+ * EXACT participant (whole segment match, never a substring), otherwise null.
+ *
+ * Substring matching (e.g. `channelId.contains(me)`) leaks conversations: a user with id
+ * `12` would "own" `dm_123_456`, and peer extraction via `replace(me, "")` corrupts ids.
+ */
+fun directMessagePeerId(channelId: String, myUserId: String): String? {
+    val channel = channelId.trim().lowercase()
+    val me = myUserId.trim().lowercase()
+    if (me.isBlank() || !channel.startsWith("dm_")) return null
+    val body = channel.removePrefix("dm_")
+    val candidates = buildList {
+        if (body.startsWith("${me}_")) add(body.removePrefix("${me}_"))
+        if (body.endsWith("_$me")) add(body.removeSuffix("_$me"))
+    }.filter { it.isNotBlank() }
+    // Canonical ids are built by directMessageChannelId, so verify the round-trip.
+    return candidates.firstOrNull { peer -> directMessageChannelId(me, peer) == channel }
+        ?: candidates.firstOrNull()
+}
+
+/** True only when [myUserId] is an exact participant of the canonical DM [channelId]. */
+fun isDirectMessageParticipant(channelId: String, myUserId: String): Boolean =
+    directMessagePeerId(channelId, myUserId) != null
+
 data class MicroGig(
     val id: String,
     val title: String,

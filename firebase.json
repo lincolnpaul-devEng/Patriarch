@@ -6,12 +6,6 @@
       "**/.*",
       "**/node_modules/**"
     ],
-    "rewrites": [
-      {
-        "source": "/campus.apk",
-        "destination": "/campus.bin"
-      }
-    ],
     "headers": [
       {
         "source": "/campus.apk",
@@ -46,6 +40,26 @@
             "value": "no-cache, no-store, must-revalidate"
           }
         ]
+      },
+      {
+        "source": "/version.json",
+        "headers": [
+          {
+            "key": "Content-Type",
+            "value": "application/json; charset=utf-8"
+          },
+          {
+            "key": "Cache-Control",
+            "value": "no-cache, no-store, must-revalidate"
+          }
+        ]
+      }
+    ],
+    "redirects": [
+      {
+        "source": "/campus.apk",
+        "destination": "https://github.com/lincolnpaul-devEng/Patriarch/releases/download/latest-apk/campus.apk",
+        "type": 302
       }
     ]
   }

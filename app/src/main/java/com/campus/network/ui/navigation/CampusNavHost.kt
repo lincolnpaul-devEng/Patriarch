@@ -373,6 +373,16 @@ fun CampusNavHost(
                 onLoginSuccess = { email, fullName, avatarUrl ->
                     profileViewModel.resetDeletionState()
                     (context.applicationContext as? com.campus.network.CampusApplication)?.ensureStreamChatInitialized()
+                    val loginAccountKey = com.campus.network.core.network.SupabaseSessionStore.currentAuthUserId()
+                        ?: email
+                    com.campus.network.AccountSessionManager.prepareForAccountLogin(
+                        context = context,
+                        container = container,
+                        newAccountKey = loginAccountKey,
+                        streamChatEngine = streamChatEngine,
+                        messagesViewModel = resolvedMessagesViewModel,
+                        channelsViewModel = resolvedChannelsViewModel
+                    )
                     val matchedUni = directoryRepository.resolveUniversityFromEmail(email)
                     val countryEntry = matchedUni?.let { u ->
                         directoryRepository.getCountries().firstOrNull { it.code.equals(u.countryCode, ignoreCase = true) }
@@ -445,6 +455,17 @@ fun CampusNavHost(
                 onVerificationSuccess = { sessionUser ->
                     coroutineScope.launch {
                         (context.applicationContext as? com.campus.network.CampusApplication)?.ensureStreamChatInitialized()
+                        val loginAccountKey = com.campus.network.core.network.SupabaseSessionStore.currentAuthUserId()
+                            ?: sessionUser.userId.takeIf { it.isNotBlank() }
+                            ?: sessionUser.email
+                        com.campus.network.AccountSessionManager.prepareForAccountLogin(
+                            context = context,
+                            container = container,
+                            newAccountKey = loginAccountKey,
+                            streamChatEngine = streamChatEngine,
+                            messagesViewModel = resolvedMessagesViewModel,
+                            channelsViewModel = resolvedChannelsViewModel
+                        )
                         val matchedUni = directoryRepository.resolveUniversityFromEmail(sessionUser.email)
                         val countryEntry = matchedUni?.let { u ->
                             directoryRepository.getCountries().firstOrNull { it.code.equals(u.countryCode, ignoreCase = true) }
@@ -818,15 +839,15 @@ fun CampusNavHost(
                 },
                 onSignOut = {
                     coroutineScope.launch {
-                        profileViewModel.resetDeletionState()
-                        com.campus.network.core.ui.components.MoodCheckIn.clearActiveUser()
-                        container.moodCheckInRepository.clearSession()
-                        val authClient = com.campus.network.core.network.SupabaseGoogleAuthClient(context)
-                        authClient.signOut()
-                        studentProfileRepository.signOut()
-                        serverRepository.clearLocalCache()
-                        resolvedChannelsViewModel.clearSession()
-                        profileViewModel.onEvent(com.campus.network.feature.profile.ProfileEvent.SignOut)
+                        com.campus.network.AccountSessionManager.signOutCompletely(
+                            context = context,
+                            container = container,
+                            authClient = authClient,
+                            streamChatEngine = streamChatEngine,
+                            messagesViewModel = resolvedMessagesViewModel,
+                            channelsViewModel = resolvedChannelsViewModel,
+                            profileViewModel = profileViewModel
+                        )
                         navController.navigate(Screen.Auth.route) {
                             popUpTo(0) { inclusive = true }
                         }

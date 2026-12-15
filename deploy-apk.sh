@@ -172,6 +172,41 @@ with open(path, "w", encoding="utf-8") as f:
 PY
 }
 
+write_version_manifest() {
+    local apk_path="$1"
+    local apk_url="$2"
+    mkdir -p "$PROJECT_DIR/public"
+    local sha=""
+    if [[ -n "$apk_path" && -f "$apk_path" ]]; then
+        sha="$(sha256sum "$apk_path" | awk '{print $1}')"
+    fi
+    APK_URL="$apk_url" APK_SHA="$sha" python3 - <<'PY'
+import json, os, re
+
+gradle_path = "app/build.gradle.kts"
+with open(gradle_path, "r", encoding="utf-8") as f:
+    src = f.read()
+
+vc_match = re.search(r"versionCode\s*=\s*(\d+)", src)
+vn_match = re.search(r'versionName\s*=\s*"([^"]+)"', src)
+version_code = int(vc_match.group(1)) if vc_match else 1
+version_name = vn_match.group(1) if vn_match else "1.0.0"
+
+manifest = {
+    "versionCode": version_code,
+    "versionName": version_name,
+    "minSupportedVersionCode": version_code,
+    "forceUpdate": True,
+    "apkUrl": os.environ["APK_URL"],
+    "sha256": os.environ.get("APK_SHA", "")
+}
+with open("public/version.json", "w", encoding="utf-8") as f:
+    json.dump(manifest, f, indent=2)
+    f.write("\n")
+print(f"📝 Updated public/version.json -> versionCode={version_code}, versionName={version_name}")
+PY
+}
+
 run_firebase_hosting_deploy() {
     if [[ "$VERBOSE" == true ]]; then
         firebase deploy --only hosting --debug
@@ -198,7 +233,8 @@ deploy_hosting() {
         echo "   $EXTERNAL_URL"
         rm -f "$PROJECT_DIR/public"/campus*.bin
         configure_firebase_json_redirect "$EXTERNAL_URL"
-        echo "🌐 Deploying landing page only (5.7 KB) to Firebase Hosting..."
+        write_version_manifest "" "https://modified-silo-476908-b3.web.app/campus.apk"
+        echo "🌐 Deploying landing page & version.json (5.7 KB) to Firebase Hosting..."
         run_firebase_hosting_deploy
         return
     fi
@@ -214,6 +250,7 @@ deploy_hosting() {
     rm -f "$PROJECT_DIR/public"/campus*.bin
     stage_apk "$apk_path" "$PROJECT_DIR/public/campus.bin"
     configure_firebase_json_local
+    write_version_manifest "$PROJECT_DIR/public/campus.bin" "https://modified-silo-476908-b3.web.app/campus.apk"
 
     echo "🔐 Staged universal APK: public/campus.bin ($(human_mb "$PROJECT_DIR/public/campus.bin")) <- $(basename "$apk_path")"
     echo "ℹ️  Note: Firebase Hosting counts FILES ([0/1] (0%)), not bytes; a large binary stays at 0% until finished."
@@ -255,8 +292,9 @@ deploy_github_release() {
     mkdir -p "$PROJECT_DIR/public"
     rm -f "$PROJECT_DIR/public"/campus*.bin
     configure_firebase_json_redirect "$asset_url"
+    write_version_manifest "$staged_asset" "https://modified-silo-476908-b3.web.app/campus.apk"
 
-    echo "🌐 Deploying landing page redirect (5.7 KB) to Firebase Hosting..."
+    echo "🌐 Deploying landing page redirect & version.json to Firebase Hosting..."
     run_firebase_hosting_deploy
 }
 

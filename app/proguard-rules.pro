@@ -65,3 +65,10 @@
 
 # JNI: native entry points must keep names.
 -keepclasseswithmembernames class * { native <methods>; }
+
+# Rive Android Runtime (preserve native JNI bindings & animation views)
+-keep class app.rive.runtime.kotlin.** { *; }
+-keepclassmembers class app.rive.runtime.kotlin.** { *; }
+-keep class app.rive.runtime.kotlin.core.** { *; }
+-keepclassmembers class app.rive.runtime.kotlin.core.** { *; }
+-dontwarn app.rive.runtime.kotlin.**

@@ -71,6 +71,9 @@ class DeltaSyncManager private constructor(
 
     /** Throws on a table failure; callers can safely retry because each table advances its own cursor. */
     suspend fun syncAll(): Map<String, Long> = withContext(ioDispatcher) {
+        if (com.campus.network.core.network.SupabaseSessionStore.accessToken() == null) {
+            return@withContext emptyMap()
+        }
         linkedMapOf(
             "campusprofile" to syncProfile(),
             "servers" to syncServers(),
@@ -87,6 +90,9 @@ class DeltaSyncManager private constructor(
      * retry; permanent failures transition to FAILED for an explicit user retry.
      */
     suspend fun syncPendingWrites(): Boolean = withContext(ioDispatcher) {
+        if (com.campus.network.core.network.SupabaseSessionStore.accessToken() == null) {
+            return@withContext false
+        }
         var shouldRetry = false
         suspend fun accept(retry: Boolean) {
             shouldRetry = shouldRetry || retry
@@ -532,6 +538,19 @@ class DeltaSyncManager private constructor(
     }
 
     private suspend fun uploadDirectMessage(row: ChatMessageEntity): Boolean {
+        val activeProfile = database.studentProfileDao().getProfileSync()
+        val activeIdentifiers = buildSet {
+            activeProfile?.studentId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let(::add)
+            activeProfile?.universityEmail?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let(::add)
+            com.campus.network.core.network.SupabaseSessionStore.currentAuthUserId()
+                ?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let(::add)
+        }
+        val rowOwner = row.ownerUserId.trim().lowercase()
+        if (activeIdentifiers.isEmpty() || rowOwner.isEmpty() || rowOwner !in activeIdentifiers) {
+            // Never upload an orphaned or cross-account pending DM; purge it locally instead.
+            runCatching { database.chatMessageDao().deleteMessage(row.id) }
+            return false
+        }
         val result = runCatching {
             val remoteImage = (row.imageUrl ?: row.imageUri)
                 ?.takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }

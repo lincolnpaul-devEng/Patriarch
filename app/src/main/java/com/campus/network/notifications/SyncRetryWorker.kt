@@ -29,6 +29,9 @@ class SyncRetryWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        if (com.campus.network.core.network.SupabaseSessionStore.accessToken() == null) {
+            return Result.success()
+        }
         return try {
             val manager = DeltaSyncManager.get(applicationContext)
             val shouldRetry = if (inputData.getBoolean(KEY_RETRY_FAILED, false)) {
@@ -94,6 +97,12 @@ class SyncRetryWorker(
                 ExistingPeriodicWorkPolicy.KEEP,
                 periodicWork
             )
+        }
+
+        fun cancel(context: Context) {
+            val wm = WorkManager.getInstance(context)
+            wm.cancelUniqueWork(WORK_NAME)
+            wm.cancelUniqueWork(IMMEDIATE_WORK_NAME)
         }
     }
 }

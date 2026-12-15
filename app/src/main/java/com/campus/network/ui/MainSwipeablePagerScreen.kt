@@ -124,7 +124,9 @@ fun MainSwipeablePagerScreen(
         3 -> messagesUiState.currentScreen != MessagesScreenMode.THREADS
         else -> false
     }
-    val isPagerSwipeEnabled = !isInNestedSubScreen
+    val isInActiveCall = messagesUiState.currentScreen == MessagesScreenMode.AUDIO_CALL ||
+        messagesUiState.currentScreen == MessagesScreenMode.VIDEO_CALL
+    val isPagerSwipeEnabled = !isInNestedSubScreen && !isInActiveCall
 
     fun navigateToTab(targetPage: Int) {
         if (targetPage == pagerState.currentPage) return
@@ -370,14 +372,21 @@ fun MainSwipeablePagerScreen(
                         },
                         onSignOut = {
                             coroutineScope.launch {
-                                profileViewModel.resetDeletionState()
-                                com.campus.network.core.ui.components.MoodCheckIn.clearActiveUser()
+                                val app = context.applicationContext as? com.campus.network.CampusApplication
                                 val authClient = com.campus.network.core.network.SupabaseGoogleAuthClient(context)
-                                authClient.signOut()
-                                studentProfileRepository.signOut()
-                                serverRepository.clearLocalCache()
-                                channelsViewModel.clearSession()
-                                profileViewModel.onEvent(com.campus.network.feature.profile.ProfileEvent.SignOut)
+                                com.campus.network.AccountSessionManager.signOutCompletely(
+                                    context = context,
+                                    container = app?.container,
+                                    authClient = authClient,
+                                    streamChatEngine = app?.streamChatEngine,
+                                    messagesViewModel = messagesViewModel,
+                                    channelsViewModel = channelsViewModel,
+                                    profileViewModel = profileViewModel
+                                )
+                                if (app == null) {
+                                    serverRepository.clearLocalCache()
+                                    studentProfileRepository.signOut()
+                                }
                                 navController.navigate(Screen.Auth.route) {
                                     popUpTo(0) { inclusive = true }
                                 }
@@ -390,7 +399,8 @@ fun MainSwipeablePagerScreen(
         }
     }
 
-        // Accessible single-tap + keyboard/switch focusable 5-tab navigation dock
+        // Accessible single-tap + keyboard/switch focusable 5-tab navigation dock (hidden during full-screen calls)
+        if (!isInActiveCall) {
         Surface(
             color = navBarBg,
             modifier = Modifier.fillMaxWidth()
@@ -460,6 +470,7 @@ fun MainSwipeablePagerScreen(
                     }
                 }
             }
+        }
         }
     }
 }

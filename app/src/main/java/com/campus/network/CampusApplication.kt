@@ -125,6 +125,11 @@ class CampusApplication : Application(), ImageLoaderFactory {
         // 1. Initialize Bundled Google Unicode Emoji Font (Supports all ~3,700+ emojis offline)
         EmojiCompat.init(BundledEmojiCompatConfig(this))
 
+        // 1b. Initialize Rive native runtime for animated network error views
+        runCatching {
+            app.rive.runtime.kotlin.core.Rive.init(this)
+        }
+
         // 2. Initialize AppContainer (owns Room Local Cache + app-scoped repositories)
         container = DefaultAppContainer(this)
 
@@ -186,14 +191,16 @@ class CampusApplication : Application(), ImageLoaderFactory {
                 if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                 ) {
-                    // Device came back online — trigger immediate delta sync of all tables + live realtime reconnect
-                    applicationScope.launch {
-                        runCatching {
-                            DeltaSyncManager.get(context).syncAll()
+                    // Device came back online — trigger immediate delta sync only while signed in
+                    if (SupabaseSessionStore.accessToken() != null) {
+                        applicationScope.launch {
+                            runCatching {
+                                DeltaSyncManager.get(context).syncAll()
+                            }
                         }
+                        container.liveStreamRealtimeCoordinator.reconnectIfActive()
+                        SyncRetryWorker.runNow(context)
                     }
-                    container.liveStreamRealtimeCoordinator.reconnectIfActive()
-                    SyncRetryWorker.runNow(context)
                 }
             }
         }

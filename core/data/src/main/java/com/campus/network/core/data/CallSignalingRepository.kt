@@ -43,6 +43,26 @@ internal data class CallSessionStatusUpdateRow(
     val updated_at_epoch_ms: Long
 )
 
+internal fun resolveCallParticipantName(
+    resolvedMap: Map<String, String>,
+    participantId: String,
+    fallbackName: String,
+    defaultLabel: String
+): String {
+    val cleanIdKey = participantId.trim().lowercase()
+    val byId = cleanIdKey.takeIf { it.isNotBlank() }?.let { resolvedMap[it] }
+        ?.takeIf(String::isRealProfileDisplayName)
+    if (byId != null) return byId.trim()
+
+    val cleanFallback = fallbackName.trim()
+    val byFallbackKey = cleanFallback.lowercase().takeIf { it.isNotBlank() }?.let { resolvedMap[it] }
+        ?.takeIf(String::isRealProfileDisplayName)
+    if (byFallbackKey != null) return byFallbackKey.trim()
+
+    if (cleanFallback.isRealProfileDisplayName()) return cleanFallback
+    return defaultLabel
+}
+
 /**
  * Supabase-backed call invite signaling.
  * Works across two devices when both can reach PostgREST.
@@ -55,20 +75,23 @@ class CallSignalingRepository(
 
     suspend fun createOutgoingInvite(invite: OutgoingCallInvite): Result<CallSession> =
         withContext(ioDispatcher) {
-            val profileNames = try {
-                profileNameResolver.resolve(listOf(invite.callerId, invite.calleeId))
-            } catch (error: Exception) {
-                return@withContext Result.failure(error)
-            }
-            val callerName = profileNames[invite.callerId.trim().lowercase()]
-                ?.takeIf(String::isRealProfileDisplayName)
-            val calleeName = profileNames[invite.calleeId.trim().lowercase()]
-                ?.takeIf(String::isRealProfileDisplayName)
-            if (callerName == null || calleeName == null) {
-                return@withContext Result.failure(
-                    IllegalStateException("Supabase profile names are required to start a call")
+            val profileNames = runCatching {
+                profileNameResolver.resolve(
+                    listOf(invite.callerId, invite.calleeId, invite.callerName, invite.calleeName)
                 )
-            }
+            }.getOrDefault(emptyMap())
+            val callerName = resolveCallParticipantName(
+                resolvedMap = profileNames,
+                participantId = invite.callerId,
+                fallbackName = invite.callerName,
+                defaultLabel = "Patriarch User"
+            )
+            val calleeName = resolveCallParticipantName(
+                resolvedMap = profileNames,
+                participantId = invite.calleeId,
+                fallbackName = invite.calleeName,
+                defaultLabel = "Campus Peer"
+            )
             val now = System.currentTimeMillis()
             val session = CallSession(
                 id = "call_${UUID.randomUUID()}",

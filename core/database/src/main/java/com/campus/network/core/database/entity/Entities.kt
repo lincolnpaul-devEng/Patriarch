@@ -62,7 +62,12 @@ data class AcademicChannelEntity(
     val isPinned: Boolean
 )
 
-@Entity(tableName = "chat_messages")
+@Entity(
+    tableName = "chat_messages",
+    indices = [
+        androidx.room.Index(value = ["ownerUserId", "channelId", "timestampEpochMs"])
+    ]
+)
 data class ChatMessageEntity(
     @PrimaryKey val id: String,
     val channelId: String,
@@ -80,7 +85,9 @@ data class ChatMessageEntity(
     val isDelivered: Boolean = true,
     val isRead: Boolean = true,
     val syncStatus: String = SyncStatus.SYNCED.name,
-    val syncId: String? = null
+    val syncId: String? = null,
+    @androidx.room.ColumnInfo(defaultValue = "")
+    val ownerUserId: String = ""
 )
 
 @Entity(tableName = "market_items")

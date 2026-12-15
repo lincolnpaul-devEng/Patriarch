@@ -83,6 +83,13 @@ class StreamChatEngine(
         return@withContext callResult.map { it.user }
     }
 
+    suspend fun disconnect(flushPersistence: Boolean = true) = withContext(ioDispatcher) {
+        runCatching {
+            client?.disconnect(flushPersistence)?.await()
+        }
+        Unit
+    }
+
     /**
      * Sends an inline peer transaction settlement payload inside a Stream Chat channel.
      */

@@ -2,11 +2,15 @@ package com.campus.network.core.ui.components
 
 import com.campus.network.core.ui.components.HomescreenOrange
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -17,14 +21,18 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -33,6 +41,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -40,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +67,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -65,21 +76,77 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import app.rive.runtime.kotlin.RiveAnimationView
+import app.rive.runtime.kotlin.core.Alignment as RiveAlignment
+import app.rive.runtime.kotlin.core.Fit
+import app.rive.runtime.kotlin.core.Rive
 import com.airbnb.lottie.compose.LottieAnimation
 import com.airbnb.lottie.compose.LottieCompositionSpec
 import com.airbnb.lottie.compose.LottieConstants
 import com.airbnb.lottie.compose.rememberLottieComposition
 import com.campus.network.core.ui.R
 import com.campus.network.core.ui.accessibility.accessibleFocusIndicator
+import com.campus.network.core.ui.accessibility.accessibleHeading
 import com.campus.network.core.ui.accessibility.accessibleLiveRegion
+import com.campus.network.core.ui.accessibility.accessiblePane
 import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import com.campus.network.core.ui.accessibility.decorativeMedia
 import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
+import com.campus.network.core.ui.theme.AppSansFontFamily
 import com.campus.network.core.ui.theme.BorderStrong
 import com.campus.network.core.ui.theme.BrandBluePrimary
+import com.campus.network.core.ui.theme.CampusThemeController
+import com.campus.network.core.ui.theme.DarkTextPrimary
+import com.campus.network.core.ui.theme.DarkTextSecondary
+import com.campus.network.core.ui.theme.TextOnPurplePrimary
+import com.campus.network.core.ui.theme.TextOnPurpleSecondary
 import com.campus.network.core.ui.theme.TextSecondary
+import com.campus.network.core.ui.theme.TextWhite
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
+
+object CampusNetworkPolicy {
+    /**
+     * Evaluates system network capabilities strictly so offline / captive-portal / suspended
+     * interfaces do not falsely report as online.
+     */
+    fun evaluateCapabilities(
+        hasInternet: Boolean,
+        isValidated: Boolean,
+        isNotSuspended: Boolean,
+        downstreamKbps: Int
+    ): Pair<Boolean, Boolean> {
+        val online = hasInternet && isValidated && isNotSuspended
+        val slow = downstreamKbps in 1..1800
+        return online to slow
+    }
+
+    /**
+     * Maps raw connectivity / backend exceptions to user-safe copy matching the network screen.
+     */
+    fun friendlyNetworkErrorMessage(rawMessage: String?): String {
+        val msg = rawMessage?.trim().orEmpty().lowercase()
+        return when {
+            msg.isBlank() ||
+                msg.contains("unknownhost") ||
+                msg.contains("unable to resolve") ||
+                msg.contains("connect") ||
+                msg.contains("timeout") ||
+                msg.contains("network") ||
+                msg.contains("socket") ||
+                msg.contains("eof") ->
+                "No internet connection. Check your network and try again."
+            else ->
+                "Sorry about that. There was an error loading content."
+        }
+    }
+}
 
 @Stable
 class CampusNetworkState(
@@ -107,11 +174,32 @@ private fun queryNetworkSnapshot(connectivityManager: ConnectivityManager): Pair
         val activeNetwork = connectivityManager.activeNetwork ?: return false to false
         val caps = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return false to false
         val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        val isNotSuspended = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
+        val isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        val isNotSuspended = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
         val downstreamKbps = caps.linkDownstreamBandwidthKbps
-        val isSlow = downstreamKbps in 1..1800
-        (hasInternet && !isNotSuspended) to isSlow
-    }.getOrDefault(true to false)
+        CampusNetworkPolicy.evaluateCapabilities(
+            hasInternet = hasInternet,
+            isValidated = isValidated,
+            isNotSuspended = isNotSuspended,
+            downstreamKbps = downstreamKbps
+        )
+    }.getOrDefault(false to false)
+}
+
+private suspend fun probeLiveReachability(): Boolean = withContext(Dispatchers.IO) {
+    runCatching {
+        val conn = (URL("https://clients3.google.com/generate_204").openConnection() as HttpURLConnection).apply {
+            requestMethod = "HEAD"
+            connectTimeout = 2_500
+            readTimeout = 2_500
+            useCaches = false
+        }
+        try {
+            conn.responseCode in 200..399
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrDefault(false)
 }
 
 /**
@@ -122,6 +210,7 @@ private fun queryNetworkSnapshot(connectivityManager: ConnectivityManager): Pair
 fun rememberCampusNetworkState(): CampusNetworkState {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val connectivityManager = remember(context) {
         context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     }
@@ -135,10 +224,12 @@ fun rememberCampusNetworkState(): CampusNetworkState {
             isInitiallySlow = initialSnapshot.second,
             onRetryRequest = {
                 val target = stateRef ?: return@CampusNetworkState
+                if (target.isRetrying) return@CampusNetworkState
                 coroutineScope.launch {
                     target.isRetrying = true
-                    delay(900L)
-                    val (onlineNow, slowNow) = queryNetworkSnapshot(connectivityManager)
+                    val (snapshotOnline, slowNow) = queryNetworkSnapshot(connectivityManager)
+                    val onlineNow = if (snapshotOnline) true else probeLiveReachability()
+                    delay(260L)
                     val wasOffline = !target.isOnline
                     target.isOnline = onlineNow
                     target.isSlowNetwork = slowNow
@@ -159,8 +250,8 @@ fun rememberCampusNetworkState(): CampusNetworkState {
     }
 
     DisposableEffect(connectivityManager) {
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
+        fun syncFromCallback() {
+            mainHandler.post {
                 val (onlineNow, slowNow) = queryNetworkSnapshot(connectivityManager)
                 val wasOffline = !networkState.isOnline
                 networkState.isOnline = onlineNow
@@ -169,26 +260,15 @@ fun rememberCampusNetworkState(): CampusNetworkState {
                     networkState.showRestoredBanner = true
                 }
             }
+        }
 
-            override fun onLost(network: Network) {
-                val (onlineNow, slowNow) = queryNetworkSnapshot(connectivityManager)
-                networkState.isOnline = onlineNow
-                networkState.isSlowNetwork = slowNow
-            }
-
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = syncFromCallback()
+            override fun onLost(network: Network) = syncFromCallback()
             override fun onCapabilitiesChanged(
                 network: Network,
                 networkCapabilities: NetworkCapabilities
-            ) {
-                val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                val downstream = networkCapabilities.linkDownstreamBandwidthKbps
-                val wasOffline = !networkState.isOnline
-                networkState.isOnline = hasInternet
-                networkState.isSlowNetwork = downstream in 1..1800
-                if (wasOffline && hasInternet) {
-                    networkState.showRestoredBanner = true
-                }
-            }
+            ) = syncFromCallback()
         }
 
         val request = NetworkRequest.Builder()
@@ -534,6 +614,155 @@ fun CampusInlineNetworkAlertCard(
                 fontWeight = FontWeight.Bold,
                 color = Color.White
             )
+        }
+    }
+}
+
+/**
+ * Full-screen Network Error view styled with Patriarch's signature Homescreen dotted canvas
+ * (`HomescreenBackground`), theme typography/buttons, and the Rive `orange_unsuccess_screen` animation.
+ */
+@Composable
+fun CampusNetworkErrorScreen(
+    onTryAgainClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    isRetrying: Boolean = false,
+    title: String = "Let's try that again",
+    subtitle: String = "Sorry about that. There was an error loading\ncontent.",
+    actionLabel: String = "Try again"
+) {
+    val isDarkMode by CampusThemeController.isDarkMode.collectAsState()
+    val reducedMotion = rememberReducedMotionEnabled()
+    val view = LocalView.current
+
+    // Match system status-bar icon contrast cleanly against Light purple (#A969FE) or Dark obsidian (#0E0B1A).
+    DisposableEffect(view, isDarkMode) {
+        var ctx: Context = view.context
+        while (ctx is ContextWrapper && ctx !is Activity) {
+            ctx = ctx.baseContext
+        }
+        val window = (ctx as? Activity)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        val prevLightStatus = controller?.isAppearanceLightStatusBars
+        controller?.isAppearanceLightStatusBars = !isDarkMode
+        onDispose {
+            if (controller != null && prevLightStatus != null) {
+                controller.isAppearanceLightStatusBars = prevLightStatus
+            }
+        }
+    }
+
+    val titleColor = if (isDarkMode) DarkTextPrimary else TextOnPurplePrimary
+    val subtitleColor = if (isDarkMode) DarkTextSecondary else TextOnPurpleSecondary
+    val buttonBg = if (isDarkMode) HomescreenPurple else BrandBluePrimary
+    val buttonText = if (isDarkMode) HomescreenInk else TextWhite
+    val buttonBorder = if (isDarkMode) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.28f)
+
+    HomescreenBackground(
+        modifier = modifier
+            .fillMaxSize()
+            .accessiblePane("Network error")
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 36.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(200.dp)
+                        .decorativeMedia(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            runCatching { Rive.init(ctx.applicationContext) }
+                            RiveAnimationView(ctx).apply {
+                                runCatching {
+                                    setRiveResource(
+                                        resId = R.raw.orange_unsuccess_screen,
+                                        fit = Fit.CONTAIN,
+                                        alignment = RiveAlignment.CENTER,
+                                        autoplay = !reducedMotion
+                                    )
+                                }
+                            }
+                        }
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Text(
+                    text = title,
+                    fontFamily = AppSansFontFamily,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = titleColor,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.accessibleHeading()
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Text(
+                    text = subtitle,
+                    fontFamily = AppSansFontFamily,
+                    fontSize = 14.5.sp,
+                    lineHeight = 20.sp,
+                    color = subtitleColor,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(24.dp))
+
+                Button(
+                    onClick = onTryAgainClick,
+                    enabled = !isRetrying,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, buttonBorder),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = buttonBg,
+                        contentColor = buttonText,
+                        disabledContainerColor = buttonBg.copy(alpha = 0.72f),
+                        disabledContentColor = buttonText
+                    ),
+                    contentPadding = PaddingValues(horizontal = 26.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 140.dp, minHeight = 48.dp)
+                        .accessibleTouchTarget()
+                        .accessibleFocusIndicator(shape = CircleShape)
+                ) {
+                    if (isRetrying) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = buttonText
+                        )
+                    } else {
+                        Text(
+                            text = actionLabel,
+                            fontFamily = AppSansFontFamily,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
         }
     }
 }

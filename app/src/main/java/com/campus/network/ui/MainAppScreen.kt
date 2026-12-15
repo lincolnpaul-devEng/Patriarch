@@ -25,6 +25,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,8 +58,10 @@ import com.campus.network.feature.messages.MessagesViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.campus.network.core.ui.components.CampusNetworkErrorScreen
 import com.campus.network.core.ui.components.CampusOfflineTopBanner
 import com.campus.network.core.ui.components.rememberCampusNetworkState
+import com.campus.network.feature.messages.MessagesEvent
 import com.campus.network.ui.navigation.CampusNavHost
 import com.campus.network.ui.navigation.Screen
 import kotlinx.coroutines.delay
@@ -74,7 +77,10 @@ fun MainAppScreen(
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
+    val currentBaseRoute = currentRoute?.substringBefore("?")?.substringBefore("/")
     val networkState = rememberCampusNetworkState()
+    val shouldShowGlobalNetworkError = !networkState.isOnline && currentBaseRoute != Screen.Splash.route
+    var wasOffline by remember { mutableStateOf(!networkState.isOnline) }
 
     val studentProfileRepository = container.studentProfileRepository
 
@@ -97,6 +103,16 @@ fun MainAppScreen(
             }
         }
     )
+
+    LaunchedEffect(networkState.isOnline) {
+        if (!networkState.isOnline) {
+            wasOffline = true
+        } else if (wasOffline) {
+            wasOffline = false
+            container.deltaSyncManager.retryFailedSyncs()
+            messagesViewModel.onEvent(MessagesEvent.FlushPendingMessages)
+        }
+    }
 
     val academicChannelsRepository = container.academicChannelsRepository
     val serverRepository = container.serverRepository
@@ -144,7 +160,11 @@ fun MainAppScreen(
                     snapshots = snapshots
                 )
             }
-            com.campus.network.core.ui.notifications.CampusSystemNotificationCenter.setActiveUserId(context, activeUserId)
+            com.campus.network.core.ui.notifications.CampusSystemNotificationCenter.setActiveUserProfile(
+                context,
+                activeUserId,
+                currentProfile?.avatarUrl
+            )
             com.campus.network.notifications.CampusNotificationPollManager.setRecipientUserId(
                 context,
                 activeUserId,
@@ -160,7 +180,9 @@ fun MainAppScreen(
                         hostName = stream.broadcasterName.ifBlank { "Campus peer" },
                         streamTitle = stream.title,
                         viewerCount = stream.viewerCount.coerceAtLeast(1),
-                        categoryTag = stream.category.uppercase()
+                        categoryTag = stream.category.uppercase(),
+                        hostUserId = stream.broadcasterId,
+                        hostAvatarUrl = stream.broadcasterAvatarUrl
                     )
                 }
             )
@@ -171,7 +193,17 @@ fun MainAppScreen(
         } else {
             com.campus.network.core.ui.components.MoodCheckIn.clearActiveUser()
             container.moodCheckInRepository.clearSession()
+            com.campus.network.core.ui.notifications.CampusSystemNotificationCenter.setActiveUserId(context, null)
+            com.campus.network.notifications.CampusNotificationPollManager.setRecipientUserId(context, null, null)
         }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(activeUserId, currentProfile?.avatarUrl) {
+        com.campus.network.core.ui.notifications.CampusSystemNotificationCenter.setActiveUserProfile(
+            context = context,
+            userId = activeUserId.ifBlank { null },
+            avatarUrl = currentProfile?.avatarUrl
+        )
     }
 
     var incomingLiveAlert by remember { mutableStateOf<LiveStream?>(null) }
@@ -300,13 +332,22 @@ fun MainAppScreen(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Global Floating Top Offline Toast Banner (Pattern A)
-            CampusOfflineTopBanner(
-                isOnline = networkState.isOnline,
-                showRestoredBanner = networkState.showRestoredBanner,
-                onRetryClick = { networkState.triggerRetry() },
-                modifier = Modifier.align(Alignment.TopCenter)
-            )
+            // Full-screen Reddit-style Network Error gate so users never act on partial/stale offline UI state
+            if (shouldShowGlobalNetworkError) {
+                CampusNetworkErrorScreen(
+                    isRetrying = networkState.isRetrying,
+                    onTryAgainClick = { networkState.triggerRetry() },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                // Brief top confirmation when connection is restored
+                CampusOfflineTopBanner(
+                    isOnline = true,
+                    showRestoredBanner = networkState.showRestoredBanner,
+                    onRetryClick = { networkState.triggerRetry() },
+                    modifier = Modifier.align(Alignment.TopCenter)
+                )
+            }
 
             // Real-time Live Broadcast Alert Pill (appears when another student goes live)
             val liveAlert = incomingLiveAlert
@@ -396,8 +437,8 @@ fun MainAppScreen(
 
             // Global Mood Tracker Mascot Overlay ("What's your vibe today?")
             val messagesUiState by messagesViewModel.uiState.collectAsStateWithLifecycle()
-            val currentBaseRoute = currentRoute?.substringBefore("?")?.substringBefore("/")
             val canPresentMoodPrompt = activeUserId.isNotBlank() &&
+                !shouldShowGlobalNetworkError &&
                 !isInLiveBroadcastOrFeed &&
                 messagesUiState.callState == null &&
                 currentBaseRoute != Screen.Splash.route &&

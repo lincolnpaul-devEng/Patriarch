@@ -122,7 +122,9 @@ data class CampusNotification(
     val date: String,
     val description: String,
     val isUnread: Boolean,
-    val destination: NotificationDestination = NotificationDestination.None
+    val destination: NotificationDestination = NotificationDestination.None,
+    val avatarUrl: String? = null,
+    val actorDisplayName: String = ""
 )
 
 /**
@@ -178,11 +180,21 @@ fun NotificationsScreen(
                     val requests = serverRepository.getPendingReceivedFriendRequests(cleanUserId, cleanEmail)
                         .firstOrNull()
                         .orEmpty()
+                    val friendIds = requests.map { it.friendUserId.trim() }.filter { it.isNotBlank() }
+                    val friendProfiles = if (friendIds.isNotEmpty()) {
+                        runCatching {
+                            SupabaseProfileNameResolver(SupabaseSdkClientProvider.defaultClient)
+                                .resolveByExactUserIds(friendIds)
+                        }.getOrDefault(emptyMap())
+                    } else {
+                        emptyMap()
+                    }
                     requests.forEach { req ->
                         val peerId = req.friendUserId.trim()
                         if (peerId.isBlank() || !req.friendDisplayName.isRealProfileDisplayName()) return@forEach
                         val initial = req.friendDisplayName.trim().take(1).uppercase()
                         val dateStr = formatNotificationDate(req.lastInteractionEpochMs)
+                        val friendAvatarUrl = friendProfiles[peerId.lowercase()]?.avatarUrl
                         list.add(
                             CampusNotification(
                                 id = "fr_${req.id}",
@@ -196,7 +208,9 @@ fun NotificationsScreen(
                                 destination = NotificationDestination.FriendRequest(
                                     peerUserId = peerId,
                                     peerName = req.friendDisplayName
-                                )
+                                ),
+                                avatarUrl = friendAvatarUrl,
+                                actorDisplayName = req.friendDisplayName
                             )
                         )
                     }
@@ -225,18 +239,21 @@ fun NotificationsScreen(
                     }.decodeList<HubNotificationRow>()
 
                     val actorIds = remoteRows.map { it.actor_user_id }
-                    val profileNames = SupabaseProfileNameResolver(supabase).resolve(actorIds)
+                    val exactProfiles = SupabaseProfileNameResolver(supabase).resolveByExactUserIds(actorIds)
                     for (obj in remoteRows) {
                         val id = obj.id
                         val type = obj.type.uppercase()
                         val title = obj.title
                         val body = obj.body
                         val isRead = obj.is_read
-                        val actorUserId = obj.actor_user_id
-                        val actorName = profileNames[actorUserId.lowercase()]
+                        val actorUserId = obj.actor_user_id.trim()
+                        val resolvedActor = actorUserId.takeIf { it.isNotBlank() }
+                            ?.let { exactProfiles[it.lowercase()] }
+                        val actorName = resolvedActor?.name
                             ?.takeIf { it.isRealProfileDisplayName() }
                             ?: obj.actor_name.takeIf { it.isRealProfileDisplayName() }
                             .orEmpty()
+                        val actorAvatarUrl = resolvedActor?.avatarUrl
                         val threadId = obj.thread_id.orEmpty()
                         val payload = obj.payload_json
                         val createdAtMs = if (obj.created_at_epoch_ms > 0L) obj.created_at_epoch_ms else System.currentTimeMillis()
@@ -307,7 +324,9 @@ fun NotificationsScreen(
                                     date = dateStr,
                                     description = displayBody,
                                     isUnread = !isRead,
-                                    destination = dest
+                                    destination = dest,
+                                    avatarUrl = actorAvatarUrl,
+                                    actorDisplayName = actorName.ifBlank { displayTitle }
                                 )
                             )
                         }
@@ -744,20 +763,16 @@ private fun NotificationCard(
             verticalAlignment = Alignment.Top
         ) {
             // Circular Avatar Badge on Left
-            Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(CircleShape)
-                    .background(notification.avatarBgColor),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = notification.initial,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = notification.initialTextColor
-                )
-            }
+            com.campus.network.core.ui.components.CampusStudentAvatar(
+                avatarUrl = notification.avatarUrl,
+                fullName = notification.actorDisplayName.ifBlank { notification.initial },
+                modifier = Modifier.size(46.dp),
+                shape = CircleShape,
+                initialsColor = notification.initialTextColor,
+                backgroundColor = notification.avatarBgColor,
+                fontSize = 18.sp,
+                hideFromAccessibility = true
+            )
 
             Spacer(modifier = Modifier.width(14.dp))
 
