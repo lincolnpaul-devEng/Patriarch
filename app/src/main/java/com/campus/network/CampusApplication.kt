@@ -167,6 +167,9 @@ class CampusApplication : Application(), ImageLoaderFactory {
                     apiKey = BuildConfig.STREAM_API_KEY,
                     tokenFetcher = { userId ->
                         SupabaseSdkClientProvider.fetchStreamToken(userId = userId)
+                    },
+                    callPreparer = { userId, callId ->
+                        SupabaseSdkClientProvider.prepareStreamCall(userId = userId, callId = callId)
                     }
                 )
             )

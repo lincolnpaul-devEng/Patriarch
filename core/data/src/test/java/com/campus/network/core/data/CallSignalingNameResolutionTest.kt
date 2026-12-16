@@ -35,4 +35,15 @@ class CallSignalingNameResolutionTest {
         )
         assertEquals("Campus Peer", defaultName)
     }
+
+    @Test
+    fun resolveCallParticipantName_returnsEmptyStringForBlankDefaultWhenUnresolved() {
+        val unresolved = resolveCallParticipantName(
+            resolvedMap = emptyMap(),
+            participantId = "user-789",
+            fallbackName = "Campus Peer",
+            defaultLabel = ""
+        )
+        assertEquals("", unresolved)
+    }
 }

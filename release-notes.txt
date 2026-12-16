@@ -1,6 +1,11 @@
+- Fixed native ToneGenerator double-release crash (SIGABRT) during audio and video calls.
+- Fixed SQL constraint rejections on outgoing call invites and added automatic JWT refresh before retry.
+- Fixed Stream Video server-prepared call join ordering with clean retry handling.
+- Enabled release error logging in logcat and safe call error diagnostic codes.
 - Fixed DM cross-account routing using exact participant identity matching.
 - Fixed notification display to load strict per-user profile avatar URLs.
 - Enforced full account session isolation across logout and login transitions (owner-scoped Room messages, socket teardown, and sync watermarks).
 - Enforced a maximum of 2 accounts per device with flagging and signup/login blocking.
-- Fixed end-to-end audio/video calling (sanitized Stream user IDs, pre-warmed client, real-time call signaling, runtime permissions, CameraX handoff, and WebRTC R8 keep rules).
+- Fixed end-to-end audio/video calling (JWT refresh retry, server-side Stream call preparation, stale client reconnect retry, OEM audio/camera isolation, runtime permissions, CameraX handoff, and R8 Moshi/Stream/WebRTC keep rules).
+- Added WhatsApp-style in-chat call logs and dedicated Recent Calls tab with All/Missed filters, unseen missed-call badge, call details sheet, and one-tap Voice/Video call-back.
 - Fixed Messages screen real-name resolution (removed raw UUID and generic fallbacks with owner-scoped profile hydration).

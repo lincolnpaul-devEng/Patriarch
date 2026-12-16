@@ -25,14 +25,15 @@ object StreamVideoClientHost {
         apiKey: String,
         userId: String,
         tokenFetcher: suspend (userId: String) -> Result<String>,
-        displayNameResolver: suspend (userId: String) -> String = { it }
+        displayNameResolver: suspend (userId: String) -> String = { it },
+        forceRecreate: Boolean = false
     ): StreamVideo = mutex.withLock {
         val normalizedId = userId.trim()
         require(apiKey.isNotBlank()) { "STREAM_API_KEY is blank" }
         require(normalizedId.isNotBlank()) { "userId required for Stream Video" }
         val streamUserId = StreamVideoCallMediaProvider.sanitizeUserId(normalizedId)
 
-        if (StreamVideo.isInstalled && connectedUserId == streamUserId) {
+        if (!forceRecreate && StreamVideo.isInstalled && connectedUserId == streamUserId) {
             return@withLock StreamVideo.instance()
         }
         if (StreamVideo.isInstalled) {

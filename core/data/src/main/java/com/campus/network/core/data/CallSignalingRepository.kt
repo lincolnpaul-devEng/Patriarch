@@ -5,7 +5,9 @@ import com.campus.network.core.model.CallSession
 import com.campus.network.core.model.CallSessionStatus
 import com.campus.network.core.model.OutgoingCallInvite
 import com.campus.network.core.model.isRealProfileDisplayName
+import com.campus.network.core.network.PostgrestHttpException
 import com.campus.network.core.network.SupabaseSdkClientProvider
+import com.campus.network.core.network.SupabaseSessionStore
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.query.Columns
@@ -78,24 +80,50 @@ class CallSignalingRepository(
 ) {
     private val profileNameResolver = SupabaseProfileNameResolver(supabase)
 
+    private suspend fun ensureAuthSessionIfDefaultClient() {
+        if (supabase === SupabaseSdkClientProvider.defaultClient) {
+            runCatching { SupabaseSdkClientProvider.ensureSessionLoaded() }
+        }
+    }
+
+    private fun isAuthOrJwtFailure(err: Throwable): Boolean {
+        if (err is PostgrestHttpException && (err.status == 401 || err.status == 403)) {
+            return true
+        }
+        val msg = err.message?.lowercase().orEmpty()
+        return msg.contains("401") ||
+            msg.contains("403") ||
+            msg.contains("jwt") ||
+            msg.contains("expired") ||
+            msg.contains("unauthorized")
+    }
+
     suspend fun createOutgoingInvite(invite: OutgoingCallInvite): Result<CallSession> =
         withContext(ioDispatcher) {
-            val profileNames = runCatching {
-                profileNameResolver.resolve(
-                    listOf(invite.callerId, invite.calleeId, invite.callerName, invite.calleeName)
-                )
-            }.getOrDefault(emptyMap())
+            ensureAuthSessionIfDefaultClient()
+            val needsProfileResolution =
+                !invite.callerName.trim().isRealProfileDisplayName() ||
+                    !invite.calleeName.trim().isRealProfileDisplayName()
+            val profileNames = if (needsProfileResolution) {
+                runCatching {
+                    profileNameResolver.resolve(
+                        listOf(invite.callerId, invite.calleeId, invite.callerName, invite.calleeName)
+                    )
+                }.getOrDefault(emptyMap())
+            } else {
+                emptyMap()
+            }
             val callerName = resolveCallParticipantName(
                 resolvedMap = profileNames,
                 participantId = invite.callerId,
                 fallbackName = invite.callerName,
-                defaultLabel = "Patriarch User"
+                defaultLabel = ""
             )
             val calleeName = resolveCallParticipantName(
                 resolvedMap = profileNames,
                 participantId = invite.calleeId,
                 fallbackName = invite.calleeName,
-                defaultLabel = "Campus Peer"
+                defaultLabel = ""
             )
             val now = System.currentTimeMillis()
             val session = CallSession(
@@ -110,27 +138,47 @@ class CallSignalingRepository(
                 createdAtEpochMs = now,
                 updatedAtEpochMs = now
             )
-            runCatching {
-                supabase.from("campus_call_sessions").upsert(
-                    CallSessionRow(
-                        id = session.id,
-                        channel_id = session.channelId,
-                        caller_id = session.callerId,
-                        caller_name = session.callerName,
-                        callee_id = session.calleeId,
-                        callee_name = session.calleeName,
-                        media_kind = session.mediaKind.name,
-                        status = session.status.name,
-                        created_at_epoch_ms = session.createdAtEpochMs,
-                        updated_at_epoch_ms = session.updatedAtEpochMs
-                    )
-                )
+            val row = CallSessionRow(
+                id = session.id,
+                channel_id = session.channelId,
+                caller_id = session.callerId,
+                caller_name = session.callerName,
+                callee_id = session.calleeId,
+                callee_name = session.calleeName,
+                media_kind = session.mediaKind.name,
+                status = session.status.name,
+                created_at_epoch_ms = session.createdAtEpochMs,
+                updated_at_epoch_ms = session.updatedAtEpochMs
+            )
+            val firstAttempt = runCatching {
+                supabase.from("campus_call_sessions").insert(row)
                 session
+            }
+            val firstErr = firstAttempt.exceptionOrNull()
+            if (firstErr != null && isAuthOrJwtFailure(firstErr) &&
+                supabase === SupabaseSdkClientProvider.defaultClient
+            ) {
+                val refreshToken = runCatching {
+                    SupabaseSessionStore.session()?.optString("refresh_token")
+                }.getOrNull()
+                val refreshed = runCatching {
+                    SupabaseSdkClientProvider.refreshSession(refreshToken)
+                }.getOrNull()
+                if (refreshed.isNullOrBlank()) {
+                    runCatching { SupabaseSdkClientProvider.ensureSessionLoaded() }
+                }
+                runCatching {
+                    supabase.from("campus_call_sessions").insert(row)
+                    session
+                }
+            } else {
+                firstAttempt
             }
         }
 
     suspend fun updateStatus(sessionId: String, status: CallSessionStatus): Result<Unit> =
         withContext(ioDispatcher) {
+            ensureAuthSessionIfDefaultClient()
             runCatching {
                 val now = System.currentTimeMillis()
                 supabase.from("campus_call_sessions").update(
@@ -150,6 +198,7 @@ class CallSignalingRepository(
     suspend fun getSessionStatus(sessionId: String): CallSessionStatus? = withContext(ioDispatcher) {
         val cleanId = sessionId.trim()
         if (cleanId.isBlank()) return@withContext null
+        ensureAuthSessionIfDefaultClient()
         val row = runCatching {
             supabase.from("campus_call_sessions")
                 .select(columns = Columns.list("status")) {
@@ -165,6 +214,7 @@ class CallSignalingRepository(
     }
 
     suspend fun getSession(sessionId: String): CallSession? = withContext(ioDispatcher) {
+        ensureAuthSessionIfDefaultClient()
         val rows: List<CallSessionRow> = runCatching {
             supabase.from("campus_call_sessions")
                 .select(columns = Columns.ALL) {
@@ -184,6 +234,7 @@ class CallSignalingRepository(
     suspend fun fetchIncomingRinging(calleeUserId: String): List<CallSession> =
         withContext(ioDispatcher) {
             if (calleeUserId.isBlank()) return@withContext emptyList()
+            ensureAuthSessionIfDefaultClient()
             val rows: List<CallSessionRow> = runCatching {
                 supabase.from("campus_call_sessions")
                     .select(columns = Columns.ALL) {
@@ -209,6 +260,7 @@ class CallSignalingRepository(
         withContext(ioDispatcher) {
             val cleanId = userId.trim()
             if (cleanId.isBlank()) return@withContext emptyList()
+            ensureAuthSessionIfDefaultClient()
             val rows: List<CallSessionRow> = runCatching {
                 supabase.from("campus_call_sessions")
                     .select(columns = Columns.ALL) {
@@ -247,6 +299,7 @@ class CallSignalingRepository(
         val cleanChannel = channelId.trim()
         val cleanUser = currentUserId.trim()
         if (cleanChannel.isBlank() || cleanUser.isBlank()) return@withContext emptyList()
+        ensureAuthSessionIfDefaultClient()
         val rows: List<CallSessionRow> = runCatching {
             supabase.from("campus_call_sessions")
                 .select(columns = Columns.ALL) {

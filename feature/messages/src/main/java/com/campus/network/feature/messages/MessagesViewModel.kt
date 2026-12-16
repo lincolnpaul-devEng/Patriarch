@@ -2866,24 +2866,56 @@ class MessagesViewModel(
         }
     }
 
+    private fun safeCallErrorCodeTag(err: Throwable): String {
+        if (err is PostgrestHttpException) {
+            val sqlCode = runCatching {
+                JSONObject(err.body).optString("code").trim()
+            }.getOrDefault("").filter { it.isLetterOrDigit() || it == '_' }.take(12)
+            return if (sqlCode.isNotEmpty()) "${err.status}/$sqlCode" else "${err.status}"
+        }
+        val simpleName = err::class.java.simpleName.trim()
+            .filter { it.isLetterOrDigit() }
+            .take(20)
+        return simpleName.ifBlank { "ERR" }
+    }
+
     private fun friendlyCallFailureMessage(err: Throwable): String {
         val raw = err.message?.trim().orEmpty().lowercase()
+        val isAuthStatus = err is PostgrestHttpException && (err.status == 401 || err.status == 403)
         return when {
             raw.contains("microphone permission") ||
                 raw.contains("record_audio") ->
                 "Microphone permission is required to connect audio/video calls."
             raw.contains("camera permission") ->
                 "Camera permission is required for video calls."
+            isAuthStatus ||
+                raw.contains("401") ||
+                raw.contains("jwt") ||
+                raw.contains("session expired") ||
+                raw.contains("sign in") ||
+                raw.contains("not belong") ->
+                "Your session needs to refresh before calling. Please try again."
+            raw.contains("403") ||
+                raw.contains("42501") ||
+                raw.contains("row-level security") ||
+                raw.contains("permission") ||
+                raw.contains("unauthorized") ->
+                "Call authorization failed. Please re-open the chat and try again."
             raw.contains("unknownhost") ||
                 raw.contains("unable to resolve") ||
-                raw.contains("connect") ||
                 raw.contains("timeout") ||
                 raw.contains("network") ||
                 raw.contains("socket") ||
-                raw.contains("eof") ->
+                raw.contains("eof") ||
+                raw.contains("websocket") ->
                 "No internet connection. Please check your network and try again."
+            raw.contains("stream") ||
+                raw.contains("join") ||
+                raw.contains("token") ||
+                raw.contains("sfu") ->
+                "Could not connect call media. Please check your connection and try again."
             else ->
-                "Could not connect the call. Please try again."
+                "Could not connect the call. Please try again. (${safeCallErrorCodeTag(err)})"
         }
     }
 

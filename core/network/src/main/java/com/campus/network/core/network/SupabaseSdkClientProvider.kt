@@ -171,29 +171,72 @@ class SupabaseSdkClientProvider(
         avatarUrl: String? = null
     ): Result<String> = withContext(ioDispatcher) {
         runCatching {
-            val jwt = SupabaseSessionStore.validAccessToken(supabaseUrl = supabaseUrl, anonKey = supabaseKey)
-            val payload = JSONObject().apply {
-                put("userId", userId)
-                if (!displayName.isNullOrBlank()) put("name", displayName)
-                if (!avatarUrl.isNullOrBlank()) put("image", avatarUrl)
-            }
-            val response = edgeFunctionHttpClient.post("${supabaseUrl.trimEnd('/')}/functions/v1/stream-token") {
-                header("apikey", supabaseKey)
-                header("Authorization", "Bearer $jwt")
-                contentType(ContentType.Application.Json)
-                setBody(payload.toString())
-            }
-            val responseText = response.bodyAsText()
-            if (!response.status.isSuccess()) {
-                throw IllegalStateException("Stream token edge function failed (${response.status.value}): $responseText")
-            }
-            val json = JSONObject(responseText)
+            val json = invokeStreamTokenEndpoint(
+                userId = userId,
+                displayName = displayName,
+                avatarUrl = avatarUrl,
+                callId = null,
+                callType = null
+            )
             if (json.has("token")) {
                 json.getString("token")
             } else {
-                throw IllegalStateException("Edge function error: ${json.optString("error", responseText)}")
+                throw IllegalStateException("Edge function error: ${json.optString("error", json.toString())}")
             }
         }
+    }
+
+    /**
+     * Best-effort server-side Stream Video call/user preparation via the `stream-token` Edge Function.
+     * Pre-creates the call room using a `{ server: true }` JWT so `user`-role clients can join even
+     * if `create-call` is restricted on the Stream dashboard's `default` call type.
+     */
+    suspend fun prepareStreamCall(
+        userId: String,
+        callId: String,
+        callType: String = "default"
+    ): Result<Boolean> = withContext(ioDispatcher) {
+        runCatching {
+            val json = invokeStreamTokenEndpoint(
+                userId = userId,
+                displayName = null,
+                avatarUrl = null,
+                callId = callId,
+                callType = callType
+            )
+            json.optBoolean("callPrepared", false)
+        }
+    }
+
+    private suspend fun invokeStreamTokenEndpoint(
+        userId: String,
+        displayName: String?,
+        avatarUrl: String?,
+        callId: String?,
+        callType: String?
+    ): JSONObject {
+        val jwt = SupabaseSessionStore.validAccessToken(supabaseUrl = supabaseUrl, anonKey = supabaseKey)
+        if (jwt.isBlank()) throw SecurityException("Sign in to place calls")
+        val payload = JSONObject().apply {
+            put("userId", userId)
+            if (!displayName.isNullOrBlank()) put("name", displayName)
+            if (!avatarUrl.isNullOrBlank()) put("image", avatarUrl)
+            if (!callId.isNullOrBlank()) {
+                put("callId", callId)
+                put("callType", callType ?: "default")
+            }
+        }
+        val response = edgeFunctionHttpClient.post("${supabaseUrl.trimEnd('/')}/functions/v1/stream-token") {
+            header("apikey", supabaseKey)
+            header("Authorization", "Bearer $jwt")
+            contentType(ContentType.Application.Json)
+            setBody(payload.toString())
+        }
+        val responseText = response.bodyAsText()
+        if (!response.status.isSuccess()) {
+            throw IllegalStateException("Stream token edge function failed (${response.status.value}): $responseText")
+        }
+        return JSONObject(responseText)
     }
 
     companion object {
@@ -223,5 +266,12 @@ class SupabaseSdkClientProvider(
             displayName: String? = null,
             avatarUrl: String? = null
         ): Result<String> = instance.fetchStreamToken(userId, displayName, avatarUrl)
+
+        /** Shared helper to pre-create a Stream Video call room server-side. */
+        suspend fun prepareStreamCall(
+            userId: String,
+            callId: String,
+            callType: String = "default"
+        ): Result<Boolean> = instance.prepareStreamCall(userId, callId, callType)
     }
 }

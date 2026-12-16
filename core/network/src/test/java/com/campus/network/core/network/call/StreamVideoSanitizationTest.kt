@@ -49,5 +49,6 @@ class StreamVideoSanitizationTest {
         assertEquals("call_abc-123", StreamVideoCallMediaProvider.sanitizeCallId("call_ABC-123"))
         assertEquals("dm-123-456", StreamVideoCallMediaProvider.sanitizeCallId("dm/123:456"))
         assertEquals("campus-call", StreamVideoCallMediaProvider.sanitizeCallId("   "))
+        assertEquals(64, StreamVideoCallMediaProvider.sanitizeCallId("call_" + "x".repeat(80)).length)
     }
 }

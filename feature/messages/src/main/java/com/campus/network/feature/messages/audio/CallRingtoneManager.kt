@@ -10,12 +10,14 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Call ringback / incoming ringtone using ToneGenerator with proper audio routing.
@@ -33,6 +35,8 @@ class CallRingtoneManager(
     private val audioManager =
         context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
+    private val toneLock = Any()
+    private val sessionGeneration = AtomicLong(0L)
     private var toneGenerator: ToneGenerator? = null
     private var toneLoopJob: Job? = null
     private var vibrator: Vibrator? = null
@@ -58,22 +62,12 @@ class CallRingtoneManager(
         if (!prepareAudioSession(forIncoming = false)) {
             Log.w(TAG, "Outgoing ringback: audio session prepare failed")
         }
-
-        toneLoopJob = scope.launch(Dispatchers.Default) {
-            try {
-                // STREAM_RING is audible without an active Telecom voice call route.
-                toneGenerator = ToneGenerator(AudioManager.STREAM_RING, 90)
-                Log.i(TAG, "Outgoing ringback started")
-                while (isActive) {
-                    toneGenerator?.startTone(ToneGenerator.TONE_SUP_RINGTONE, 1200)
-                    delay(3200L)
-                }
-            } catch (t: Throwable) {
-                Log.e(TAG, "Outgoing ringback failed", t)
-            } finally {
-                releaseToneGenerator()
-            }
-        }
+        startToneLoop(
+            volume = 90,
+            toneDurationMs = 1200,
+            cycleDelayMs = 3200L,
+            label = "Outgoing ringback"
+        )
     }
 
     /** Incoming ringtone + vibration while callee decides. */
@@ -96,24 +90,66 @@ class CallRingtoneManager(
             Log.w(TAG, "Incoming vibration failed", t)
         }
 
+        startToneLoop(
+            volume = ToneGenerator.MAX_VOLUME,
+            toneDurationMs = 1400,
+            cycleDelayMs = 3000L,
+            label = "Incoming ringtone"
+        )
+    }
+
+    private fun startToneLoop(
+        volume: Int,
+        toneDurationMs: Int,
+        cycleDelayMs: Long,
+        label: String
+    ) {
+        val myGen = sessionGeneration.get()
         toneLoopJob = scope.launch(Dispatchers.Default) {
+            if (!isActive || sessionGeneration.get() != myGen) return@launch
+            var ownedToneGenerator: ToneGenerator? = null
             try {
-                toneGenerator = ToneGenerator(AudioManager.STREAM_RING, ToneGenerator.MAX_VOLUME)
-                Log.i(TAG, "Incoming ringtone started")
-                while (isActive) {
-                    toneGenerator?.startTone(ToneGenerator.TONE_SUP_RINGTONE, 1400)
-                    delay(3000L)
+                // STREAM_RING is audible without an active Telecom voice call route.
+                val created = ToneGenerator(AudioManager.STREAM_RING, volume)
+                val installed = synchronized(toneLock) {
+                    if (!isActive || sessionGeneration.get() != myGen) {
+                        false
+                    } else {
+                        toneGenerator = created
+                        ownedToneGenerator = created
+                        true
+                    }
                 }
+                if (!installed) {
+                    runCatching { created.release() }
+                    return@launch
+                }
+                Log.i(TAG, "$label started")
+                while (isActive && sessionGeneration.get() == myGen) {
+                    val shouldContinue = synchronized(toneLock) {
+                        if (sessionGeneration.get() != myGen || toneGenerator !== created) {
+                            false
+                        } else {
+                            created.startTone(ToneGenerator.TONE_SUP_RINGTONE, toneDurationMs)
+                            true
+                        }
+                    }
+                    if (!shouldContinue) break
+                    delay(cycleDelayMs)
+                }
+            } catch (_: CancellationException) {
+                // Normal shutdown via stop().
             } catch (t: Throwable) {
-                Log.e(TAG, "Incoming ringtone failed", t)
+                Log.e(TAG, "$label failed", t)
             } finally {
-                releaseToneGenerator()
+                ownedToneGenerator?.let { releaseToneGenerator(expected = it) }
             }
         }
     }
 
     @Synchronized
     fun stop(restoreAudioMode: Boolean = true) {
+        sessionGeneration.incrementAndGet()
         toneLoopJob?.cancel()
         toneLoopJob = null
         releaseToneGenerator()
@@ -193,14 +229,17 @@ class CallRingtoneManager(
         }
     }
 
-    private fun releaseToneGenerator() {
-        try {
-            toneGenerator?.stopTone()
-            toneGenerator?.release()
-        } catch (t: Throwable) {
-            Log.w(TAG, "ToneGenerator release failed", t)
-        } finally {
+    private fun releaseToneGenerator(expected: ToneGenerator? = null) {
+        synchronized(toneLock) {
+            val current = toneGenerator ?: return
+            if (expected != null && current !== expected) return
             toneGenerator = null
+            try {
+                current.stopTone()
+                current.release()
+            } catch (t: Throwable) {
+                Log.w(TAG, "ToneGenerator release failed", t)
+            }
         }
     }
 

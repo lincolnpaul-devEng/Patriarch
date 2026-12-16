@@ -22,7 +22,8 @@ class StreamVideoCallMediaProvider(
     private val appContext: Context,
     private val apiKey: String,
     private val tokenFetcher: suspend (userId: String) -> Result<String>,
-    private val displayNameResolver: suspend (userId: String) -> String = { it }
+    private val displayNameResolver: suspend (userId: String) -> String = { it },
+    private val callPreparer: (suspend (userId: String, callId: String) -> Result<Boolean>)? = null
 ) : CallMediaProvider {
 
     override val providerId: String = "stream-video"
@@ -75,6 +76,7 @@ class StreamVideoCallMediaProvider(
             appContext.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
         val callId = sanitizeCallId(sessionId)
+        val streamUserId = sanitizeUserId(localUserId)
         return runCatching {
             _activeCall.value?.let { previous ->
                 if (previous.id != callId) {
@@ -84,25 +86,48 @@ class StreamVideoCallMediaProvider(
                     _activeCall.value = null
                 }
             }
-            val client = StreamVideoClientHost.ensureClient(
-                appContext = appContext,
-                apiKey = apiKey,
-                userId = localUserId,
-                tokenFetcher = tokenFetcher,
-                displayNameResolver = displayNameResolver
-            )
-            client.connectIfNotAlreadyConnected()
-            val call = client.call(CALL_TYPE, callId)
-            val joinResult = call.join(create = true)
-            if (joinResult.isFailure) {
-                runCatching { call.leave() }
-                throw joinResult.errorOrNull()?.let { Exception(it.message) }
-                    ?: IllegalStateException("Stream join failed")
+            val serverPrepared = callPreparer?.invoke(streamUserId, callId)?.getOrDefault(false) ?: false
+
+            suspend fun attemptJoin(forceRecreate: Boolean): Call {
+                val client = StreamVideoClientHost.ensureClient(
+                    appContext = appContext,
+                    apiKey = apiKey,
+                    userId = localUserId,
+                    tokenFetcher = tokenFetcher,
+                    displayNameResolver = displayNameResolver,
+                    forceRecreate = forceRecreate
+                )
+                client.connectIfNotAlreadyConnected()
+                val primaryCreate = !serverPrepared
+                var call = client.call(CALL_TYPE, callId)
+                var joinResult = call.join(create = primaryCreate)
+                if (joinResult.isFailure) {
+                    runCatching { call.leave() }
+                    call = client.call(CALL_TYPE, callId)
+                    joinResult = call.join(create = !primaryCreate)
+                }
+                if (joinResult.isFailure) {
+                    runCatching { call.leave() }
+                    throw joinResult.errorOrNull()?.let { Exception("Stream join failed: ${it.message}") }
+                        ?: IllegalStateException("Stream join failed")
+                }
+                return call
             }
-            call.microphone.setEnabled(true)
-            call.camera.setEnabled(isVideo && hasCameraPermission)
-            call.speaker.setEnabled(isVideo)
+
+            val call = try {
+                attemptJoin(forceRecreate = false)
+            } catch (firstErr: Throwable) {
+                Log.w(TAG, "First Stream join attempt failed for id=$callId; recreating client", firstErr)
+                attemptJoin(forceRecreate = true)
+            }
+
             _activeCall.value = call
+            runCatching { call.microphone.setEnabled(true) }
+                .onFailure { Log.w(TAG, "Post-join mic enable warning for id=$callId", it) }
+            runCatching { call.camera.setEnabled(isVideo && hasCameraPermission) }
+                .onFailure { Log.w(TAG, "Post-join camera enable warning for id=$callId", it) }
+            runCatching { call.speaker.setEnabled(isVideo) }
+                .onFailure { Log.w(TAG, "Post-join speaker enable warning for id=$callId", it) }
             Log.i(TAG, "Joined Stream call type=$CALL_TYPE id=$callId video=$isVideo cameraPerm=$hasCameraPermission")
         }
     }

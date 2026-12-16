@@ -8,14 +8,11 @@
 # Drop source/line metadata so stack traces and decompiled output carry no file names.
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,Exceptions
 
-# Strip all logging and stack trace printing from release binaries (no leaked flow/state in logcat).
+# Strip verbose/debug/info logs from release binaries while retaining w/e/wtf for diagnostics.
 -assumenosideeffects class android.util.Log {
     public static int v(...);
     public static int d(...);
     public static int i(...);
-    public static int w(...);
-    public static int e(...);
-    public static int wtf(...);
 }
 -assumenosideeffects class java.io.PrintStream {
     public void print(...);
@@ -73,8 +70,14 @@
 -keepclassmembers class app.rive.runtime.kotlin.core.** { *; }
 -dontwarn app.rive.runtime.kotlin.**
 
-# WebRTC & Stream Video SDK (protect camera capturers, audio device & JNI callbacks in R8 full mode)
+# WebRTC & Stream Video SDK (protect camera capturers, audio device, Moshi & JNI callbacks in R8 full mode)
 -keep class org.webrtc.** { *; }
 -dontwarn org.webrtc.**
+-keep class org.jni_zero.** { *; }
 -keep class io.getstream.video.android.** { *; }
 -keepclassmembers class io.getstream.video.android.** { *; }
+-keep class io.getstream.android.video.** { *; }
+-keepclassmembers class io.getstream.android.video.** { *; }
+-keep class stream.video.sfu.** { *; }
+-keep class com.squareup.moshi.** { *; }
+-keepclassmembers class com.squareup.moshi.** { *; }
