@@ -116,6 +116,21 @@ fun MainAppScreen(
 
     val academicChannelsRepository = container.academicChannelsRepository
     val serverRepository = container.serverRepository
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val socialFeedRepository = container.socialFeedRepository
+    val socialFeedStudentProfileRepository = container.studentProfileRepository
+    val socialFeedViewModel: com.campus.network.feature.hub.socialfeed.SocialFeedViewModel = viewModel(
+        factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return com.campus.network.feature.hub.socialfeed.SocialFeedViewModel(
+                    feedRepository = socialFeedRepository,
+                    studentProfileRepository = socialFeedStudentProfileRepository,
+                    context = appContext
+                ) as T
+            }
+        }
+    )
     val mapViewModel: com.campus.network.feature.map.MapViewModel =
         androidx.hilt.navigation.compose.hiltViewModel()
     val channelsViewModel: ChannelsViewModel = viewModel(
@@ -329,6 +344,7 @@ fun MainAppScreen(
                 messagesViewModel = messagesViewModel,
                 channelsViewModel = channelsViewModel,
                 mapViewModel = mapViewModel,
+                socialFeedViewModel = socialFeedViewModel,
                 modifier = Modifier.fillMaxSize()
             )
 

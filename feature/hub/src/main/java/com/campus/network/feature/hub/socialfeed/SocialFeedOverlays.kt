@@ -1,0 +1,1935 @@
+package com.campus.network.feature.hub.socialfeed
+
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.SubcomposeAsyncImage
+import com.campus.network.core.data.FeedAudience
+import com.campus.network.core.data.FeedCreatorProfileSummary
+import com.campus.network.core.data.FeedMode
+import com.campus.network.core.data.FeedPost
+import com.campus.network.core.data.FeedReply
+import com.campus.network.core.data.filterFeedPosts
+import com.campus.network.core.data.formatFeedRelativeTime
+import com.campus.network.core.ui.components.CampusStudentAvatar
+import com.campus.network.core.ui.components.HomescreenBackground
+
+@Composable
+internal fun SocialFeedOverlaysHost(
+    uiState: SocialFeedUiState,
+    palette: SocialFeedPalette,
+    viewModel: SocialFeedViewModel,
+    onNavigateToProfile: () -> Unit,
+    onMessageCreator: (FeedCreatorProfileSummary) -> Unit
+) {
+    val context = LocalContext.current
+
+    // 1. Repost / Quote / Share Spotlight Scrim Menu
+    AnimatedVisibility(
+        visible = uiState.repostMenuPost != null,
+        enter = fadeIn(tween(240)),
+        exit = fadeOut(tween(220))
+    ) {
+        val post = uiState.repostMenuPost
+        if (post != null) {
+            BackHandler { viewModel.closeRepostMenu() }
+            RepostSpotlightMenuOverlay(
+                post = post,
+                palette = palette,
+                currentUserAvatarUrl = uiState.currentUserAvatarUrl,
+                currentUserName = uiState.currentUserName,
+                onDismiss = { viewModel.closeRepostMenu() },
+                onRepost = { viewModel.confirmRepost(post) },
+                onQuote = { viewModel.openQuoteComposer(post) },
+                onShareVia = {
+                    viewModel.closeRepostMenu()
+                    val shareText = buildString {
+                        append("${post.authorName.ifBlank { "@${post.authorHandle}" }} on Campus Feed")
+                        if (post.body.isNotBlank()) {
+                            append(":\n\n")
+                            append(post.body)
+                        }
+                    }
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, shareText)
+                    }
+                    context.startActivity(Intent.createChooser(shareIntent, "Share post via"))
+                }
+            )
+        }
+    }
+
+    // 2. Reply / Quote Composer Sheet
+    AnimatedVisibility(
+        visible = uiState.composerTarget != null,
+        enter = fadeIn(tween(240)),
+        exit = fadeOut(tween(200))
+    ) {
+        val target = uiState.composerTarget
+        if (target != null) {
+            BackHandler { viewModel.closeComposer() }
+            ReplyOrQuoteComposerOverlay(
+                target = target,
+                palette = palette,
+                replies = uiState.composerReplies,
+                isRepliesLoading = uiState.isRepliesLoading,
+                isSubmitting = uiState.isSubmitting,
+                currentUserAvatarUrl = uiState.currentUserAvatarUrl,
+                currentUserName = uiState.currentUserName,
+                onDismiss = { viewModel.closeComposer() },
+                onSubmit = { body, imageUri, musicTag ->
+                    viewModel.submitReplyOrQuote(body, imageUri, musicTag)
+                }
+            )
+        }
+    }
+
+    // 3. New Post Sheet
+    AnimatedVisibility(
+        visible = uiState.isNewPostOpen,
+        enter = fadeIn(tween(240)),
+        exit = fadeOut(tween(200))
+    ) {
+        BackHandler { viewModel.closeNewPost() }
+        NewPostComposerOverlay(
+            palette = palette,
+            isSubmitting = uiState.isSubmitting,
+            currentUserAvatarUrl = uiState.currentUserAvatarUrl,
+            currentUserName = uiState.currentUserName,
+            onDismiss = { viewModel.closeNewPost() },
+            onSubmit = { body, imageUri, musicTag, audience ->
+                viewModel.submitNewPost(body, imageUri, musicTag, audience)
+            }
+        )
+    }
+
+    // 4. Full-Screen Search Overlay
+    AnimatedVisibility(
+        visible = uiState.isSearchOpen,
+        enter = fadeIn(tween(240)),
+        exit = fadeOut(tween(200))
+    ) {
+        BackHandler { viewModel.closeSearch() }
+        FeedSearchOverlay(
+            uiState = uiState,
+            palette = palette,
+            onDismiss = { viewModel.closeSearch() },
+            onQueryChange = { viewModel.updateSearchQuery(it) },
+            onChipClick = { query ->
+                viewModel.updateSearchQuery(query)
+                viewModel.rememberSearchQuery(query)
+            },
+            onCreatorClick = { userId ->
+                viewModel.rememberSearchQuery(userId)
+                val seed = uiState.allPosts.firstOrNull { it.authorId.equals(userId, ignoreCase = true) }
+                viewModel.openCreatorProfile(userId, seedPost = seed)
+            },
+            onPostClick = { post -> viewModel.jumpToPost(post.id) }
+        )
+    }
+
+    // 5. Creator Profile Overlay
+    AnimatedVisibility(
+        visible = uiState.activeCreatorProfile != null,
+        enter = fadeIn(tween(260)) + scaleIn(initialScale = 0.97f, animationSpec = tween(260)),
+        exit = fadeOut(tween(200))
+    ) {
+        val creator = uiState.activeCreatorProfile
+        if (creator != null) {
+            BackHandler { viewModel.closeCreatorProfile() }
+            val isSelf = uiState.currentUserId.isNotBlank() &&
+                creator.userId.equals(uiState.currentUserId, ignoreCase = true)
+            val creatorPosts = remember(uiState.allPosts, creator.userId) {
+                uiState.allPosts.filter { it.authorId.equals(creator.userId, ignoreCase = true) }
+            }
+            FeedCreatorProfileOverlay(
+                creator = creator,
+                palette = palette,
+                creatorPosts = creatorPosts,
+                isLoading = uiState.isCreatorProfileLoading,
+                isSelf = isSelf,
+                onDismiss = { viewModel.closeCreatorProfile() },
+                onFollowToggle = {
+                    if (isSelf) {
+                        viewModel.closeCreatorProfile()
+                        onNavigateToProfile()
+                    } else {
+                        viewModel.toggleFollowCreator(creator.userId)
+                    }
+                },
+                onMessageClick = { onMessageCreator(creator) },
+                onJumpToPost = { postId -> viewModel.jumpToPost(postId) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun RepostSpotlightMenuOverlay(
+    post: FeedPost,
+    palette: SocialFeedPalette,
+    currentUserAvatarUrl: String?,
+    currentUserName: String,
+    onDismiss: () -> Unit,
+    onRepost: () -> Unit,
+    onQuote: () -> Unit,
+    onShareVia: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.spotlightScrim)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 6.dp, vertical = 8.dp)
+        ) {
+            // Top bar: Close circle + dimmed self avatar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 9.5.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(palette.spotlightControlBg)
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "Close repost menu"
+                        }
+                        .clickable { onDismiss() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = null,
+                        tint = palette.spotlightControlIcon,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .alpha(0.45f)
+                        .clip(CircleShape)
+                        .background(palette.avatarPlaceholderBg)
+                ) {
+                    CampusStudentAvatar(
+                        avatarUrl = currentUserAvatarUrl,
+                        fullName = currentUserName,
+                        modifier = Modifier.fillMaxSize(),
+                        backgroundColor = palette.avatarPlaceholderBg,
+                        initialsColor = palette.avatarPlaceholderText,
+                        fontSize = 14.sp
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            // Spotlighted Post Card with highlighted accent repost pill
+            FeedPostCard(
+                post = post,
+                palette = palette,
+                isMine = false,
+                isHighlighted = false,
+                forceRepostHot = true,
+                onLikeClick = {},
+                onCommentClick = {},
+                onRepostClick = {},
+                onUserClick = {},
+                onCopyText = {},
+                onDeletePost = {},
+                onReportPost = {}
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Large bold menu actions ("Repost", "Quote", "Share via")
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                SpotlightActionRow(
+                    label = if (post.isRepostedByMe) "Undo repost" else "Repost",
+                    textColor = palette.onSpotlight,
+                    icon = {
+                        FeedRepostArrowIcon(
+                            color = palette.onSpotlight,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    },
+                    onClick = onRepost
+                )
+                SpotlightActionRow(
+                    label = "Quote",
+                    textColor = palette.onSpotlight,
+                    icon = {
+                        FeedPlusIcon(
+                            color = palette.onSpotlight,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    },
+                    onClick = onQuote
+                )
+                SpotlightActionRow(
+                    label = "Share via",
+                    textColor = palette.onSpotlight,
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = null,
+                            tint = palette.onSpotlight,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    },
+                    onClick = onShareVia
+                )
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+        }
+    }
+}
+
+@Composable
+private fun SpotlightActionRow(
+    label: String,
+    textColor: Color,
+    icon: @Composable () -> Unit,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        icon()
+        Spacer(modifier = Modifier.width(14.dp))
+        Text(
+            text = label,
+            fontSize = 32.sp,
+            lineHeight = 36.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = (-0.75).sp,
+            color = textColor
+        )
+    }
+}
+
+@Composable
+private fun ReplyOrQuoteComposerOverlay(
+    target: FeedComposerTarget,
+    palette: SocialFeedPalette,
+    replies: List<FeedReply>,
+    isRepliesLoading: Boolean,
+    isSubmitting: Boolean,
+    currentUserAvatarUrl: String?,
+    currentUserName: String,
+    onDismiss: () -> Unit,
+    onSubmit: (body: String, imageUri: Uri?, musicTag: String?) -> Unit
+) {
+    var text by remember(target.post.id, target.kind) { mutableStateOf("") }
+    var pickedImageUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedMusicTag by remember { mutableStateOf<String?>(null) }
+
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) pickedImageUri = uri
+    }
+
+    val isReady = (text.trim().isNotEmpty() || pickedImageUri != null) && !isSubmitting
+    val targetUserLabel = target.post.authorName.ifBlank { target.post.authorHandle }
+
+    HomescreenBackground {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+        ) {
+            // Top preview peek of quoted/replied post + Close & Reply buttons
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp)
+                    .clip(RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp))
+                    .background(palette.cardBg)
+            ) {
+                if (!target.post.imageUrl.isNullOrBlank()) {
+                    SubcomposeAsyncImage(
+                        model = target.post.imageUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(104.dp)
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(104.dp)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        contentAlignment = Alignment.BottomStart
+                    ) {
+                        Text(
+                            text = target.post.body,
+                            color = palette.cardTextPrimary,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                // Frosted gradient fade overlay over preview
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(104.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to palette.headerBackdrop.copy(alpha = 0.72f),
+                                0.45f to palette.headerBackdrop.copy(alpha = 0.48f),
+                                0.75f to palette.cardBg.copy(alpha = 0.25f),
+                                1.0f to palette.cardBg.copy(alpha = 0.96f)
+                            )
+                        )
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(palette.canvasButtonBg)
+                            .clickable { onDismiss() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close composer",
+                            tint = palette.onCanvasButton,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.weight(1f))
+
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = if (isReady) palette.accent else palette.onCanvasPrimary.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .height(40.dp)
+                            .clickable(enabled = isReady) {
+                                onSubmit(text, pickedImageUri, selectedMusicTag)
+                            }
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isSubmitting) {
+                                CircularProgressIndicator(
+                                    color = palette.onAccent,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            } else {
+                                Text(
+                                    text = if (target.kind == FeedComposerKind.REPLY) "Reply" else "Quote",
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isReady) palette.onAccent else palette.onCanvasPrimary.copy(alpha = 0.45f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Thread connector line + "replying to user" / "quoting user"
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 37.dp, end = 16.dp)
+                    .height(28.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(1.5.dp)
+                        .height(25.dp)
+                        .background(palette.onCanvasPrimary.copy(alpha = 0.7f))
+                )
+                Spacer(modifier = Modifier.width(14.dp))
+                Text(
+                    text = buildAnnotatedString {
+                        withStyle(SpanStyle(color = palette.onCanvasSecondary)) {
+                            append(if (target.kind == FeedComposerKind.REPLY) "replying to " else "quoting ")
+                        }
+                        withStyle(SpanStyle(color = palette.onCanvasPrimary, fontWeight = FontWeight.Medium)) {
+                            append(targetUserLabel)
+                        }
+                    },
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            // Themed Composer Sheet (25dp top rounded corners)
+            Surface(
+                shape = RoundedCornerShape(topStart = 25.dp, topEnd = 25.dp),
+                color = palette.cardBg,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 15.5.dp, vertical = 15.5.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CampusStudentAvatar(
+                            avatarUrl = currentUserAvatarUrl,
+                            fullName = currentUserName,
+                            modifier = Modifier.size(40.dp),
+                            backgroundColor = palette.avatarPlaceholderBg,
+                            initialsColor = palette.avatarPlaceholderText,
+                            fontSize = 14.sp
+                        )
+                        if (!selectedMusicTag.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = palette.pillBg,
+                                modifier = Modifier.clickable { selectedMusicTag = null }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Default.MusicNote, null, tint = palette.onPill, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(selectedMusicTag.orEmpty(), fontSize = 12.sp, color = palette.onPill)
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Box(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            BasicTextField(
+                                value = text,
+                                onValueChange = { if (it.length <= 280) text = it },
+                                textStyle = TextStyle(
+                                    color = palette.cardTextPrimary,
+                                    fontSize = 16.sp,
+                                    lineHeight = 22.sp
+                                ),
+                                cursorBrush = SolidColor(palette.accent),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f, fill = false),
+                                decorationBox = { inner ->
+                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                        if (text.isEmpty()) {
+                                            Text(
+                                                text = "Add your thoughts",
+                                                color = palette.cardTextMuted,
+                                                fontSize = 16.sp
+                                            )
+                                        }
+                                        inner()
+                                    }
+                                }
+                            )
+
+                            if (pickedImageUri != null) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(140.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                ) {
+                                    SubcomposeAsyncImage(
+                                        model = pickedImageUri,
+                                        contentDescription = "Selected attachment",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(6.dp)
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(palette.mediaDismissScrim)
+                                            .clickable { pickedImageUri = null },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Default.Close, null, tint = palette.onMediaDismiss, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+
+                            if (target.kind == FeedComposerKind.REPLY && (replies.isNotEmpty() || isRepliesLoading)) {
+                                Spacer(modifier = Modifier.height(14.dp))
+                                Text(
+                                    text = "Replies (${replies.size})",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.cardTextMuted
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                if (isRepliesLoading) {
+                                    CircularProgressIndicator(
+                                        color = palette.accent,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                } else {
+                                    LazyColumn(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        items(replies, key = { it.id }) { reply ->
+                                            Row(verticalAlignment = Alignment.Top) {
+                                                CampusStudentAvatar(
+                                                    avatarUrl = reply.authorAvatarUrl,
+                                                    fullName = reply.authorName,
+                                                    modifier = Modifier.size(28.dp),
+                                                    backgroundColor = palette.pillBg,
+                                                    initialsColor = palette.onPill,
+                                                    fontSize = 11.sp
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Text(
+                                                            text = reply.authorName.ifBlank { "Student" },
+                                                            fontSize = 13.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = palette.cardTextPrimary
+                                                        )
+                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                        Text(
+                                                            text = formatFeedRelativeTime(reply.createdAtEpochMs),
+                                                            fontSize = 11.5.sp,
+                                                            color = palette.cardTextMuted
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = reply.body,
+                                                        fontSize = 14.sp,
+                                                        color = palette.cardTextSecondary
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    ComposerToolbarRow(
+                        charCount = text.length,
+                        palette = palette,
+                        onPickPhoto = {
+                            imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        onToggleMusic = {
+                            selectedMusicTag = if (selectedMusicTag == null) "Campus FM • Lo-fi" else null
+                        },
+                        onInsertGifTag = {
+                            text = (text + if (text.isBlank()) "[GIF]" else " [GIF]").take(280)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NewPostComposerOverlay(
+    palette: SocialFeedPalette,
+    isSubmitting: Boolean,
+    currentUserAvatarUrl: String?,
+    currentUserName: String,
+    onDismiss: () -> Unit,
+    onSubmit: (body: String, imageUri: Uri?, musicTag: String?, audience: FeedAudience) -> Unit
+) {
+    var text by remember { mutableStateOf("") }
+    var pickedImageUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedMusicTag by remember { mutableStateOf<String?>(null) }
+    var audience by remember { mutableStateOf(FeedAudience.EVERYONE) }
+    var audienceMenuOpen by remember { mutableStateOf(false) }
+
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) pickedImageUri = uri
+    }
+
+    val isReady = (text.trim().isNotEmpty() || pickedImageUri != null) && !isSubmitting
+
+    HomescreenBackground {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+        ) {
+            // Header: Close circle, centered "New post", adaptive Post pill
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 15.5.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(palette.canvasButtonBg)
+                        .clickable { onDismiss() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close new post",
+                        tint = palette.onCanvasButton,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+
+                Text(
+                    text = "New post",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.onCanvasPrimary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f)
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = if (isReady) palette.accent else palette.onCanvasPrimary.copy(alpha = 0.14f),
+                    modifier = Modifier
+                        .height(40.dp)
+                        .clickable(enabled = isReady) {
+                            onSubmit(text, pickedImageUri, selectedMusicTag, audience)
+                        }
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isSubmitting) {
+                            CircularProgressIndicator(
+                                color = palette.onAccent,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else {
+                            Text(
+                                text = "Post",
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isReady) palette.onAccent else palette.onCanvasPrimary.copy(alpha = 0.45f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Composer Sheet
+            Surface(
+                shape = RoundedCornerShape(topStart = 25.dp, topEnd = 25.dp),
+                color = palette.cardBg,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 15.5.dp, vertical = 16.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CampusStudentAvatar(
+                            avatarUrl = currentUserAvatarUrl,
+                            fullName = currentUserName,
+                            modifier = Modifier.size(40.dp),
+                            backgroundColor = palette.avatarPlaceholderBg,
+                            initialsColor = palette.avatarPlaceholderText,
+                            fontSize = 14.sp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box {
+                            Surface(
+                                shape = RoundedCornerShape(15.dp),
+                                color = palette.pillBg,
+                                modifier = Modifier
+                                    .height(30.dp)
+                                    .clickable { audienceMenuOpen = true }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Public,
+                                        contentDescription = null,
+                                        tint = palette.onPill,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = audience.label,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.onPill
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = null,
+                                        tint = palette.onPill,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = audienceMenuOpen,
+                                onDismissRequest = { audienceMenuOpen = false },
+                                containerColor = palette.cardBg
+                            ) {
+                                FeedAudience.entries.forEach { option ->
+                                    DropdownMenuItem(
+                                        text = { Text(option.label, color = palette.cardTextPrimary) },
+                                        onClick = {
+                                            audience = option
+                                            audienceMenuOpen = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!selectedMusicTag.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(15.dp),
+                                color = palette.pillBg,
+                                modifier = Modifier
+                                    .height(30.dp)
+                                    .clickable { selectedMusicTag = null }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Default.MusicNote, null, tint = palette.onPill, modifier = Modifier.size(13.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(selectedMusicTag.orEmpty(), fontSize = 12.sp, color = palette.onPill)
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    BasicTextField(
+                        value = text,
+                        onValueChange = { if (it.length <= 280) text = it },
+                        textStyle = TextStyle(
+                            color = palette.cardTextPrimary,
+                            fontSize = 18.sp,
+                            lineHeight = 25.sp
+                        ),
+                        cursorBrush = SolidColor(palette.accent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        decorationBox = { inner ->
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                if (text.isEmpty()) {
+                                    Text(
+                                        text = "What’s on your mind?",
+                                        color = palette.cardTextMuted,
+                                        fontSize = 18.sp
+                                    )
+                                }
+                                inner()
+                            }
+                        }
+                    )
+
+                    if (pickedImageUri != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(170.dp)
+                                .padding(bottom = 12.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                        ) {
+                            SubcomposeAsyncImage(
+                                model = pickedImageUri,
+                                contentDescription = "Selected post photo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(8.dp)
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.mediaDismissScrim)
+                                    .clickable { pickedImageUri = null },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.Close, null, tint = palette.onMediaDismiss, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+
+                    ComposerToolbarRow(
+                        charCount = text.length,
+                        palette = palette,
+                        showCharRing = true,
+                        onPickPhoto = {
+                            imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        onToggleMusic = {
+                            selectedMusicTag = if (selectedMusicTag == null) "Campus FM • Chill" else null
+                        },
+                        onInsertGifTag = {
+                            text = (text + if (text.isBlank()) "[GIF]" else " [GIF]").take(280)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComposerToolbarRow(
+    charCount: Int,
+    palette: SocialFeedPalette,
+    showCharRing: Boolean = false,
+    onPickPhoto: () -> Unit,
+    onToggleMusic: () -> Unit,
+    onInsertGifTag: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(40.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(palette.pillBg)
+                .clickable(onClick = onPickPhoto),
+            contentAlignment = Alignment.Center
+        ) {
+            FeedPlusIcon(color = palette.onPill, modifier = Modifier.size(18.dp))
+        }
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(palette.pillBg)
+                .clickable(onClick = onToggleMusic),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.MusicNote,
+                contentDescription = "Tag music",
+                tint = palette.onPill,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(palette.pillBg)
+                .clickable(onClick = onInsertGifTag),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "GIF",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = palette.onPill
+            )
+        }
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        if (showCharRing) {
+            val remaining = 280 - charCount
+            val sweep by animateFloatAsState(
+                targetValue = (charCount.coerceIn(0, 280) / 280f) * 360f,
+                label = "CharProgressRing"
+            )
+            val ringColor = if (remaining <= 10) palette.error else palette.accent
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Canvas(modifier = Modifier.size(24.dp)) {
+                    drawCircle(
+                        color = palette.charRingTrack,
+                        style = Stroke(width = 2.6.dp.toPx())
+                    )
+                    drawArc(
+                        color = ringColor,
+                        startAngle = -90f,
+                        sweepAngle = sweep,
+                        useCenter = false,
+                        style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                }
+                if (remaining <= 40) {
+                    Text(
+                        text = remaining.toString(),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (remaining <= 10) palette.error else palette.cardTextMuted
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(4.dp))
+        }
+
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(palette.pillBg),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Public,
+                contentDescription = "Visibility",
+                tint = palette.onPill,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FeedSearchOverlay(
+    uiState: SocialFeedUiState,
+    palette: SocialFeedPalette,
+    onDismiss: () -> Unit,
+    onQueryChange: (String) -> Unit,
+    onChipClick: (String) -> Unit,
+    onCreatorClick: (String) -> Unit,
+    onPostClick: (FeedPost) -> Unit
+) {
+    val query = uiState.searchQuery
+    val trimmed = query.trim()
+
+    val people = remember(uiState.allPosts, uiState.currentUserId, trimmed) {
+        val uniqueCreators = uiState.allPosts
+            .filter { !it.authorId.equals(uiState.currentUserId, ignoreCase = true) }
+            .distinctBy { it.authorId.lowercase() }
+        if (trimmed.isBlank()) {
+            uniqueCreators.take(10)
+        } else {
+            val q = trimmed.lowercase()
+            uniqueCreators.filter {
+                it.authorName.lowercase().contains(q) || it.authorHandle.lowercase().contains(q)
+            }
+        }
+    }
+
+    val matchedPosts = remember(uiState.allPosts, trimmed) {
+        if (trimmed.isBlank()) emptyList()
+        else filterFeedPosts(
+            posts = uiState.allPosts,
+            feedMode = FeedMode.FOR_YOU,
+            followingIds = emptySet(),
+            query = trimmed
+        )
+    }
+
+    val suggestedTopics = remember(uiState.allPosts) {
+        val dynamicMusic = uiState.allPosts.mapNotNull { it.musicTag?.trim()?.takeIf { t -> t.isNotBlank() } }.distinct().take(2)
+        (dynamicMusic + listOf("campus", "music", "events", "study")).distinct().take(5)
+    }
+
+    HomescreenBackground {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            // Top search bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 15.5.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(palette.canvasButtonBg)
+                        .clickable { onDismiss() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Close, "Close search", tint = palette.onCanvasButton, modifier = Modifier.size(19.dp))
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(palette.cardBg)
+                        .border(0.5.dp, palette.cardBorder, RoundedCornerShape(20.dp))
+                        .padding(start = 13.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FeedSearchIcon(color = palette.cardTextMuted, modifier = Modifier.size(17.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = TextStyle(color = palette.cardTextPrimary, fontSize = 15.sp),
+                        cursorBrush = SolidColor(palette.accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = {
+                            if (trimmed.isNotBlank()) onChipClick(trimmed)
+                        }),
+                        modifier = Modifier.weight(1f),
+                        decorationBox = { inner ->
+                            Box(contentAlignment = Alignment.CenterStart) {
+                                if (query.isEmpty()) {
+                                    Text("Search people and posts", color = palette.cardTextMuted, fontSize = 15.sp)
+                                }
+                                inner()
+                            }
+                        }
+                    )
+                    if (query.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(palette.pillBg)
+                                .clickable { onQueryChange("") },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Close, "Clear search", tint = palette.onPill, modifier = Modifier.size(11.dp))
+                        }
+                    }
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(start = 15.5.dp, end = 15.5.dp, top = 8.dp, bottom = 48.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (trimmed.isBlank()) {
+                    if (uiState.recentSearches.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = "Recent",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.onCanvasSecondary,
+                                modifier = Modifier.padding(top = 6.dp, bottom = 4.dp)
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                uiState.recentSearches.forEach { item ->
+                                    SearchTopicChip(
+                                        label = item,
+                                        isRecent = true,
+                                        palette = palette,
+                                        onClick = { onChipClick(item) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Text(
+                            text = "Try searching",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.onCanvasSecondary,
+                            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            suggestedTopics.forEach { topic ->
+                                SearchTopicChip(
+                                    label = topic,
+                                    isRecent = false,
+                                    palette = palette,
+                                    onClick = { onChipClick(topic) }
+                                )
+                            }
+                        }
+                    }
+
+                    if (people.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = "People",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.onCanvasSecondary,
+                                modifier = Modifier.padding(top = 12.dp, bottom = 6.dp)
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                items(people, key = { it.authorId }) { creator ->
+                                    SearchCreatorCircleItem(
+                                        creatorPost = creator,
+                                        highlightQuery = "",
+                                        hasOrangeRing = !creator.imageUrl.isNullOrBlank(),
+                                        palette = palette,
+                                        onClick = { onCreatorClick(creator.authorId) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    if (people.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = "People",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.onCanvasSecondary,
+                                modifier = Modifier.padding(top = 6.dp, bottom = 6.dp)
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                items(people, key = { it.authorId }) { creator ->
+                                    SearchCreatorCircleItem(
+                                        creatorPost = creator,
+                                        highlightQuery = trimmed,
+                                        hasOrangeRing = !creator.imageUrl.isNullOrBlank(),
+                                        palette = palette,
+                                        onClick = { onCreatorClick(creator.authorId) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (matchedPosts.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = "Posts",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.onCanvasSecondary,
+                                modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
+                            )
+                        }
+                        items(matchedPosts, key = { it.id }) { post ->
+                            SearchResultPostRow(
+                                post = post,
+                                query = trimmed,
+                                palette = palette,
+                                onClick = { onPostClick(post) }
+                            )
+                        }
+                    }
+
+                    if (people.isEmpty() && matchedPosts.isEmpty()) {
+                        item {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 64.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(84.dp)
+                                        .clip(CircleShape)
+                                        .border(6.dp, palette.cardBorder, CircleShape)
+                                        .background(palette.avatarPlaceholderBg)
+                                ) {
+                                    CampusStudentAvatar(
+                                        avatarUrl = uiState.currentUserAvatarUrl,
+                                        fullName = uiState.currentUserName,
+                                        modifier = Modifier.fillMaxSize(),
+                                        backgroundColor = palette.avatarPlaceholderBg,
+                                        initialsColor = palette.avatarPlaceholderText,
+                                        fontSize = 24.sp
+                                    )
+                                }
+                                Text(
+                                    text = "Nothing found",
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.onCanvasPrimary
+                                )
+                                Text(
+                                    text = "No people or posts match “$trimmed”",
+                                    fontSize = 14.sp,
+                                    color = palette.onCanvasSecondary,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchTopicChip(
+    label: String,
+    isRecent: Boolean,
+    palette: SocialFeedPalette,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(17.dp),
+        color = palette.cardBg,
+        border = BorderStroke(0.5.dp, palette.cardBorder),
+        modifier = Modifier
+            .height(34.dp)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            if (isRecent) {
+                Icon(Icons.Default.AccessTime, null, tint = palette.cardTextMuted, modifier = Modifier.size(14.dp))
+            } else {
+                FeedSearchIcon(color = palette.cardTextMuted, modifier = Modifier.size(14.dp))
+            }
+            Text(
+                text = label,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.cardTextPrimary
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchCreatorCircleItem(
+    creatorPost: FeedPost,
+    highlightQuery: String,
+    hasOrangeRing: Boolean,
+    palette: SocialFeedPalette,
+    onClick: () -> Unit
+) {
+    val label = creatorPost.authorName.ifBlank { creatorPost.authorHandle }
+    Column(
+        modifier = Modifier
+            .width(70.dp)
+            .clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(CircleShape)
+                .border(
+                    width = 2.dp,
+                    color = if (hasOrangeRing) palette.accent else palette.onCanvasPrimary.copy(alpha = 0.25f),
+                    shape = CircleShape
+                )
+                .padding(3.dp)
+                .clip(CircleShape)
+                .background(palette.avatarPlaceholderBg)
+        ) {
+            CampusStudentAvatar(
+                avatarUrl = creatorPost.authorAvatarUrl,
+                fullName = label,
+                modifier = Modifier.fillMaxSize(),
+                backgroundColor = palette.avatarPlaceholderBg,
+                initialsColor = palette.avatarPlaceholderText,
+                fontSize = 18.sp
+            )
+        }
+        Text(
+            text = highlightedText(label, highlightQuery, palette),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = palette.onCanvasPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun SearchResultPostRow(
+    post: FeedPost,
+    query: String,
+    palette: SocialFeedPalette,
+    onClick: () -> Unit
+) {
+    val displayAuthor = post.authorName.ifBlank { post.authorHandle }
+    val snippet = post.body.ifBlank { if (!post.imageUrl.isNullOrBlank()) "Photo post" else "Post" }
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = palette.cardBg,
+        border = BorderStroke(0.5.dp, palette.cardBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            CampusStudentAvatar(
+                avatarUrl = post.authorAvatarUrl,
+                fullName = displayAuthor,
+                modifier = Modifier.size(40.dp),
+                backgroundColor = palette.avatarPlaceholderBg,
+                initialsColor = palette.avatarPlaceholderText,
+                fontSize = 14.sp
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = highlightedText(displayAuthor, query, palette),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.cardTextPrimary
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = formatFeedRelativeTime(post.createdAtEpochMs),
+                        fontSize = 12.sp,
+                        color = palette.cardTextMuted
+                    )
+                }
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = highlightedText(snippet, query, palette),
+                    fontSize = 13.5.sp,
+                    lineHeight = 18.sp,
+                    color = palette.cardTextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+private fun highlightedText(
+    text: String,
+    query: String,
+    palette: SocialFeedPalette
+) = buildAnnotatedString {
+    if (query.isBlank()) {
+        append(text)
+        return@buildAnnotatedString
+    }
+    val lower = text.lowercase()
+    val qLower = query.lowercase()
+    var cursor = 0
+    while (cursor < text.length) {
+        val hit = lower.indexOf(qLower, cursor)
+        if (hit < 0) {
+            append(text.substring(cursor))
+            break
+        }
+        if (hit > cursor) {
+            append(text.substring(cursor, hit))
+        }
+        withStyle(SpanStyle(background = palette.highlightBg, color = palette.onHighlight)) {
+            append(text.substring(hit, hit + qLower.length))
+        }
+        cursor = hit + qLower.length
+    }
+}
+
+@Composable
+private fun FeedCreatorProfileOverlay(
+    creator: FeedCreatorProfileSummary,
+    palette: SocialFeedPalette,
+    creatorPosts: List<FeedPost>,
+    isLoading: Boolean,
+    isSelf: Boolean,
+    onDismiss: () -> Unit,
+    onFollowToggle: () -> Unit,
+    onMessageClick: () -> Unit,
+    onJumpToPost: (String) -> Unit
+) {
+    var showPostsDrawer by remember { mutableStateOf(false) }
+
+    HomescreenBackground {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Top bar: Close circle, centered "campus.club/@handle", and "•••" circle
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 15.5.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(palette.canvasButtonBg)
+                            .clickable { onDismiss() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Close, "Close profile", tint = palette.onCanvasButton, modifier = Modifier.size(19.dp))
+                    }
+
+                    Text(
+                        text = buildAnnotatedString {
+                            withStyle(SpanStyle(color = palette.onCanvasSecondary)) { append("campus.club/") }
+                            withStyle(SpanStyle(color = palette.onCanvasPrimary)) { append("@${creator.handle}") }
+                        },
+                        fontSize = 16.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(palette.canvasButtonBg)
+                            .clickable { onMessageClick() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        FeedThreeDotsIcon(color = palette.onCanvasButton, modifier = Modifier.size(17.dp))
+                    }
+                }
+
+                if (!showPostsDrawer) {
+                    Spacer(modifier = Modifier.weight(1f))
+                } else {
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+
+                // Center 136dp Circular Avatar
+                CampusStudentAvatar(
+                    avatarUrl = creator.avatarUrl,
+                    fullName = creator.displayName,
+                    modifier = Modifier.size(if (showPostsDrawer) 84.dp else 136.dp),
+                    backgroundColor = palette.avatarPlaceholderBg,
+                    initialsColor = palette.avatarPlaceholderText,
+                    fontSize = if (showPostsDrawer) 28.sp else 44.sp
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Text(
+                    text = creator.displayName.ifBlank { "@${creator.handle}" },
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.onCanvasPrimary,
+                    letterSpacing = (-0.2).sp
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("${creator.followersCount} followers", fontSize = 12.5.sp, color = palette.onCanvasPrimary)
+                    Text("${creator.followingCount} following", fontSize = 12.5.sp, color = palette.onCanvasPrimary)
+                    Text("${creator.postsCount} posts", fontSize = 12.5.sp, color = palette.onCanvasPrimary)
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // POSTS & MESSAGE chips
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(13.dp),
+                        color = palette.canvasChipBg,
+                        modifier = Modifier
+                            .height(26.dp)
+                            .clickable { showPostsDrawer = !showPostsDrawer }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.Info, null, tint = palette.onCanvasChip, modifier = Modifier.size(13.dp))
+                            Text("POSTS (${creatorPosts.size})", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = palette.onCanvasChip)
+                        }
+                    }
+                    if (!isSelf) {
+                        Surface(
+                            shape = RoundedCornerShape(13.dp),
+                            color = palette.canvasChipBg,
+                            modifier = Modifier
+                                .height(26.dp)
+                                .clickable(onClick = onMessageClick)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Default.Email, null, tint = palette.onCanvasChip, modifier = Modifier.size(13.dp))
+                                Text("MESSAGE", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = palette.onCanvasChip)
+                            }
+                        }
+                    }
+                }
+
+                if (showPostsDrawer) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(creatorPosts, key = { it.id }) { p ->
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = palette.cardBg,
+                                border = BorderStroke(0.5.dp, palette.cardBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onJumpToPost(p.id) }
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Text(
+                                        text = formatFeedRelativeTime(p.createdAtEpochMs),
+                                        fontSize = 11.5.sp,
+                                        color = palette.cardTextMuted
+                                    )
+                                    if (p.body.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(p.body, fontSize = 14.sp, color = palette.cardTextPrimary)
+                                    }
+                                    if (!p.imageUrl.isNullOrBlank()) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        SubcomposeAsyncImage(
+                                            model = p.imageUrl,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(140.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Spacer(modifier = Modifier.height(18.dp))
+
+                    // Follower avatar stack pill ("followed by")
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = palette.cardBg,
+                        border = BorderStroke(0.5.dp, palette.cardBorder),
+                        modifier = Modifier.height(47.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(modifier = Modifier.width(68.dp).height(37.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(37.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.accent)
+                                        .border(2.dp, palette.cardBg, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (creator.followerAvatars.firstOrNull() != null) {
+                                        CampusStudentAvatar(
+                                            avatarUrl = creator.followerAvatars.firstOrNull(),
+                                            fullName = "",
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .offset(x = 24.dp)
+                                        .size(37.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.pillBg)
+                                        .border(2.dp, palette.cardBg, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    val badge = if (creator.followersCount > 99) "+99" else creator.followersCount.toString()
+                                    Text(
+                                        text = badge,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.cardTextPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Text(
+                        text = if (isLoading) "Loading profile…" else "followed by",
+                        fontSize = 13.sp,
+                        color = palette.onCanvasPrimary
+                    )
+
+                    Spacer(modifier = Modifier.height(22.dp))
+                }
+
+                // Full-width Follow / Following / Open my profile CTA
+                val isFollowingState = creator.isFollowedByMe && !isSelf
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (isFollowingState) palette.cardBg else palette.accent,
+                    border = if (isFollowingState) BorderStroke(0.5.dp, palette.cardBorder) else null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 15.5.dp)
+                        .height(44.dp)
+                        .clickable(onClick = onFollowToggle)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        if (isSelf) {
+                            Text(
+                                text = "Open my profile",
+                                fontSize = 16.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.onAccent
+                            )
+                        } else if (creator.isFollowedByMe) {
+                            Icon(Icons.Default.Check, null, tint = palette.cardTextPrimary, modifier = Modifier.size(19.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Following",
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.cardTextPrimary
+                            )
+                        } else {
+                            Icon(Icons.Default.PersonAdd, null, tint = palette.onAccent, modifier = Modifier.size(19.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Follow",
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.onAccent
+                            )
+                        }
+                    }
+                }
+
+                // Bottom chevron handle to expand creator's posts
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 10.dp)
+                        .clickable { showPostsDrawer = !showPostsDrawer },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (showPostsDrawer) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
+                        contentDescription = "Toggle creator posts",
+                        tint = palette.onCanvasSecondary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        }
+    }
+}

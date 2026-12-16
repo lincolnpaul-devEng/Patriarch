@@ -97,7 +97,8 @@ fun CampusNavHost(
     modifier: Modifier = Modifier,
     messagesViewModel: MessagesViewModel? = null,
     channelsViewModel: ChannelsViewModel? = null,
-    mapViewModel: MapViewModel? = null
+    mapViewModel: MapViewModel? = null,
+    socialFeedViewModel: com.campus.network.feature.hub.socialfeed.SocialFeedViewModel? = null
 ) {
     val context = LocalContext.current
     val database = container.database
@@ -148,6 +149,20 @@ fun CampusNavHost(
 
     val resolvedMapViewModel: MapViewModel = mapViewModel
         ?: androidx.hilt.navigation.compose.hiltViewModel()
+
+    val resolvedSocialFeedViewModel: com.campus.network.feature.hub.socialfeed.SocialFeedViewModel =
+        socialFeedViewModel ?: viewModel(
+            factory = object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    return com.campus.network.feature.hub.socialfeed.SocialFeedViewModel(
+                        feedRepository = container.socialFeedRepository,
+                        studentProfileRepository = studentProfileRepository,
+                        context = context.applicationContext
+                    ) as T
+                }
+            }
+        )
 
     val marketViewModel: HubViewModel = viewModel(
         factory = object : ViewModelProvider.Factory {
@@ -382,7 +397,8 @@ fun CampusNavHost(
                         newAccountKey = loginAccountKey,
                         streamChatEngine = streamChatEngine,
                         messagesViewModel = resolvedMessagesViewModel,
-                        channelsViewModel = resolvedChannelsViewModel
+                        channelsViewModel = resolvedChannelsViewModel,
+                        socialFeedViewModel = resolvedSocialFeedViewModel
                     )
                     val matchedUni = directoryRepository.resolveUniversityFromEmail(email)
                     val countryEntry = matchedUni?.let { u ->
@@ -465,7 +481,8 @@ fun CampusNavHost(
                             newAccountKey = loginAccountKey,
                             streamChatEngine = streamChatEngine,
                             messagesViewModel = resolvedMessagesViewModel,
-                            channelsViewModel = resolvedChannelsViewModel
+                            channelsViewModel = resolvedChannelsViewModel,
+                            socialFeedViewModel = resolvedSocialFeedViewModel
                         )
                         val matchedUni = directoryRepository.resolveUniversityFromEmail(sessionUser.email)
                         val countryEntry = matchedUni?.let { u ->
@@ -516,7 +533,7 @@ fun CampusNavHost(
                 }
             )
         }
-        // Tab 1: Map
+        // Tab 2: Map
         composable(route = Screen.Map.route) {
             com.campus.network.ui.MainSwipeablePagerScreen(
                 currentProfile = currentProfile,
@@ -524,6 +541,7 @@ fun CampusNavHost(
                 channelsViewModel = resolvedChannelsViewModel,
                 messagesViewModel = resolvedMessagesViewModel,
                 profileViewModel = profileViewModel,
+                socialFeedViewModel = resolvedSocialFeedViewModel,
                 navController = navController,
                 serverRepository = serverRepository,
                 studentProfileRepository = studentProfileRepository,
@@ -534,22 +552,52 @@ fun CampusNavHost(
             )
         }
 
-        // Tab 2: Channels (Servers)
+        // Servers (Channels) destination opened from Messages community button or deep links
         composable(route = Screen.Channels.route) {
-            com.campus.network.ui.MainSwipeablePagerScreen(
-                currentProfile = currentProfile,
-                mapViewModel = resolvedMapViewModel,
-                channelsViewModel = resolvedChannelsViewModel,
-                messagesViewModel = resolvedMessagesViewModel,
-                profileViewModel = profileViewModel,
-                navController = navController,
-                serverRepository = serverRepository,
-                studentProfileRepository = studentProfileRepository,
-                context = context,
-                escrowOrdersLoader = escrowOrdersForProfile,
-                campusStats = campusStats,
-                initialPage = 1
-            )
+            BackHandler {
+                navigateBackSafely(Screen.Channels.route, fallbackRoute = Screen.Messages.route)
+            }
+            com.campus.network.core.ui.components.HomescreenBackground {
+                ChannelsScreen(
+                    viewModel = resolvedChannelsViewModel,
+                    isActivePage = true,
+                    onNavigateToChannelChat = {
+                        navController.navigate(Screen.Messages.route) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onNavigateToMessages = {
+                        navigateBackSafely(Screen.Channels.route, fallbackRoute = Screen.Messages.route)
+                    },
+                    onNavigateToProfile = {
+                        navController.navigate(Screen.Profile.route) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onNavigateToNotifications = {
+                        navController.navigate(Screen.Notifications.route) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onBackClick = {
+                        navigateBackSafely(Screen.Channels.route, fallbackRoute = Screen.Messages.route)
+                    },
+                    onNavigateToDirectChat = { peerId: String, peerName: String, peerHandle: String?, serverName: String?, serverTag: String? ->
+                        resolvedMessagesViewModel.onEvent(
+                            com.campus.network.feature.messages.MessagesEvent.OpenOrCreateDirectChat(
+                                peerId = peerId,
+                                peerName = peerName,
+                                peerHandle = peerHandle,
+                                serverName = serverName,
+                                serverTag = serverTag
+                            )
+                        )
+                        navController.navigate(Screen.Messages.route) {
+                            launchSingleTop = true
+                        }
+                    }
+                )
+            }
         }
 
         // Tab 3: Messages
@@ -560,6 +608,7 @@ fun CampusNavHost(
                 channelsViewModel = resolvedChannelsViewModel,
                 messagesViewModel = resolvedMessagesViewModel,
                 profileViewModel = profileViewModel,
+                socialFeedViewModel = resolvedSocialFeedViewModel,
                 navController = navController,
                 serverRepository = serverRepository,
                 studentProfileRepository = studentProfileRepository,
@@ -570,7 +619,7 @@ fun CampusNavHost(
             )
         }
 
-        // Tab 4: Homescreen (Main Swipeable Pager starting on Home)
+        // Tab 0: Homescreen (Main Swipeable Pager starting on Home)
         composable(route = Screen.Hub.route) {
             com.campus.network.ui.MainSwipeablePagerScreen(
                 currentProfile = currentProfile,
@@ -578,6 +627,7 @@ fun CampusNavHost(
                 channelsViewModel = resolvedChannelsViewModel,
                 messagesViewModel = resolvedMessagesViewModel,
                 profileViewModel = profileViewModel,
+                socialFeedViewModel = resolvedSocialFeedViewModel,
                 navController = navController,
                 serverRepository = serverRepository,
                 studentProfileRepository = studentProfileRepository,
@@ -724,7 +774,7 @@ fun CampusNavHost(
             )
         }
 
-        // Tab 5: Profile
+        // Tab 4: Profile
         composable(route = Screen.Profile.route) {
             com.campus.network.ui.MainSwipeablePagerScreen(
                 currentProfile = currentProfile,
@@ -732,6 +782,7 @@ fun CampusNavHost(
                 channelsViewModel = resolvedChannelsViewModel,
                 messagesViewModel = resolvedMessagesViewModel,
                 profileViewModel = profileViewModel,
+                socialFeedViewModel = resolvedSocialFeedViewModel,
                 navController = navController,
                 serverRepository = serverRepository,
                 studentProfileRepository = studentProfileRepository,
@@ -847,7 +898,8 @@ fun CampusNavHost(
                             streamChatEngine = streamChatEngine,
                             messagesViewModel = resolvedMessagesViewModel,
                             channelsViewModel = resolvedChannelsViewModel,
-                            profileViewModel = profileViewModel
+                            profileViewModel = profileViewModel,
+                            socialFeedViewModel = resolvedSocialFeedViewModel
                         )
                         navController.navigate(Screen.Auth.route) {
                             popUpTo(0) { inclusive = true }

@@ -11,6 +11,7 @@ import com.campus.network.core.network.call.StreamVideoClientHost
 import com.campus.network.core.ui.components.MoodCheckIn
 import com.campus.network.core.ui.notifications.CampusSystemNotificationCenter
 import com.campus.network.feature.channels.ChannelsViewModel
+import com.campus.network.feature.hub.socialfeed.SocialFeedViewModel
 import com.campus.network.feature.messages.MessagesViewModel
 import com.campus.network.feature.profile.ProfileViewModel
 import com.campus.network.notifications.CampusDeltaSyncWorker
@@ -33,7 +34,8 @@ object AccountSessionManager {
         streamChatEngine: StreamChatEngine?,
         messagesViewModel: MessagesViewModel?,
         channelsViewModel: ChannelsViewModel?,
-        profileViewModel: ProfileViewModel?
+        profileViewModel: ProfileViewModel?,
+        socialFeedViewModel: SocialFeedViewModel? = null
     ) {
         val appContext = context.applicationContext
 
@@ -46,6 +48,7 @@ object AccountSessionManager {
         // 1. Stop user-scoped ViewModels and realtime coordinators FIRST
         messagesViewModel?.clearSession()
         channelsViewModel?.clearSession()
+        socialFeedViewModel?.clearSession()
         container?.liveStreamRealtimeCoordinator?.stop()
         container?.mapRealtimeCoordinator?.stop()
         profileViewModel?.resetDeletionState()
@@ -90,7 +93,8 @@ object AccountSessionManager {
         newAccountKey: String,
         streamChatEngine: StreamChatEngine?,
         messagesViewModel: MessagesViewModel?,
-        channelsViewModel: ChannelsViewModel?
+        channelsViewModel: ChannelsViewModel?,
+        socialFeedViewModel: SocialFeedViewModel? = null
     ) {
         val appContext = context.applicationContext
         val cleanAccount = newAccountKey.trim().lowercase()
@@ -99,6 +103,7 @@ object AccountSessionManager {
         if (!previousAccount.isNullOrBlank() && previousAccount != cleanAccount) {
             messagesViewModel?.clearSession()
             channelsViewModel?.clearSession()
+            socialFeedViewModel?.clearSession()
             runCatching { streamChatEngine?.disconnect(flushPersistence = true) }
             runCatching { StreamVideoClientHost.disconnect() }
             withContext(Dispatchers.IO) {

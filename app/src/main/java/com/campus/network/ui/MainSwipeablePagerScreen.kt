@@ -26,13 +26,13 @@ import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DynamicFeed
 import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.outlined.DynamicFeed
 import androidx.compose.material.icons.outlined.Email
-import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Place
@@ -70,11 +70,11 @@ import com.campus.network.core.data.ServerRepository
 import com.campus.network.core.data.StudentProfileRepository
 import com.campus.network.core.model.StudentProfile
 import com.campus.network.core.ui.components.HomescreenBackground
-import com.campus.network.feature.channels.ChannelsScreen
 import com.campus.network.feature.channels.ChannelsViewModel
-import com.campus.network.feature.channels.model.ChannelViewMode
 import com.campus.network.feature.hub.bestfootball.BestFootballMatchScreen
 import com.campus.network.feature.hub.bestfootball.UnreadFriendMessage
+import com.campus.network.feature.hub.socialfeed.SocialFeedScreen
+import com.campus.network.feature.hub.socialfeed.SocialFeedViewModel
 import com.campus.network.feature.messages.MessagesScreenMode
 import com.campus.network.feature.messages.ThreadCategory
 import com.campus.network.feature.map.MapScreen
@@ -102,6 +102,7 @@ fun MainSwipeablePagerScreen(
     channelsViewModel: ChannelsViewModel,
     messagesViewModel: MessagesViewModel,
     profileViewModel: ProfileViewModel,
+    socialFeedViewModel: SocialFeedViewModel,
     navController: NavHostController,
     serverRepository: ServerRepository,
     studentProfileRepository: StudentProfileRepository,
@@ -114,13 +115,11 @@ fun MainSwipeablePagerScreen(
 ) {
     val coroutineScope = rememberCoroutineScope()
     val pagerState = rememberPagerState(initialPage = initialPage) { 5 }
-    val channelsUiState by channelsViewModel.uiState.collectAsState()
+    val socialFeedUiState by socialFeedViewModel.uiState.collectAsState()
     val messagesUiState by messagesViewModel.uiState.collectAsState()
 
     val isInNestedSubScreen = when (pagerState.currentPage) {
-        1 -> channelsUiState.viewMode != ChannelViewMode.CHANNELS_HUB ||
-            channelsUiState.isServerProfileDrawerOpen ||
-            channelsUiState.selectedMemberForProfile != null
+        1 -> socialFeedUiState.hasActiveOverlay
         3 -> messagesUiState.currentScreen != MessagesScreenMode.THREADS
         else -> false
     }
@@ -170,14 +169,14 @@ fun MainSwipeablePagerScreen(
     }
     val tabs = listOf(
         NavTabItem(0, "Home", Icons.Filled.Home, Icons.Outlined.Home),
-        NavTabItem(1, "Servers", Icons.Filled.Forum, Icons.Outlined.Forum),
+        NavTabItem(1, "Feeds", Icons.Filled.DynamicFeed, Icons.Outlined.DynamicFeed),
         NavTabItem(2, "Map", Icons.Filled.Place, Icons.Outlined.Place),
         NavTabItem(3, "Messages", Icons.Filled.Email, Icons.Outlined.Email),
         NavTabItem(4, "Profile", Icons.Filled.Person, Icons.Outlined.Person)
     )
 
     val view = LocalView.current
-    DisposableEffect(view) {
+    DisposableEffect(view, isDarkMode) {
         var ctx: Context = view.context
         while (ctx is ContextWrapper && ctx !is Activity) {
             ctx = ctx.baseContext
@@ -185,10 +184,15 @@ fun MainSwipeablePagerScreen(
         val window = (ctx as? Activity)?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, view) }
         val previousLightNav = controller?.isAppearanceLightNavigationBars
+        val previousLightStatus = controller?.isAppearanceLightStatusBars
         controller?.isAppearanceLightNavigationBars = false
+        controller?.isAppearanceLightStatusBars = !isDarkMode
         onDispose {
             if (controller != null && previousLightNav != null) {
                 controller.isAppearanceLightNavigationBars = previousLightNav
+            }
+            if (controller != null && previousLightStatus != null) {
+                controller.isAppearanceLightStatusBars = previousLightStatus
             }
         }
     }
@@ -233,7 +237,9 @@ fun MainSwipeablePagerScreen(
                         }
                     },
                     onNavigateToChannels = {
-                        navigateToTab(1)
+                        navController.navigate(Screen.Channels.route) {
+                            launchSingleTop = true
+                        }
                     },
                     onNavigateToMap = {
                         navigateToTab(2)
@@ -250,33 +256,29 @@ fun MainSwipeablePagerScreen(
             }
 
             1 -> {
-                // Page 1: Channels (Servers)
+                // Page 1: Campus Social Feeds
                 HomescreenBackground {
-                    ChannelsScreen(
-                        viewModel = channelsViewModel,
+                    SocialFeedScreen(
+                        viewModel = socialFeedViewModel,
                         isActivePage = pagerState.currentPage == 1,
-                        onNavigateToChannelChat = {
-                            navigateToTab(3)
-                        },
-                        onNavigateToMessages = {
-                            navigateToTab(3)
+                        onNavigateToNotifications = {
+                            navController.navigate(Screen.Notifications.route) {
+                                launchSingleTop = true
+                            }
                         },
                         onNavigateToProfile = {
                             navigateToTab(4)
                         },
-                        onNavigateToNotifications = {
-                            navController.navigate(Screen.Notifications.route)
-                        },
-                        onNavigateToDirectChat = { peerId: String, peerName: String, peerHandle: String?, serverName: String?, serverTag: String? ->
-                            messagesViewModel.onEvent(
-                                com.campus.network.feature.messages.MessagesEvent.OpenOrCreateDirectChat(
-                                    peerId = peerId,
-                                    peerName = peerName,
-                                    peerHandle = peerHandle,
-                                    serverName = serverName,
-                                    serverTag = serverTag
+                        onNavigateToDirectChat = { peerId, peerName ->
+                            if (peerId.isNotBlank()) {
+                                messagesViewModel.onEvent(
+                                    com.campus.network.feature.messages.MessagesEvent.OpenOrCreateDirectChat(
+                                        peerId = peerId,
+                                        peerName = peerName,
+                                        peerHandle = "@${peerId.trim()}"
+                                    )
                                 )
-                            )
+                            }
                             navigateToTab(3)
                         }
                     )
@@ -338,13 +340,17 @@ fun MainSwipeablePagerScreen(
                                     com.campus.network.feature.channels.ChannelsEvent.SelectServer(serverId)
                                 )
                             }
-                            navigateToTab(1)
+                            navController.navigate(Screen.Channels.route) {
+                                launchSingleTop = true
+                            }
                         },
                         onAddServer = {
                             channelsViewModel.onEvent(
                                 com.campus.network.feature.channels.ChannelsEvent.AddServerClick
                             )
-                            navigateToTab(1)
+                            navController.navigate(Screen.Channels.route) {
+                                launchSingleTop = true
+                            }
                         }
                     )
                 }
@@ -381,7 +387,8 @@ fun MainSwipeablePagerScreen(
                                     streamChatEngine = app?.streamChatEngine,
                                     messagesViewModel = messagesViewModel,
                                     channelsViewModel = channelsViewModel,
-                                    profileViewModel = profileViewModel
+                                    profileViewModel = profileViewModel,
+                                    socialFeedViewModel = socialFeedViewModel
                                 )
                                 if (app == null) {
                                     serverRepository.clearLocalCache()
