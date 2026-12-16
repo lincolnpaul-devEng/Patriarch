@@ -5,8 +5,10 @@ import com.campus.network.core.ui.components.homescreenDotGrid
 import com.campus.network.core.ui.components.HomescreenOrange
 import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.view.inputmethod.InputMethodManager
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -131,6 +133,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.campus.network.core.model.sanitizeUserFacingName
 import com.campus.network.core.ui.accessibility.accessibleHeading
 import com.campus.network.core.ui.accessibility.accessibleLiveRegion
 import com.campus.network.core.ui.accessibility.accessiblePane
@@ -143,6 +146,7 @@ import com.campus.network.core.ui.theme.SurfaceWhite
 import com.campus.network.core.ui.theme.TextPrimary
 import com.campus.network.core.ui.theme.TextSecondary
 import com.campus.network.core.ui.components.CampusStudentAvatar
+import com.campus.network.feature.messages.components.CallLogChatBubble
 import com.campus.network.feature.messages.audio.OnDeviceTranscriber
 import com.campus.network.feature.messages.audio.TranscriptionState
 import kotlinx.coroutines.delay
@@ -232,6 +236,35 @@ fun DirectChatScreen(
         if (granted) {
             isVoiceRecordingActive = true
             transcriber.startListening()
+        }
+    }
+
+    var pendingCallRequest by remember { mutableStateOf<Pair<ConversationThread, Boolean>?>(null) }
+    val callPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val pending = pendingCallRequest
+        pendingCallRequest = null
+        val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (micGranted && pending != null) {
+            val (targetThread, isVideo) = pending
+            onEvent(if (isVideo) MessagesEvent.StartVideoCall(targetThread) else MessagesEvent.StartAudioCall(targetThread))
+        }
+    }
+    val launchCallWithPermissions: (ConversationThread, Boolean) -> Unit = { targetThread, isVideo ->
+        val needsMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        val needsCam = isVideo &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+        if (!needsMic && !needsCam) {
+            onEvent(if (isVideo) MessagesEvent.StartVideoCall(targetThread) else MessagesEvent.StartAudioCall(targetThread))
+        } else {
+            pendingCallRequest = targetThread to isVideo
+            val missing = buildList {
+                if (needsMic) add(Manifest.permission.RECORD_AUDIO)
+                if (needsCam) add(Manifest.permission.CAMERA)
+            }.toTypedArray()
+            callPermissionLauncher.launch(missing)
         }
     }
 
@@ -364,10 +397,10 @@ fun DirectChatScreen(
                 ) {
                     CampusStudentAvatar(
                         avatarUrl = thread.avatarUrl,
-                        fullName = thread.peerName,
+                        fullName = displayPeerName,
                         modifier = Modifier.size(42.dp),
                         initialsColor = Color.White,
-                        backgroundColor = Color(0xFF4F46E5),
+                        backgroundColor = if (thread.isPeerAccountUnavailable) Color(0xFF94A3B8) else Color(0xFF4F46E5),
                         fontSize = 17.sp
                     )
 
@@ -383,14 +416,33 @@ fun DirectChatScreen(
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = displayPeerName,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF0F172A),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (displayPeerName.isNotBlank()) {
+                                Text(
+                                    text = displayPeerName,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF0F172A),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            } else if (thread.isPeerAccountUnavailable) {
+                                Text(
+                                    text = "Deleted account",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF64748B),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .width(88.dp)
+                                        .height(12.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color(0xFFE5E7EB))
+                                )
+                            }
                             Spacer(modifier = Modifier.width(3.dp))
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -478,7 +530,7 @@ fun DirectChatScreen(
                             .accessibleTouchTarget()
                             .size(48.dp)
                             .semantics(mergeDescendants = true) { role = Role.Button }
-                            .clickable { onEvent(MessagesEvent.StartAudioCall(thread)) }
+                            .clickable { launchCallWithPermissions(thread, false) }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -500,7 +552,7 @@ fun DirectChatScreen(
                             .accessibleTouchTarget()
                             .size(48.dp)
                             .semantics(mergeDescendants = true) { role = Role.Button }
-                            .clickable { onEvent(MessagesEvent.StartVideoCall(thread)) }
+                            .clickable { launchCallWithPermissions(thread, true) }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -527,12 +579,23 @@ fun DirectChatScreen(
                 item { Spacer(modifier = Modifier.height(10.dp)) }
 
                 items(reversedMessages, key = { it.id }) { message ->
+                    val callLog = message.callLog
                     if (message.settlementPayload != null) {
                         TransactionSettlementCard(
                             payload = message.settlementPayload,
                             onConfirmSettlement = { txId ->
                                 onEvent(MessagesEvent.ConfirmSettlement(txId))
                             }
+                        )
+                    } else if (callLog != null) {
+                        CallLogChatBubble(
+                            timestampEpochMs = message.timestampEpochMs,
+                            isMine = message.isMine,
+                            callLog = callLog,
+                            onCallBack = { isVideo ->
+                                launchCallWithPermissions(thread, isVideo)
+                            },
+                            onLongClick = { selectedMessageForMenu = message }
                         )
                     } else if (message.isSystem) {
                         Text(
@@ -713,7 +776,7 @@ fun DirectChatScreen(
                                 },
                                 onClick = {
                                     showActionMenu = false
-                                    onEvent(MessagesEvent.StartAudioCall(thread))
+                                    launchCallWithPermissions(thread, false)
                                 }
                             )
                             DropdownMenuItem(
@@ -985,8 +1048,8 @@ fun DirectChatScreen(
             PeerProfileBottomSheet(
                 thread = thread,
                 onDismiss = { isProfileSheetOpen = false },
-                onVoiceCall = { onEvent(MessagesEvent.StartAudioCall(thread)) },
-                onVideoCall = { onEvent(MessagesEvent.StartVideoCall(thread)) },
+                onVoiceCall = { launchCallWithPermissions(thread, false) },
+                onVideoCall = { launchCallWithPermissions(thread, true) },
                 onClearChat = { onEvent(MessagesEvent.ClearChat(thread.id)) }
             )
         }
@@ -1011,7 +1074,9 @@ fun DirectChatScreen(
         // Send Settlement Modal
         if (isSettlementDialogOpen) {
             SendSettlementDialog(
-                peerName = thread.peerName,
+                peerName = displayPeerName.ifBlank {
+                    if (thread.isPeerAccountUnavailable) "Deleted account" else "Member"
+                },
                 onDismiss = { onEvent(MessagesEvent.ToggleSettlementDialog(false)) },
                 onSend = { amount, purpose ->
                     onEvent(MessagesEvent.InitiateSettlement(amount, purpose))
@@ -1676,10 +1741,14 @@ private fun PeerProfileBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = HomescreenOrange,
     ) {
+        val sheetPeerName = humanizePeerDisplayName(thread.peerName)
+        val sheetLabel = sheetPeerName.ifBlank {
+            if (thread.isPeerAccountUnavailable) "Deleted account" else ""
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .accessiblePane("${thread.peerName} Profile")
+                .accessiblePane("${sheetLabel.ifBlank { "Member" }} Profile")
                 .padding(horizontal = 24.dp, vertical = 12.dp)
                 .navigationBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -1701,22 +1770,32 @@ private fun PeerProfileBottomSheet(
             // Large circular avatar
             CampusStudentAvatar(
                 avatarUrl = thread.avatarUrl,
-                fullName = thread.peerName,
+                fullName = sheetPeerName,
                 modifier = Modifier.size(76.dp),
                 initialsColor = Color.White,
-                backgroundColor = Color(0xFF4F46E5),
+                backgroundColor = if (thread.isPeerAccountUnavailable) Color(0xFF94A3B8) else Color(0xFF4F46E5),
                 fontSize = 32.sp
             )
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            Text(
-                text = thread.peerName,
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp,
-                color = Color(0xFF0F172A),
-                modifier = Modifier.accessibleHeading()
-            )
+            if (sheetLabel.isNotBlank()) {
+                Text(
+                    text = sheetLabel,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = if (thread.isPeerAccountUnavailable) Color(0xFF64748B) else Color(0xFF0F172A),
+                    modifier = Modifier.accessibleHeading()
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .width(120.dp)
+                        .height(16.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFFE5E7EB))
+                )
+            }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -2067,13 +2146,4 @@ private fun SendSettlementDialog(
 }
 
 /** Never show raw ids like thread_general in the chat title. */
-private fun humanizePeerDisplayName(raw: String): String {
-    val name = raw.trim()
-    if (name.isBlank()) return ""
-    val lower = name.lowercase()
-    if (lower.startsWith("thread_") || lower.startsWith("dm_") || lower.startsWith("ch_") || lower.startsWith("mem_")) {
-        return ""
-    }
-    if (lower == "general" || lower.endsWith("_general")) return ""
-    return name
-}
+private fun humanizePeerDisplayName(raw: String): String = sanitizeUserFacingName(raw)

@@ -147,7 +147,7 @@ with open(path, "r", encoding="utf-8") as f:
 hosting = cfg.setdefault("hosting", {})
 hosting.pop("rewrites", None)
 hosting["redirects"] = [
-    {"source": "/campus.apk", "destination": url, "type": 302}
+    {"source": "/download", "destination": url, "type": 302}
 ]
 with open(path, "w", encoding="utf-8") as f:
     json.dump(cfg, f, indent=2)
@@ -177,10 +177,12 @@ write_version_manifest() {
     local apk_url="$2"
     mkdir -p "$PROJECT_DIR/public"
     local sha=""
+    local size_bytes=""
     if [[ -n "$apk_path" && -f "$apk_path" ]]; then
         sha="$(sha256sum "$apk_path" | awk '{print $1}')"
+        size_bytes="$(stat -c%s "$apk_path")"
     fi
-    APK_URL="$apk_url" APK_SHA="$sha" python3 - <<'PY'
+    APK_URL="$apk_url" APK_SHA="$sha" APK_SIZE="$size_bytes" python3 - <<'PY'
 import json, os, re
 
 gradle_path = "app/build.gradle.kts"
@@ -198,8 +200,11 @@ manifest = {
     "minSupportedVersionCode": version_code,
     "forceUpdate": True,
     "apkUrl": os.environ["APK_URL"],
-    "sha256": os.environ.get("APK_SHA", "")
+    "sha256": os.environ.get("APK_SHA", ""),
 }
+size_raw = os.environ.get("APK_SIZE", "").strip()
+if size_raw.isdigit() and int(size_raw) > 0:
+    manifest["sizeBytes"] = int(size_raw)
 with open("public/version.json", "w", encoding="utf-8") as f:
     json.dump(manifest, f, indent=2)
     f.write("\n")
@@ -217,7 +222,7 @@ run_firebase_hosting_deploy() {
     echo "======================================================================"
     echo "🎉 Live Deployment URLs:"
     echo "👉 Landing Page + QR Code : https://modified-silo-476908-b3.web.app"
-    echo "👉 Direct APK Download     : https://modified-silo-476908-b3.web.app/campus.apk"
+    echo "👉 Short Download URL      : https://modified-silo-476908-b3.web.app/download"
     echo "======================================================================"
 }
 
@@ -229,11 +234,11 @@ deploy_hosting() {
     mkdir -p "$PROJECT_DIR/public"
 
     if [[ -n "$EXTERNAL_URL" ]]; then
-        echo "🔗 Configuring /campus.apk -> 302 redirect to external host:"
+        echo "🔗 Configuring /download -> 302 redirect to external host:"
         echo "   $EXTERNAL_URL"
         rm -f "$PROJECT_DIR/public"/campus*.bin
         configure_firebase_json_redirect "$EXTERNAL_URL"
-        write_version_manifest "" "https://modified-silo-476908-b3.web.app/campus.apk"
+        write_version_manifest "" "$EXTERNAL_URL"
         echo "🌐 Deploying landing page & version.json (5.7 KB) to Firebase Hosting..."
         run_firebase_hosting_deploy
         return
@@ -292,10 +297,11 @@ deploy_github_release() {
     mkdir -p "$PROJECT_DIR/public"
     rm -f "$PROJECT_DIR/public"/campus*.bin
     configure_firebase_json_redirect "$asset_url"
-    write_version_manifest "$staged_asset" "https://modified-silo-476908-b3.web.app/campus.apk"
+    write_version_manifest "$staged_asset" "$asset_url"
 
     echo "🌐 Deploying landing page redirect & version.json to Firebase Hosting..."
     run_firebase_hosting_deploy
+    echo "👉 Direct GitHub Release APK: $asset_url"
 }
 
 deploy_app_distribution() {

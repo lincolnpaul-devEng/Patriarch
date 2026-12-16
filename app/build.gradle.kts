@@ -23,8 +23,8 @@ android {
         applicationId = "com.campus.network"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -45,7 +45,7 @@ android {
         buildConfigField("String", "GOOGLE_CLIENT_ID_ANDROID", "\"${secretsProperties.getProperty("GOOGLE_CLIENT_ID_ANDROID", "")}\"")
         buildConfigField("String", "GOOGLE_CLIENT_ID_WEB", "\"${secretsProperties.getProperty("GOOGLE_CLIENT_ID_WEB", "")}\"")
         buildConfigField("String", "APP_UPDATE_MANIFEST_URL", "\"https://modified-silo-476908-b3.web.app/version.json\"")
-        buildConfigField("String", "APP_UPDATE_APK_URL", "\"https://modified-silo-476908-b3.web.app/campus.apk\"")
+        buildConfigField("String", "APP_UPDATE_APK_URL", "\"https://github.com/lincolnpaul-devEng/Patriarch/releases/download/latest-apk/campus.apk\"")
 
     }
 

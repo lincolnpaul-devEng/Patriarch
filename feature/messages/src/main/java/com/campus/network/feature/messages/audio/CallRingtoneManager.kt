@@ -113,7 +113,7 @@ class CallRingtoneManager(
     }
 
     @Synchronized
-    fun stop() {
+    fun stop(restoreAudioMode: Boolean = true) {
         toneLoopJob?.cancel()
         toneLoopJob = null
         releaseToneGenerator()
@@ -122,7 +122,7 @@ class CallRingtoneManager(
         } catch (t: Throwable) {
             Log.w(TAG, "Vibrator cancel failed", t)
         }
-        releaseAudioSession()
+        releaseAudioSession(restoreAudioMode = restoreAudioMode)
     }
 
     private fun prepareAudioSession(forIncoming: Boolean): Boolean {
@@ -168,7 +168,7 @@ class CallRingtoneManager(
         }
     }
 
-    private fun releaseAudioSession() {
+    private fun releaseAudioSession(restoreAudioMode: Boolean = true) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
@@ -182,12 +182,14 @@ class CallRingtoneManager(
             audioFocusRequest = null
             heldAudioFocus = false
         }
-        try {
-            @Suppress("DEPRECATION")
-            audioManager.isSpeakerphoneOn = false
-            audioManager.mode = previousAudioMode
-        } catch (t: Throwable) {
-            Log.w(TAG, "restore audio mode failed", t)
+        if (restoreAudioMode) {
+            try {
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = false
+                audioManager.mode = previousAudioMode
+            } catch (t: Throwable) {
+                Log.w(TAG, "restore audio mode failed", t)
+            }
         }
     }
 

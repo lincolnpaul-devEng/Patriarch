@@ -11,6 +11,9 @@ interface CallMediaProvider {
     val displayName: String
     val isConfigured: Boolean
 
+    /** Warm up underlying SDK client/WebSocket for fast call setup. */
+    suspend fun prewarm(localUserId: String): Result<Unit> = Result.success(Unit)
+
     /** Join or create a media room for an accepted call session. */
     suspend fun joinCall(sessionId: String, isVideo: Boolean, localUserId: String): Result<Unit>
 

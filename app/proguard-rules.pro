@@ -72,3 +72,9 @@
 -keep class app.rive.runtime.kotlin.core.** { *; }
 -keepclassmembers class app.rive.runtime.kotlin.core.** { *; }
 -dontwarn app.rive.runtime.kotlin.**
+
+# WebRTC & Stream Video SDK (protect camera capturers, audio device & JNI callbacks in R8 full mode)
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**
+-keep class io.getstream.video.android.** { *; }
+-keepclassmembers class io.getstream.video.android.** { *; }

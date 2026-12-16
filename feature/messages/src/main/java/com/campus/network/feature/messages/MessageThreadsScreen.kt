@@ -1,8 +1,14 @@
 package com.campus.network.feature.messages
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -35,11 +41,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallMissed
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.AddIcCall
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DoneAll
@@ -84,6 +92,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.campus.network.core.model.sanitizeUserFacingName
 import com.campus.network.core.ui.accessibility.accessibleHeading
 import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import com.campus.network.core.ui.components.CampusStudentAvatar
@@ -91,6 +100,9 @@ import com.campus.network.core.ui.components.CampusInlineNetworkAlertCard
 import com.campus.network.core.ui.components.MessageThreadRowSkeleton
 import com.campus.network.core.ui.components.rememberCampusNetworkState
 import com.campus.network.core.ui.theme.BrandBlueInteractive
+import com.campus.network.feature.messages.components.CallHistoryDetailSheet
+import com.campus.network.feature.messages.components.CallsHistoryTabContent
+import com.campus.network.feature.messages.components.NewCallContactSheet
 import kotlinx.coroutines.delay
 
 /**
@@ -117,6 +129,44 @@ fun MessageThreadsScreen(
     var searchQuery by remember { mutableStateOf("") }
     var isSearchExpanded by remember { mutableStateOf(false) }
     var showMoreOptionsMenu by remember { mutableStateOf(false) }
+    var selectedCallEntry by remember { mutableStateOf<CallHistoryEntry?>(null) }
+    var showNewCallSheet by remember { mutableStateOf(false) }
+
+    val context = LocalContext.current
+    var pendingCallTarget by remember { mutableStateOf<PendingCallRequest?>(null) }
+    val callPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val pending = pendingCallTarget
+        pendingCallTarget = null
+        val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (micGranted && pending != null) {
+            dispatchPendingCall(pending, onEvent)
+        }
+    }
+    val launchCallWithPermissions: (PendingCallRequest) -> Unit = { request ->
+        val needsMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        val needsCam = request.isVideo &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+        if (!needsMic && !needsCam) {
+            dispatchPendingCall(request, onEvent)
+        } else {
+            pendingCallTarget = request
+            val missing = buildList {
+                if (needsMic) add(Manifest.permission.RECORD_AUDIO)
+                if (needsCam) add(Manifest.permission.CAMERA)
+            }.toTypedArray()
+            callPermissionLauncher.launch(missing)
+        }
+    }
+
+    LaunchedEffect(selectedTab) {
+        if (selectedTab == 2) {
+            onEvent(MessagesEvent.RefreshCallHistory)
+            onEvent(MessagesEvent.MarkMissedCallsSeen)
+        }
+    }
 
     val filteredThreads = remember(uiState.threads, selectedTab, searchQuery) {
         uiState.threads.filter { thread ->
@@ -124,12 +174,11 @@ fun MessageThreadsScreen(
             if (isLeakedChannelThread(thread)) return@filter false
             val matchesTab = when (selectedTab) {
                 1 -> thread.unreadCount > 0
-                2 -> thread.category != ThreadCategory.DIRECT
                 else -> true
             }
+            val resolvedThreadName = humanizeThreadPeerName(thread.peerName)
             val matchesQuery = searchQuery.isBlank() ||
-                    thread.peerName.contains(searchQuery, ignoreCase = true) ||
-                    thread.peerHandle.contains(searchQuery, ignoreCase = true) ||
+                    resolvedThreadName.contains(searchQuery, ignoreCase = true) ||
                     thread.lastMessage.contains(searchQuery, ignoreCase = true)
             matchesTab && matchesQuery
         }
@@ -309,9 +358,9 @@ fun MessageThreadsScreen(
                                             }
                                         )
                                         DropdownMenuItem(
-                                            text = { Text("Archived Chats", color = Color(0xFF1E1F22), fontSize = 14.sp, fontWeight = FontWeight.Medium) },
+                                            text = { Text("Call History", color = Color(0xFF1E1F22), fontSize = 14.sp, fontWeight = FontWeight.Medium) },
                                             leadingIcon = {
-                                                Icon(Icons.Default.Archive, contentDescription = null, tint = Color(0xFF5C6470), modifier = Modifier.size(18.dp))
+                                                Icon(Icons.Default.Call, contentDescription = null, tint = Color(0xFF5865F2), modifier = Modifier.size(18.dp))
                                             },
                                             onClick = {
                                                 showMoreOptionsMenu = false
@@ -376,7 +425,7 @@ fun MessageThreadsScreen(
                                         decorationBox = { innerTextField ->
                                             if (searchQuery.isEmpty()) {
                                                 Text(
-                                                    text = "Find or start a conversation",
+                                                    text = if (selectedTab == 2) "Search calls" else "Find or start a conversation",
                                                     fontSize = 13.5.sp,
                                                     color = Color(0xFF475569)
                                                 )
@@ -401,7 +450,7 @@ fun MessageThreadsScreen(
                             }
                         }
 
-                        // 3. Segmented Filter Tabs: Inbox | Unread | Requests
+                        // 3. Segmented Filter Tabs: Inbox | Unread | Calls
                         val totalUnread = uiState.threads.sumOf { it.unreadCount }
                         val inboxLabel = if (totalUnread > 0) "Inbox ($totalUnread)" else "Inbox"
 
@@ -433,9 +482,9 @@ fun MessageThreadsScreen(
                                     modifier = Modifier.weight(1f)
                                 )
                                 ServerFilterTabPill(
-                                    label = "Requests",
+                                    label = "Calls",
                                     isSelected = selectedTab == 2,
-                                    badgeCount = 0,
+                                    badgeCount = uiState.unseenMissedCallCount,
                                     onClick = { selectedTab = 2 },
                                     modifier = Modifier.weight(1f)
                                 )
@@ -449,7 +498,7 @@ fun MessageThreadsScreen(
                         var retryCount by remember { mutableIntStateOf(0) }
 
                         LaunchedEffect(selectedTab, retryCount, networkState.isOnline) {
-                            if (networkState.isOnline) {
+                            if (selectedTab != 2 && networkState.isOnline) {
                                 isThreadsSyncing = true
                                 delay(if (networkState.isSlowNetwork) 750L else 420L)
                                 isThreadsSyncing = false
@@ -460,8 +509,12 @@ fun MessageThreadsScreen(
 
                         if (!networkState.isOnline) {
                             CampusInlineNetworkAlertCard(
-                                featureName = "Direct Messages",
-                                description = "Showing cached conversations. New direct messages will sync as soon as you reconnect.",
+                                featureName = if (selectedTab == 2) "Recent Calls" else "Direct Messages",
+                                description = if (selectedTab == 2) {
+                                    "Showing cached call history. New calls will sync as soon as you reconnect."
+                                } else {
+                                    "Showing cached conversations. New direct messages will sync as soon as you reconnect."
+                                },
                                 actionLabel = "Retry connection",
                                 onActionClick = {
                                     networkState.triggerRetry()
@@ -471,8 +524,39 @@ fun MessageThreadsScreen(
                             )
                         }
 
-                        // 5. Message Threads Stream
-                        if (isThreadsSyncing) {
+                        // 5. Calls Tab OR Message Threads Stream
+                        if (selectedTab == 2) {
+                            CallsHistoryTabContent(
+                                calls = uiState.callHistory,
+                                isLoading = uiState.isCallHistoryLoading,
+                                searchQuery = searchQuery,
+                                onCallRowClick = { entry -> selectedCallEntry = entry },
+                                onVoiceCallClick = { entry ->
+                                    launchCallWithPermissions(
+                                        PendingCallRequest.FromHistory(
+                                            peerUserId = entry.peerUserId,
+                                            peerName = entry.peerName,
+                                            avatarUrl = entry.peerAvatarUrl,
+                                            isVideo = false
+                                        )
+                                    )
+                                },
+                                onVideoCallClick = { entry ->
+                                    launchCallWithPermissions(
+                                        PendingCallRequest.FromHistory(
+                                            peerUserId = entry.peerUserId,
+                                            peerName = entry.peerName,
+                                            avatarUrl = entry.peerAvatarUrl,
+                                            isVideo = true
+                                        )
+                                    )
+                                },
+                                onStartNewCall = { showNewCallSheet = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                            )
+                        } else if (isThreadsSyncing) {
                             LazyColumn(
                                 modifier = Modifier
                                     .weight(1f)
@@ -550,9 +634,15 @@ fun MessageThreadsScreen(
                         }
                     }
 
-                    // 6. Floating Action Button: Blurple Server FAB at Bottom Right
+                    // 6. Floating Action Button: Context-aware New Call (Calls tab) / New Message (Chats tabs)
                     FloatingActionButton(
-                        onClick = { onEvent(MessagesEvent.OpenNewChat) },
+                        onClick = {
+                            if (selectedTab == 2) {
+                                showNewCallSheet = true
+                            } else {
+                                onEvent(MessagesEvent.OpenNewChat)
+                            }
+                        },
                         containerColor = Color(0xFF5865F2),
                         contentColor = Color.White,
                         shape = CircleShape,
@@ -562,8 +652,8 @@ fun MessageThreadsScreen(
                             .padding(end = 18.dp, bottom = 18.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = "New Message",
+                            imageVector = if (selectedTab == 2) Icons.Default.AddIcCall else Icons.Default.Edit,
+                            contentDescription = if (selectedTab == 2) "New Call" else "New Message",
                             tint = Color.White,
                             modifier = Modifier.size(22.dp)
                         )
@@ -571,6 +661,96 @@ fun MessageThreadsScreen(
                 }
             }
         }
+
+        selectedCallEntry?.let { entry ->
+            CallHistoryDetailSheet(
+                entry = entry,
+                onDismiss = { selectedCallEntry = null },
+                onVoiceCall = {
+                    selectedCallEntry = null
+                    launchCallWithPermissions(
+                        PendingCallRequest.FromHistory(
+                            peerUserId = entry.peerUserId,
+                            peerName = entry.peerName,
+                            avatarUrl = entry.peerAvatarUrl,
+                            isVideo = false
+                        )
+                    )
+                },
+                onVideoCall = {
+                    selectedCallEntry = null
+                    launchCallWithPermissions(
+                        PendingCallRequest.FromHistory(
+                            peerUserId = entry.peerUserId,
+                            peerName = entry.peerName,
+                            avatarUrl = entry.peerAvatarUrl,
+                            isVideo = true
+                        )
+                    )
+                },
+                onOpenChat = {
+                    selectedCallEntry = null
+                    onEvent(
+                        MessagesEvent.OpenOrCreateDirectChat(
+                            peerId = entry.peerUserId,
+                            peerName = entry.peerName,
+                            avatarUrl = entry.peerAvatarUrl
+                        )
+                    )
+                }
+            )
+        }
+
+        if (showNewCallSheet) {
+            NewCallContactSheet(
+                threads = uiState.threads,
+                onDismiss = { showNewCallSheet = false },
+                onVoiceCall = { thread ->
+                    showNewCallSheet = false
+                    launchCallWithPermissions(PendingCallRequest.FromThread(thread, isVideo = false))
+                },
+                onVideoCall = { thread ->
+                    showNewCallSheet = false
+                    launchCallWithPermissions(PendingCallRequest.FromThread(thread, isVideo = true))
+                }
+            )
+        }
+    }
+}
+
+private sealed interface PendingCallRequest {
+    val isVideo: Boolean
+
+    data class FromHistory(
+        val peerUserId: String,
+        val peerName: String,
+        val avatarUrl: String?,
+        override val isVideo: Boolean
+    ) : PendingCallRequest
+
+    data class FromThread(
+        val thread: ConversationThread,
+        override val isVideo: Boolean
+    ) : PendingCallRequest
+}
+
+private fun dispatchPendingCall(
+    request: PendingCallRequest,
+    onEvent: (MessagesEvent) -> Unit
+) {
+    when (request) {
+        is PendingCallRequest.FromHistory -> onEvent(
+            MessagesEvent.StartCallFromHistory(
+                peerUserId = request.peerUserId,
+                peerName = request.peerName,
+                avatarUrl = request.avatarUrl,
+                isVideo = request.isVideo
+            )
+        )
+        is PendingCallRequest.FromThread -> onEvent(
+            if (request.isVideo) MessagesEvent.StartVideoCall(request.thread)
+            else MessagesEvent.StartAudioCall(request.thread)
+        )
     }
 }
 
@@ -713,14 +893,17 @@ private fun MessagePeopleRail(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             items(activeFriends, key = { it.id }) { friend ->
-                val cleanPeer = humanizeThreadPeerName(friend.peerName).ifBlank { "Friend" }
+                val cleanPeer = humanizeThreadPeerName(friend.peerName)
+                val accessiblePeer = cleanPeer.ifBlank {
+                    if (friend.isPeerAccountUnavailable) "Deleted account" else "Friend"
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .accessibleTouchTarget(minHeight = 48.dp)
                         .semantics(mergeDescendants = true) {
                             role = Role.Button
-                            contentDescription = "Open chat with $cleanPeer, online"
+                            contentDescription = "Open chat with $accessiblePeer"
                         }
                         .clickable { onSelectFriend(friend.id) },
                     contentAlignment = Alignment.Center
@@ -732,23 +915,25 @@ private fun MessagePeopleRail(
                         // Avatar
                         CampusStudentAvatar(
                             avatarUrl = friend.avatarUrl,
-                            fullName = friend.peerName,
+                            fullName = cleanPeer,
                             modifier = Modifier.size(44.dp),
                             shape = RoundedCornerShape(16.dp),
                             initialsColor = Color.White,
-                            backgroundColor = Color(0xFF5865F2),
+                            backgroundColor = if (friend.isPeerAccountUnavailable) Color(0xFF94A3B8) else Color(0xFF5865F2),
                             fontSize = 14.sp
                         )
 
-                        // Green online dot
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .size(12.dp)
-                                .clip(CircleShape)
-                                .border(2.dp, Color(0xFFE3E5E8), CircleShape)
-                                .background(Color(0xFF23A55A))
-                        )
+                        // Green online dot (suppressed for deleted/unavailable accounts)
+                        if (!friend.isPeerAccountUnavailable) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .size(12.dp)
+                                    .clip(CircleShape)
+                                    .border(2.dp, Color(0xFFE3E5E8), CircleShape)
+                                    .background(Color(0xFF23A55A))
+                            )
+                        }
                     }
                 }
             }
@@ -931,6 +1116,7 @@ private fun ServerMessageThreadRow(
     thread: ConversationThread,
     onClick: () -> Unit
 ) {
+    val realName = humanizeThreadPeerName(thread.peerName)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -947,15 +1133,15 @@ private fun ServerMessageThreadRow(
         ) {
             CampusStudentAvatar(
                 avatarUrl = thread.avatarUrl,
-                fullName = thread.peerName,
+                fullName = realName,
                 modifier = Modifier.fillMaxSize(),
                 shape = RoundedCornerShape(16.dp),
                 initialsColor = Color.White,
-                backgroundColor = Color(0xFF5865F2),
+                backgroundColor = if (thread.isPeerAccountUnavailable) Color(0xFF94A3B8) else Color(0xFF5865F2),
                 fontSize = 16.sp
             )
 
-            if (thread.isOnline) {
+            if (thread.isOnline && !thread.isPeerAccountUnavailable) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -975,15 +1161,35 @@ private fun ServerMessageThreadRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Text(
-                    text = humanizeThreadPeerName(thread.peerName),
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF1E1F22),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
+                if (realName.isNotBlank()) {
+                    Text(
+                        text = realName,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF1E1F22),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                } else if (thread.isPeerAccountUnavailable) {
+                    Text(
+                        text = "Deleted account",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF64748B),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .width(124.dp)
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xFFE5E7EB))
+                    )
+                }
 
                 if (thread.isVerified) {
                     Icon(
@@ -1023,6 +1229,24 @@ private fun ServerMessageThreadRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            } else if (thread.isLastMessageMissedCall) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.CallMissed,
+                        contentDescription = null,
+                        tint = Color(0xFFDC2626),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = thread.lastMessage,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFFDC2626),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             } else {
                 Text(
                     text = thread.lastMessage,
@@ -1087,16 +1311,7 @@ private fun isLeakedChannelThread(thread: ConversationThread): Boolean {
     return false
 }
 
-private fun humanizeThreadPeerName(raw: String): String {
-    val name = raw.trim()
-    if (name.isBlank()) return ""
-    val lower = name.lowercase()
-    if (lower.startsWith("thread_") || lower.startsWith("dm_") || lower.startsWith("ch_") || lower.startsWith("mem_")) {
-        return ""
-    }
-    if (lower == "general" || lower.endsWith("_general")) return ""
-    return name
-}
+private fun humanizeThreadPeerName(raw: String): String = sanitizeUserFacingName(raw)
 
 private fun resolveServerDrawableRes(name: String): Int {
     return when (name) {

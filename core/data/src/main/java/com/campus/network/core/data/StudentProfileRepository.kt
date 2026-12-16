@@ -20,6 +20,8 @@ import com.campus.network.core.model.stableUserId
 import com.campus.network.core.network.BuildConfig
 import com.campus.network.core.network.SupabaseSdkClientProvider
 import com.campus.network.core.network.SupabaseSessionStore
+import com.campus.network.core.security.DeviceAccountLimitPolicy
+import com.campus.network.core.security.DeviceAccountLimitStore
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
@@ -164,6 +166,14 @@ private data class SetMediaAssetBytesParams(
 @Serializable
 private data class CheckEmailParams(
     val p_email: String
+)
+
+@Serializable
+private data class FlagDeviceAttemptParams(
+    val p_device_hash: String,
+    val p_email: String? = null,
+    val p_attempt_type: String = "add_profile",
+    val p_reason: String = "MAX_ACCOUNTS_PER_DEVICE_EXCEEDED"
 )
 
 @Serializable
@@ -1003,6 +1013,31 @@ class StudentProfileRepository(
 
     suspend fun addProfile(newProfile: StudentProfile): Result<Unit> = withContext(ioDispatcher) {
         val current = _studentProfile.value
+        val existingCount = 1 + current.alternateProfiles.size
+        val localBlocked = appContext != null && !DeviceAccountLimitStore.checkLocalEligibility(
+            context = appContext,
+            candidateUserId = newProfile.studentId,
+            candidateEmail = newProfile.universityEmail,
+            isNewSignup = true
+        ).allowed
+        if (existingCount >= DeviceAccountLimitPolicy.MAX_ACCOUNTS_PER_DEVICE || localBlocked) {
+            if (appContext != null) {
+                val attemptEmail = newProfile.universityEmail.trim().lowercase().takeIf { it.isNotEmpty() }
+                DeviceAccountLimitStore.recordLocalFlag(appContext, attemptEmail, "add_profile")
+                runCatching {
+                    sdkClient.postgrest.rpc(
+                        "flag_device_account_attempt",
+                        FlagDeviceAttemptParams(
+                            p_device_hash = DeviceAccountLimitStore.getDeviceHash(appContext),
+                            p_email = attemptEmail
+                        )
+                    )
+                }
+            }
+            return@withContext Result.failure(
+                SecurityException(DeviceAccountLimitPolicy.DEFAULT_BLOCKED_MESSAGE)
+            )
+        }
         val updatedAlternates = current.alternateProfiles + newProfile
         _studentProfile.value = current.copy(alternateProfiles = updatedAlternates)
         persistToDatabase(_studentProfile.value)

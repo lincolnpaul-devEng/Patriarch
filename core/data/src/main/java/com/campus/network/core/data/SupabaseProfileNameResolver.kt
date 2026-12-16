@@ -26,16 +26,24 @@ class SupabaseProfileNameResolver(
      * or `university_email`), never by display name, so two users with the same name can never
      * cross-contaminate each other's avatar URL.
      */
-    suspend fun resolveByExactUserIds(userIds: Collection<String>): Map<String, ResolvedCampusProfile> {
+    suspend fun resolveByExactUserIds(userIds: Collection<String>): Map<String, ResolvedCampusProfile> =
+        resolveByExactUserIdsResult(userIds).getOrDefault(emptyMap())
+
+    /**
+     * Exact-ID profile lookup preserving network/server success vs failure, so callers can
+     * distinguish transient offline errors (keep loading shimmer & retry) from confirmed
+     * deleted/deactivated accounts (`Result.success` with ID absent).
+     */
+    suspend fun resolveByExactUserIdsResult(userIds: Collection<String>): Result<Map<String, ResolvedCampusProfile>> {
         val requestedIds = userIds.map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinctBy { it.lowercase() }
-        if (requestedIds.isEmpty()) return emptyMap()
+        if (requestedIds.isEmpty()) return Result.success(emptyMap())
 
         val requestedLowerSet = requestedIds.map { it.lowercase() }.toSet()
         val uuidRegex = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
-        val profiles: List<CampusProfileRow> = runCatching {
+        val profilesResult: Result<List<CampusProfileRow>> = runCatching {
             supabase.from("campusprofile")
                 .select(columns = Columns.raw("id,user_id,student_id,university_email,full_name,avatar_url")) {
                     filter {
@@ -60,7 +68,10 @@ class SupabaseProfileNameResolver(
                     limit(200)
                 }
                 .decodeList<CampusProfileRow>()
-        }.getOrDefault(emptyList())
+        }
+        val profiles = profilesResult.getOrElse { err ->
+            return Result.failure(err)
+        }
 
         val profilesById = mutableMapOf<String, ResolvedCampusProfile>()
         for (profile in profiles) {
@@ -88,7 +99,7 @@ class SupabaseProfileNameResolver(
                 profilesById[id.lowercase()] = resolved
             }
         }
-        return profilesById
+        return Result.success(profilesById)
     }
 
     private suspend fun resolveProfiles(

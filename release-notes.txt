@@ -1,1 +1,6 @@
-Added Mood Mascot 3D Blender rig, interactive vibe check screen, autonomous lifelike blinking, and wired mood prompts across Map, Live stream, Live Room, and Profile.
+- Fixed DM cross-account routing using exact participant identity matching.
+- Fixed notification display to load strict per-user profile avatar URLs.
+- Enforced full account session isolation across logout and login transitions (owner-scoped Room messages, socket teardown, and sync watermarks).
+- Enforced a maximum of 2 accounts per device with flagging and signup/login blocking.
+- Fixed end-to-end audio/video calling (sanitized Stream user IDs, pre-warmed client, real-time call signaling, runtime permissions, CameraX handoff, and WebRTC R8 keep rules).
+- Fixed Messages screen real-name resolution (removed raw UUID and generic fallbacks with owner-scoped profile hydration).

@@ -104,7 +104,7 @@ import com.campus.network.feature.messages.components.InCallMoreOptionsSheet
 import com.campus.network.feature.messages.components.StreamLocalParticipantVideo
 import com.campus.network.feature.messages.components.StreamRemoteParticipantVideo
 import com.campus.network.feature.messages.components.VoiceMorphSheet
-import com.campus.network.feature.messages.components.peekActiveStreamCall
+import com.campus.network.feature.messages.components.rememberActiveStreamCall
 
 @Composable
 fun VideoCallScreen(
@@ -120,6 +120,33 @@ fun VideoCallScreen(
     var isVoiceFilterOpen by remember { mutableStateOf(false) }
     val reducedMotion = rememberReducedMotionEnabled()
     val view = LocalView.current
+    val context = LocalContext.current
+    var pendingPermissionEvent by remember { mutableStateOf<MessagesEvent?>(null) }
+    val callPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val eventToRun = pendingPermissionEvent
+        pendingPermissionEvent = null
+        if (micGranted && eventToRun != null) {
+            onEvent(eventToRun)
+        }
+    }
+    val launchAfterPermissions: (MessagesEvent) -> Unit = { targetEvent ->
+        val needsMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        val needsCam = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+        if (!needsMic && !needsCam) {
+            onEvent(targetEvent)
+        } else {
+            pendingPermissionEvent = targetEvent
+            val missing = buildList {
+                if (needsMic) add(Manifest.permission.RECORD_AUDIO)
+                if (needsCam) add(Manifest.permission.CAMERA)
+            }.toTypedArray()
+            callPermissionLauncher.launch(missing)
+        }
+    }
 
     // Keep white status-bar icons crisp on dark Video Call canvas.
     DisposableEffect(view) {
@@ -138,9 +165,13 @@ fun VideoCallScreen(
         }
     }
 
+    val activeStreamCall = rememberActiveStreamCall()
     val useStreamMedia = callState.status == CallStatus.CONNECTED &&
         callState.mediaProviderReady &&
-        peekActiveStreamCall() != null
+        activeStreamCall != null
+    val allowCameraXPreview = callState.status == CallStatus.CALLING ||
+        callState.status == CallStatus.RINGING ||
+        callState.status == CallStatus.INCOMING
 
     Box(
         modifier = modifier
@@ -153,12 +184,25 @@ fun VideoCallScreen(
         if (showLocalInFullscreen) {
             if (useStreamMedia) {
                 StreamLocalParticipantVideo(modifier = Modifier.fillMaxSize())
-            } else {
+            } else if (allowCameraXPreview) {
                 CameraPreviewSurface(
                     isFrontCamera = callState.isFrontCamera,
                     isVideoEnabled = callState.isVideoEnabled,
                     modifier = Modifier.fillMaxSize()
                 )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF0F172A)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (callState.status == CallStatus.CONNECTING) "Connecting video…" else "",
+                        color = Color(0x99FFFFFF),
+                        fontSize = 14.sp
+                    )
+                }
             }
         } else {
             if (useStreamMedia) {
@@ -314,6 +358,7 @@ fun VideoCallScreen(
                     CallStatus.CALLING -> "Calling…"
                     CallStatus.RINGING -> "Ringing…"
                     CallStatus.INCOMING -> "Incoming video call"
+                    CallStatus.CONNECTING -> "Connecting…"
                     CallStatus.CONNECTED -> formatCallDuration(callState.durationSeconds)
                     CallStatus.FAILED -> "Call couldn't connect"
                 },
@@ -456,7 +501,7 @@ fun VideoCallScreen(
                             Text("End", color = TextWhite, fontWeight = FontWeight.SemiBold)
                         }
                         Button(
-                            onClick = { onEvent(MessagesEvent.RetryCall) },
+                            onClick = { launchAfterPermissions(MessagesEvent.RetryCall) },
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color.White,
@@ -476,7 +521,7 @@ fun VideoCallScreen(
         if (callState.status == CallStatus.INCOMING) {
             IncomingCallActions(
                 onDecline = { onEvent(MessagesEvent.DeclineCall) },
-                onAccept = { onEvent(MessagesEvent.AcceptCall) },
+                onAccept = { launchAfterPermissions(MessagesEvent.AcceptCall) },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()

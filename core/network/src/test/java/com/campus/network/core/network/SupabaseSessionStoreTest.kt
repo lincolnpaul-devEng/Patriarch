@@ -206,6 +206,15 @@ class SupabaseSessionStoreTest {
         assertNull(SupabaseSessionStore.getLastActiveAccountId())
     }
 
+    @Test
+    fun deviceAccountLimitExceededException_preservesFlaggedMessage() {
+        val customMsg = "This device has reached the maximum of 2 accounts. This attempt has been flagged and blocked."
+        val ex = DeviceAccountLimitExceededException(customMsg, accountCount = 2, flagged = true)
+        assertEquals(customMsg, SupabaseGoogleAuthClient.getFriendlyErrorMessage(ex))
+        assertTrue(ex.flagged)
+        assertEquals(2, ex.accountCount)
+    }
+
     /**
      * Minimal in-memory FakeSharedPreferences for hermetic JVM unit testing.
      */

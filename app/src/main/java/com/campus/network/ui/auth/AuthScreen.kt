@@ -68,6 +68,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -102,7 +103,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.campus.network.BuildConfig
 import com.campus.network.R
+import com.campus.network.core.network.DeviceAccountLimitExceededException
 import com.campus.network.core.network.SupabaseGoogleAuthClient
+import com.campus.network.core.security.DeviceAccountLimitPolicy
+import com.campus.network.core.security.DeviceAccountLimitStore
 import com.campus.network.core.ui.accessibility.accessibleFocusIndicator
 import com.campus.network.core.ui.accessibility.accessibleLiveRegion
 import com.campus.network.core.ui.accessibility.accessiblePane
@@ -152,6 +156,23 @@ fun AuthScreen(
     var loadingMessage by remember { mutableStateOf("Connecting to Patriarch...") }
     var statusBannerMessage by remember { mutableStateOf<String?>(null) }
     var isStatusError by remember { mutableStateOf(false) }
+    var deviceAccountCount by remember {
+        mutableIntStateOf(DeviceAccountLimitStore.effectiveAccountCount(context))
+    }
+    var isDeviceFlagged by remember {
+        mutableStateOf(DeviceAccountLimitStore.isDeviceFlagged(context))
+    }
+
+    LaunchedEffect(Unit) {
+        val (count, flagged) = authClient.refreshDeviceAccountStatus()
+        deviceAccountCount = count
+        isDeviceFlagged = flagged
+    }
+
+    fun refreshLocalDeviceBannerState() {
+        deviceAccountCount = DeviceAccountLimitStore.effectiveAccountCount(context)
+        isDeviceFlagged = DeviceAccountLimitStore.isDeviceFlagged(context)
+    }
 
     // Form States (non-sensitive inputs preserved across process/activity recreation)
     var loginEmail by rememberSaveable { mutableStateOf("") }
@@ -168,6 +189,37 @@ fun AuthScreen(
         isStatusError = isError
         coroutineScope.launch {
             snackbarHostState.showSnackbar(message)
+        }
+    }
+
+    fun attemptOpenSignUp() {
+        if (isLoading) return
+        if (deviceAccountCount < DeviceAccountLimitPolicy.MAX_ACCOUNTS_PER_DEVICE) {
+            activeTab = 1
+            statusBannerMessage = null
+            showAuthSheet = true
+            return
+        }
+        coroutineScope.launch {
+            val decision = authClient.checkDeviceAccountEligibility(
+                email = null,
+                attemptType = "signup"
+            )
+            refreshLocalDeviceBannerState()
+            if (decision.allowed) {
+                activeTab = 1
+                statusBannerMessage = null
+                showAuthSheet = true
+            } else {
+                isDeviceFlagged = true
+                if (activeTab == 1) activeTab = 0
+                showFeedback(
+                    decision.message.ifBlank {
+                        "This device has reached the maximum of 2 accounts. Adding or signing up for a new account is flagged and blocked."
+                    },
+                    isError = true
+                )
+            }
         }
     }
 
@@ -203,6 +255,7 @@ fun AuthScreen(
                 }
 
                 result.onSuccess { sessionUser ->
+                    refreshLocalDeviceBannerState()
                     val finalEmail = sessionUser.email.ifBlank { cleanEmail }.lowercase()
                     val finalName = sessionUser.fullName ?: cleanName
                     val finalAvatar = sessionUser.avatarUrl ?: photoUrl
@@ -220,6 +273,15 @@ fun AuthScreen(
                     }
                 }.onFailure { err ->
                     isLoading = false
+                    refreshLocalDeviceBannerState()
+                    if (err is DeviceAccountLimitExceededException ||
+                        err.message?.contains("maximum", ignoreCase = true) == true
+                    ) {
+                        runCatching {
+                            val clearGso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).build()
+                            GoogleSignIn.getClient(context, clearGso).signOut()
+                        }
+                    }
                     showFeedback(SupabaseGoogleAuthClient.getFriendlyErrorMessage(err), isError = true)
                 }
             } catch (e: Throwable) {
@@ -351,6 +413,7 @@ fun AuthScreen(
                     password = loginPassword
                 )
                 result.onSuccess { user ->
+                    refreshLocalDeviceBannerState()
                     loadingMessage = "Opening campus dashboard..."
                     runCatching {
                         onLoginSuccess(user.email.lowercase(), user.fullName, user.avatarUrl)
@@ -360,6 +423,7 @@ fun AuthScreen(
                     }
                 }.onFailure { err ->
                     isLoading = false
+                    refreshLocalDeviceBannerState()
                     val friendly = SupabaseGoogleAuthClient.getFriendlyErrorMessage(err)
                     if (err.message?.contains("Email not confirmed", ignoreCase = true) == true) {
                         showAuthSheet = false
@@ -431,6 +495,7 @@ fun AuthScreen(
                     onNavigateToVerify(finalEmail, false)
                 }.onFailure { err ->
                     isLoading = false
+                    refreshLocalDeviceBannerState()
                     showFeedback(SupabaseGoogleAuthClient.getFriendlyErrorMessage(err), isError = true)
                 }
             } catch (e: Throwable) {
@@ -487,6 +552,29 @@ fun AuthScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                if (deviceAccountCount >= DeviceAccountLimitPolicy.MAX_ACCOUNTS_PER_DEVICE || isDeviceFlagged) {
+                    Surface(
+                        color = Color(0xFFFEF2F2),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, Color(0xFFFCA5A5)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .accessibleLiveRegion(assertive = true)
+                    ) {
+                        Text(
+                            text = if (deviceAccountCount >= DeviceAccountLimitPolicy.MAX_ACCOUNTS_PER_DEVICE) {
+                                "Device limit reached (2/2 accounts). Only your 2 existing accounts can log in; new accounts or extra logins will be flagged and blocked."
+                            } else {
+                                "Sorry, not more than two accounts not allowed."
+                            },
+                            color = Color(0xFF991B1B),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+
                 if (statusBannerMessage != null && !showAuthSheet) {
                     Surface(
                         color = if (isStatusError) Color(0xFFFEE2E2) else Color(0xFFDCFCE7),
@@ -582,9 +670,7 @@ fun AuthScreen(
                             role = Role.Button,
                             onClickLabel = "Create a new Patriarch account"
                         ) {
-                            activeTab = 1
-                            statusBannerMessage = null
-                            showAuthSheet = true
+                            attemptOpenSignUp()
                         }
                         .padding(vertical = 12.dp, horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -725,6 +811,30 @@ fun AuthScreen(
                         }
 
                         Spacer(modifier = Modifier.height(16.dp))
+
+                        if (deviceAccountCount >= DeviceAccountLimitPolicy.MAX_ACCOUNTS_PER_DEVICE || isDeviceFlagged) {
+                            Surface(
+                                color = Color(0xFFFEF2F2),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, Color(0xFFFCA5A5)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 12.dp)
+                                    .accessibleLiveRegion(assertive = true)
+                            ) {
+                                Text(
+                                    text = if (deviceAccountCount >= DeviceAccountLimitPolicy.MAX_ACCOUNTS_PER_DEVICE) {
+                                        "Device limit reached (2/2 accounts). Only your 2 existing accounts can log in; new accounts or extra logins will be flagged and blocked."
+                                    } else {
+                                        "Sorry, not more than two accounts not allowed."
+                                    },
+                                    color = Color(0xFF991B1B),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                )
+                            }
+                        }
 
                         // Status / Error Banner inside Sheet (Assertive Live Region)
                         statusBannerMessage?.let { msg ->
@@ -939,8 +1049,7 @@ fun AuthScreen(
                                         modifier = Modifier
                                             .accessibleTouchTarget(minHeight = 48.dp)
                                             .clickable(role = Role.Button, onClickLabel = "Switch to Sign Up") {
-                                                statusBannerMessage = null
-                                                activeTab = 1
+                                                attemptOpenSignUp()
                                             }
                                             .padding(horizontal = 6.dp, vertical = 10.dp),
                                         contentAlignment = Alignment.Center

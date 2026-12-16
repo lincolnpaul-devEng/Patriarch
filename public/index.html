@@ -163,12 +163,12 @@
     <p class="subtitle">Peer-to-peer campus marketplace, safe escrow ordering &amp; real-time community channels.</p>
     
     <div class="badges">
-      <span class="badge">v1.0.0</span>
+      <span id="version-badge" class="badge">v1.0.1</span>
       <span class="badge">Android 8.0+ &middot; Universal</span>
       <span id="size-badge" class="badge">Release APK</span>
     </div>
 
-    <a href="/campus.apk" class="btn-download" download="campus.apk">
+    <a id="download-btn" href="https://github.com/lincolnpaul-devEng/Patriarch/releases/download/latest-apk/campus.apk" class="btn-download" download="campus.apk">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
         <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
         <polyline points="7 10 12 15 17 10"></polyline>
@@ -179,7 +179,7 @@
 
     <div class="qr-section">
       <div class="qr-label">Scan to download directly on phone</div>
-      <img id="qr-img" class="qr-code" alt="Scan to download" src="https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=https://modified-silo-476908-b3.web.app/campus.apk">
+      <img id="qr-img" class="qr-code" alt="Scan to download" src="https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=https%3A%2F%2Fgithub.com%2Flincolnpaul-devEng%2FPatriarch%2Freleases%2Fdownload%2Flatest-apk%2Fcampus.apk">
     </div>
 
     <div class="instructions">
@@ -195,22 +195,36 @@
   <footer>Campus Network &bull; Verified Build</footer>
 
   <script>
-    // Auto-update QR code URL to point to current host
-    const currentHost = window.location.origin;
-    const downloadUrl = currentHost + '/campus.apk';
+    const fallbackUrl = 'https://github.com/lincolnpaul-devEng/Patriarch/releases/download/latest-apk/campus.apk';
+    const downloadBtn = document.getElementById('download-btn');
     const qrImg = document.getElementById('qr-img');
-    if (qrImg) {
-      qrImg.src = 'https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=' + encodeURIComponent(downloadUrl);
-    }
+    const versionBadge = document.getElementById('version-badge');
+    const sizeBadge = document.getElementById('size-badge');
 
-    // Fetch live APK size (follows 302 redirect cleanly on GitHub Releases / external hosts too)
-    fetch('/campus.apk', { method: 'HEAD' }).then((res) => {
-      const bytes = Number(res.headers.get('content-length'));
-      const badge = document.getElementById('size-badge');
-      if (res.ok && bytes > 0 && badge) {
-        badge.textContent = (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    const applyApkTarget = (url, versionName, sizeBytes) => {
+      const targetUrl = (url && url.startsWith('https://')) ? url : fallbackUrl;
+      if (downloadBtn) {
+        downloadBtn.href = targetUrl;
       }
-    }).catch(() => {});
+      if (qrImg) {
+        qrImg.src = 'https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=' + encodeURIComponent(targetUrl);
+      }
+      if (versionName && versionBadge) {
+        versionBadge.textContent = 'v' + versionName;
+      }
+      if (sizeBytes > 0 && sizeBadge) {
+        sizeBadge.textContent = (sizeBytes / (1024 * 1024)).toFixed(1) + ' MB';
+      }
+    };
+
+    // Hydrate download link, QR code, version, and size from same-origin version.json
+    fetch('/version.json', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((manifest) => {
+        if (!manifest) return;
+        applyApkTarget(manifest.apkUrl, manifest.versionName, Number(manifest.sizeBytes || 0));
+      })
+      .catch(() => {});
   </script>
 </body>
 </html>

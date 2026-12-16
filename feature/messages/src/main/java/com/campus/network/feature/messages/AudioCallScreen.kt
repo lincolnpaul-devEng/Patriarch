@@ -1,8 +1,13 @@
 package com.campus.network.feature.messages
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -64,6 +69,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -102,6 +108,25 @@ fun AudioCallScreen(
     var isVoiceFilterOpen by remember { mutableStateOf(false) }
     val reducedMotion = rememberReducedMotionEnabled()
     val view = LocalView.current
+    val context = LocalContext.current
+    var pendingPermissionEvent by remember { mutableStateOf<MessagesEvent?>(null) }
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val eventToRun = pendingPermissionEvent
+        pendingPermissionEvent = null
+        if (granted && eventToRun != null) {
+            onEvent(eventToRun)
+        }
+    }
+    val launchWithMicPermission: (MessagesEvent) -> Unit = { targetEvent ->
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            onEvent(targetEvent)
+        } else {
+            pendingPermissionEvent = targetEvent
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
 
     // Keep white status-bar icons legible against the dark navy Audio Call backdrop.
     DisposableEffect(view) {
@@ -219,6 +244,7 @@ fun AudioCallScreen(
                             CallStatus.CALLING -> "Calling…"
                             CallStatus.RINGING -> "Ringing…"
                             CallStatus.INCOMING -> "Incoming audio call"
+                            CallStatus.CONNECTING -> "Connecting…"
                             CallStatus.CONNECTED -> formatCallDuration(callState.durationSeconds)
                             CallStatus.FAILED -> "Call couldn't connect"
                         },
@@ -361,7 +387,7 @@ fun AudioCallScreen(
                                     Text("Close", color = TextWhite, fontWeight = FontWeight.SemiBold)
                                 }
                                 Button(
-                                    onClick = { onEvent(MessagesEvent.RetryCall) },
+                                    onClick = { launchWithMicPermission(MessagesEvent.RetryCall) },
                                     shape = CircleShape,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Color.White,
@@ -424,7 +450,7 @@ fun AudioCallScreen(
             if (callState.status == CallStatus.INCOMING) {
                 IncomingCallActions(
                     onDecline = { onEvent(MessagesEvent.DeclineCall) },
-                    onAccept = { onEvent(MessagesEvent.AcceptCall) },
+                    onAccept = { launchWithMicPermission(MessagesEvent.AcceptCall) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 24.dp)

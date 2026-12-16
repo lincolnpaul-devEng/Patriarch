@@ -5,6 +5,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -19,10 +22,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
+import com.campus.network.core.model.isRealProfileDisplayName
+import com.campus.network.core.model.sanitizeUserFacingName
 
 /**
  * Universal Student Avatar Composable that stays reactive to the user's profile identity.
- * Supports bundled drawable resources, content URIs, web URLs, and clean initials fallbacks.
+ * Supports bundled drawable resources, content URIs, web URLs, and clean initials/silhouette fallbacks.
  *
  * ZERO EMOJI POLICY: Clean vector and typography visuals only.
  */
@@ -37,13 +42,19 @@ fun CampusStudentAvatar(
     fontSize: androidx.compose.ui.unit.TextUnit = 14.sp,
     hideFromAccessibility: Boolean = false
 ) {
-    val cleanName = fullName.trim().ifBlank { "Student" }
-    val initials = cleanName
-        .split("\\s+".toRegex())
-        .take(2)
-        .mapNotNull { it.firstOrNull()?.uppercaseChar() }
-        .joinToString("")
-        .ifEmpty { "ME" }
+    val cleanName = sanitizeUserFacingName(fullName)
+    val hasRealName = cleanName.isRealProfileDisplayName()
+    val initials = if (hasRealName) {
+        cleanName
+            .split("\\s+".toRegex())
+            .filter { it.isNotBlank() }
+            .take(2)
+            .mapNotNull { it.firstOrNull()?.uppercaseChar() }
+            .joinToString("")
+    } else {
+        ""
+    }
+    val accessibleName = cleanName.ifBlank { "Student" }
 
     val isRemoteOrLocalUri = !avatarUrl.isNullOrBlank() && (
         avatarUrl.startsWith("http://") || avatarUrl.startsWith("https://") ||
@@ -54,7 +65,7 @@ fun CampusStudentAvatar(
         Modifier.clearAndSetSemantics { }
     } else {
         Modifier.semantics(mergeDescendants = true) {
-            contentDescription = "$cleanName profile photo"
+            contentDescription = "$accessibleName profile photo"
         }
     }
 
@@ -68,7 +79,7 @@ fun CampusStudentAvatar(
         if (isRemoteOrLocalUri) {
             SubcomposeAsyncImage(
                 model = avatarUrl,
-                contentDescription = if (hideFromAccessibility) null else "$cleanName profile photo",
+                contentDescription = if (hideFromAccessibility) null else "$accessibleName profile photo",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
                 error = {
@@ -78,23 +89,43 @@ fun CampusStudentAvatar(
                             .background(backgroundColor),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = initials,
-                            color = initialsColor,
-                            fontSize = fontSize,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.clearAndSetSemantics { }
-                        )
+                        if (initials.isNotEmpty()) {
+                            Text(
+                                text = initials,
+                                color = initialsColor,
+                                fontSize = fontSize,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clearAndSetSemantics { }
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Person,
+                                contentDescription = null,
+                                tint = initialsColor,
+                                modifier = Modifier
+                                    .fillMaxSize(0.56f)
+                                    .clearAndSetSemantics { }
+                            )
+                        }
                     }
                 }
             )
-        } else {
+        } else if (initials.isNotEmpty()) {
             Text(
                 text = initials,
                 color = initialsColor,
                 fontSize = fontSize,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.clearAndSetSemantics { }
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Default.Person,
+                contentDescription = null,
+                tint = initialsColor,
+                modifier = Modifier
+                    .fillMaxSize(0.56f)
+                    .clearAndSetSemantics { }
             )
         }
     }

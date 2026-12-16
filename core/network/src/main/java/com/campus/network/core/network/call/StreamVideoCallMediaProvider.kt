@@ -1,8 +1,13 @@
 package com.campus.network.core.network.call
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.util.Log
 import io.getstream.video.android.core.Call
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -25,10 +30,28 @@ class StreamVideoCallMediaProvider(
     override val isConfigured: Boolean = apiKey.isNotBlank()
 
     private val mutex = Mutex()
+    private val _activeCall = MutableStateFlow<Call?>(null)
+    val activeCallFlow: StateFlow<Call?> = _activeCall.asStateFlow()
 
-    @Volatile
-    var activeCall: Call? = null
-        private set
+    val activeCall: Call?
+        get() = _activeCall.value
+
+    override suspend fun prewarm(localUserId: String): Result<Unit> {
+        if (!isConfigured || localUserId.isBlank()) {
+            return Result.success(Unit)
+        }
+        return runCatching {
+            val client = StreamVideoClientHost.ensureClient(
+                appContext = appContext,
+                apiKey = apiKey,
+                userId = localUserId,
+                tokenFetcher = tokenFetcher,
+                displayNameResolver = displayNameResolver
+            )
+            client.connectIfNotAlreadyConnected()
+            Unit
+        }
+    }
 
     override suspend fun joinCall(
         sessionId: String,
@@ -41,8 +64,26 @@ class StreamVideoCallMediaProvider(
         if (localUserId.isBlank()) {
             return Result.failure(IllegalArgumentException("localUserId required for Stream Video"))
         }
+        val hasAudioPermission =
+            appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!hasAudioPermission) {
+            return Result.failure(
+                SecurityException("Microphone permission is required for calls")
+            )
+        }
+        val hasCameraPermission =
+            appContext.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
         val callId = sanitizeCallId(sessionId)
         return runCatching {
+            _activeCall.value?.let { previous ->
+                if (previous.id != callId) {
+                    runCatching { previous.camera.setEnabled(false) }
+                    runCatching { previous.microphone.setEnabled(false) }
+                    runCatching { previous.leave() }
+                    _activeCall.value = null
+                }
+            }
             val client = StreamVideoClientHost.ensureClient(
                 appContext = appContext,
                 apiKey = apiKey,
@@ -50,45 +91,54 @@ class StreamVideoCallMediaProvider(
                 tokenFetcher = tokenFetcher,
                 displayNameResolver = displayNameResolver
             )
+            client.connectIfNotAlreadyConnected()
             val call = client.call(CALL_TYPE, callId)
             val joinResult = call.join(create = true)
             if (joinResult.isFailure) {
+                runCatching { call.leave() }
                 throw joinResult.errorOrNull()?.let { Exception(it.message) }
                     ?: IllegalStateException("Stream join failed")
             }
             call.microphone.setEnabled(true)
-            call.camera.setEnabled(isVideo)
-            call.speaker.setEnabled(true)
-            activeCall = call
-            Log.i(TAG, "Joined Stream call type=$CALL_TYPE id=$callId video=$isVideo")
+            call.camera.setEnabled(isVideo && hasCameraPermission)
+            call.speaker.setEnabled(isVideo)
+            _activeCall.value = call
+            Log.i(TAG, "Joined Stream call type=$CALL_TYPE id=$callId video=$isVideo cameraPerm=$hasCameraPermission")
         }
     }
 
     override suspend fun leaveCall(sessionId: String): Result<Unit> = mutex.withLock {
         return runCatching {
-            val call = activeCall
+            val call = _activeCall.value
             if (call != null) {
+                runCatching { call.camera.setEnabled(false) }
+                runCatching { call.microphone.setEnabled(false) }
                 runCatching { call.leave() }
-                activeCall = null
+                _activeCall.value = null
             }
             Unit
         }
     }
 
     override suspend fun setMuted(muted: Boolean) {
-        activeCall?.microphone?.setEnabled(!muted)
+        _activeCall.value?.microphone?.setEnabled(!muted)
     }
 
     override suspend fun setVideoEnabled(enabled: Boolean) {
-        activeCall?.camera?.setEnabled(enabled)
+        if (enabled &&
+            appContext.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        _activeCall.value?.camera?.setEnabled(enabled)
     }
 
     override suspend fun flipCamera() {
-        activeCall?.camera?.flip()
+        _activeCall.value?.camera?.flip()
     }
 
     override suspend fun setSpeakerphone(enabled: Boolean) {
-        activeCall?.speaker?.setEnabled(enabled)
+        _activeCall.value?.speaker?.setEnabled(enabled)
     }
 
     companion object {
@@ -104,9 +154,15 @@ class StreamVideoCallMediaProvider(
             return cleaned.ifBlank { "campus-call" }
         }
 
+        /**
+         * Stream user ids only permit lowercase `[a-z0-9@_-]`.
+         * Must stay identical to `supabase/functions/stream-token/index.ts`.
+         */
         fun sanitizeUserId(raw: String): String {
-            val cleaned = raw.trim()
-                .replace(Regex("[^a-zA-Z0-9_\\-@.]"), "_")
+            val cleaned = raw.trim().lowercase()
+                .replace(Regex("[^a-z0-9_\\-@]"), "_")
+                .replace(Regex("_+"), "_")
+                .trim('_')
                 .take(255)
             return cleaned.ifBlank { "anon" }
         }

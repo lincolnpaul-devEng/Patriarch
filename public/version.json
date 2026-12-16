@@ -1,8 +1,9 @@
 {
-  "versionCode": 1,
-  "versionName": "1.0.0",
-  "minSupportedVersionCode": 1,
+  "versionCode": 2,
+  "versionName": "1.0.1",
+  "minSupportedVersionCode": 2,
   "forceUpdate": true,
-  "apkUrl": "https://modified-silo-476908-b3.web.app/campus.apk",
-  "sha256": "d4695a465ccbdb3a518079f7655d5b2e895974e6b57c775becfdedbe7d5bc58f"
+  "apkUrl": "https://github.com/lincolnpaul-devEng/Patriarch/releases/download/latest-apk/campus.apk",
+  "sha256": "7bff8431ac49eabb2d1a1cdddf80ea316b17d876bcbdd94ad7756d914b685ef5",
+  "sizeBytes": 102720952
 }

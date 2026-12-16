@@ -305,8 +305,9 @@ fun CampusNavHost(
                             return@launch
                         }
 
-                        // Sync latest profile state from Supabase when online
+                        // Bind restored session to this device's 2-account registry
                         if (!isOfflineCachedSession) {
+                            authClient.ensureCurrentSessionRegisteredOnDevice()
                             studentProfileRepository.syncProfileWithRemote(email)
                         }
                         val localProfile = studentProfileRepository.getProfileSync()

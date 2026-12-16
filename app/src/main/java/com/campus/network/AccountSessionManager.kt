@@ -6,6 +6,7 @@ import com.campus.network.core.data.SyncWatermarkStore
 import com.campus.network.core.network.StreamChatEngine
 import com.campus.network.core.network.SupabaseGoogleAuthClient
 import com.campus.network.core.network.SupabaseSessionStore
+import com.campus.network.core.network.call.StreamVideoClientHost
 import com.campus.network.core.ui.components.MoodCheckIn
 import com.campus.network.core.ui.notifications.CampusSystemNotificationCenter
 import com.campus.network.feature.channels.ChannelsViewModel
@@ -56,8 +57,9 @@ object AccountSessionManager {
         CampusDeltaSyncWorker.cancel(appContext)
         SyncRetryWorker.cancel(appContext)
 
-        // 5. Disconnect Stream Chat socket
+        // 5. Disconnect Stream Chat & Stream Video sockets
         runCatching { streamChatEngine?.disconnect(flushPersistence = true) }
+        runCatching { StreamVideoClientHost.disconnect() }
 
         // 6. Synchronously clear persisted + SDK auth tokens
         authClient.signOutAndAwait()
@@ -91,6 +93,7 @@ object AccountSessionManager {
             messagesViewModel?.clearSession()
             channelsViewModel?.clearSession()
             runCatching { streamChatEngine?.disconnect(flushPersistence = true) }
+            runCatching { StreamVideoClientHost.disconnect() }
             withContext(Dispatchers.IO) {
                 runCatching { container?.database?.clearAllTables() }
             }

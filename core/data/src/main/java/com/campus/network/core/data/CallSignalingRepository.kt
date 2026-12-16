@@ -43,6 +43,11 @@ internal data class CallSessionStatusUpdateRow(
     val updated_at_epoch_ms: Long
 )
 
+@Serializable
+internal data class CallSessionStatusOnlyRow(
+    val status: String = ""
+)
+
 internal fun resolveCallParticipantName(
     resolvedMap: Map<String, String>,
     participantId: String,
@@ -142,6 +147,23 @@ class CallSignalingRepository(
             }
         }
 
+    suspend fun getSessionStatus(sessionId: String): CallSessionStatus? = withContext(ioDispatcher) {
+        val cleanId = sessionId.trim()
+        if (cleanId.isBlank()) return@withContext null
+        val row = runCatching {
+            supabase.from("campus_call_sessions")
+                .select(columns = Columns.list("status")) {
+                    filter {
+                        eq("id", cleanId)
+                    }
+                    limit(1)
+                }
+                .decodeList<CallSessionStatusOnlyRow>()
+                .firstOrNull()
+        }.getOrNull() ?: return@withContext null
+        runCatching { CallSessionStatus.valueOf(row.status.trim().uppercase()) }.getOrNull()
+    }
+
     suspend fun getSession(sessionId: String): CallSession? = withContext(ioDispatcher) {
         val rows: List<CallSessionRow> = runCatching {
             supabase.from("campus_call_sessions")
@@ -179,6 +201,71 @@ class CallSignalingRepository(
             resolveSessionNames(sessions)
         }
 
+    /**
+     * Fetches recent call sessions involving [userId] (as caller or callee), newest first.
+     * Enforces strict participant identity filtering on client in addition to Supabase RLS.
+     */
+    suspend fun fetchRecentCallsForUser(userId: String, limit: Int = 80): List<CallSession> =
+        withContext(ioDispatcher) {
+            val cleanId = userId.trim()
+            if (cleanId.isBlank()) return@withContext emptyList()
+            val rows: List<CallSessionRow> = runCatching {
+                supabase.from("campus_call_sessions")
+                    .select(columns = Columns.ALL) {
+                        filter {
+                            or {
+                                eq("caller_id", cleanId)
+                                eq("callee_id", cleanId)
+                                val lower = cleanId.lowercase()
+                                if (lower != cleanId) {
+                                    eq("caller_id", lower)
+                                    eq("callee_id", lower)
+                                }
+                            }
+                        }
+                        order("created_at_epoch_ms", order = Order.DESCENDING)
+                        limit(limit.toLong())
+                    }
+                    .decodeList<CallSessionRow>()
+            }.getOrDefault(emptyList())
+
+            val scoped = rows.map { it.toDomain() }.filter { session ->
+                session.callerId.trim().equals(cleanId, ignoreCase = true) ||
+                    session.calleeId.trim().equals(cleanId, ignoreCase = true)
+            }
+            resolveSessionNames(scoped)
+        }
+
+    /**
+     * Fetches recent call sessions on [channelId] involving [currentUserId], newest first.
+     */
+    suspend fun fetchRecentCallsForChannel(
+        channelId: String,
+        currentUserId: String,
+        limit: Int = 50
+    ): List<CallSession> = withContext(ioDispatcher) {
+        val cleanChannel = channelId.trim()
+        val cleanUser = currentUserId.trim()
+        if (cleanChannel.isBlank() || cleanUser.isBlank()) return@withContext emptyList()
+        val rows: List<CallSessionRow> = runCatching {
+            supabase.from("campus_call_sessions")
+                .select(columns = Columns.ALL) {
+                    filter {
+                        eq("channel_id", cleanChannel)
+                    }
+                    order("created_at_epoch_ms", order = Order.DESCENDING)
+                    limit(limit.toLong())
+                }
+                .decodeList<CallSessionRow>()
+        }.getOrDefault(emptyList())
+
+        val scoped = rows.map { it.toDomain() }.filter { session ->
+            session.callerId.trim().equals(cleanUser, ignoreCase = true) ||
+                session.calleeId.trim().equals(cleanUser, ignoreCase = true)
+        }
+        resolveSessionNames(scoped)
+    }
+
     suspend fun registerPushToken(userId: String, fcmToken: String): Result<Unit> =
         withContext(ioDispatcher) {
             if (userId.isBlank() || fcmToken.isBlank()) {
@@ -198,13 +285,15 @@ class CallSignalingRepository(
 
     private suspend fun resolveSessionNames(sessions: List<CallSession>): List<CallSession> {
         if (sessions.isEmpty()) return emptyList()
-        val names = profileNameResolver.resolve(
-            sessions.flatMap { listOf(it.callerId, it.calleeId) }
-        )
+        val exactProfiles = runCatching {
+            profileNameResolver.resolveByExactUserIds(
+                sessions.flatMap { listOf(it.callerId, it.calleeId) }
+            )
+        }.getOrDefault(emptyMap())
         return sessions.map { session ->
             session.copy(
-                callerName = names[session.callerId.lowercase()].orEmpty(),
-                calleeName = names[session.calleeId.lowercase()].orEmpty()
+                callerName = exactProfiles[session.callerId.trim().lowercase()]?.name.orEmpty(),
+                calleeName = exactProfiles[session.calleeId.trim().lowercase()]?.name.orEmpty()
             )
         }
     }

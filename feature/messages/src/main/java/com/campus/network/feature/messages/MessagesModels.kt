@@ -1,5 +1,9 @@
 package com.campus.network.feature.messages
 
+import com.campus.network.core.model.CallLogDirection
+import com.campus.network.core.model.CallLogMetadata
+import com.campus.network.core.model.CallLogOutcome
+import com.campus.network.core.model.CallMediaKind
 import com.campus.network.core.model.PeerTransactionPayload
 import com.campus.network.core.model.StudentProfile
 import com.campus.network.core.model.firstName
@@ -58,7 +62,13 @@ data class ConversationThread(
     val serverBadgeText: String? = null,
     /** Green subtitle when the peer is typing in this thread. */
     val typingLabel: String? = null,
-    val peerUserId: String = ""
+    val peerUserId: String = "",
+    /** True while resolving peer display name/avatar asynchronously from backend. */
+    val isPeerProfileLoading: Boolean = false,
+    /** True only when backend confirmed peer profile no longer exists (deleted/deactivated). */
+    val isPeerAccountUnavailable: Boolean = false,
+    /** True when the latest preview in this conversation is an incoming missed call. */
+    val isLastMessageMissedCall: Boolean = false
 )
 
 data class DirectMessageItem(
@@ -70,6 +80,7 @@ data class DirectMessageItem(
     val text: String,
     val timestamp: String,
     val settlementPayload: PeerTransactionPayload? = null,
+    val callLog: CallLogMetadata? = null,
     val isPending: Boolean = false,
     val isDelivered: Boolean = true,
     val isRead: Boolean = true,
@@ -85,6 +96,22 @@ data class DirectMessageItem(
     val timestampEpochMs: Long = System.currentTimeMillis()
 )
 
+data class CallHistoryEntry(
+    val sessionId: String,
+    val channelId: String,
+    val peerUserId: String,
+    val peerName: String,
+    val peerAvatarUrl: String? = null,
+    val peerInitials: String = "",
+    val mediaKind: CallMediaKind,
+    val direction: CallLogDirection,
+    val outcome: CallLogOutcome,
+    val durationSeconds: Int = 0,
+    val timestampEpochMs: Long,
+    val isPeerProfileLoading: Boolean = false,
+    val isPeerAccountUnavailable: Boolean = false
+)
+
 enum class CallType {
     AUDIO,
     VIDEO
@@ -97,6 +124,8 @@ enum class CallStatus(val label: String) {
     RINGING("Ringing"),
     /** Incoming invite — show Answer / Decline. */
     INCOMING("Incoming"),
+    /** Handshake accepted; joining WebRTC media session. */
+    CONNECTING("Connecting"),
     CONNECTED("Connected"),
     FAILED("Failed")
 }
@@ -143,7 +172,10 @@ data class MessagesUiState(
     val findFriendsQuery: String = "",
     val discoverablePeers: List<DiscoverableCampusPeer> = emptyList(),
     val isFindFriendsLoading: Boolean = false,
-    val findFriendsFeedback: String? = null
+    val findFriendsFeedback: String? = null,
+    val callHistory: List<CallHistoryEntry> = emptyList(),
+    val isCallHistoryLoading: Boolean = false,
+    val unseenMissedCallCount: Int = 0
 ) {
     val studentName: String
         get() = studentProfile?.fullName?.takeIf { it.isRealProfileDisplayName() }.orEmpty()
@@ -223,5 +255,13 @@ sealed interface MessagesEvent {
     data class SaveUserNote(val note: String) : MessagesEvent
     data class SendBroadcast(val peerIds: List<String>, val text: String) : MessagesEvent
     data object FlushPendingMessages : MessagesEvent
+    data object RefreshCallHistory : MessagesEvent
+    data object MarkMissedCallsSeen : MessagesEvent
+    data class StartCallFromHistory(
+        val peerUserId: String,
+        val peerName: String,
+        val avatarUrl: String?,
+        val isVideo: Boolean
+    ) : MessagesEvent
     data class DismissFindFriendsFeedback(val ignored: Unit = Unit) : MessagesEvent
 }

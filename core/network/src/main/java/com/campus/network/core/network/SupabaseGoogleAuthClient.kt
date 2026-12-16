@@ -1,6 +1,9 @@
 package com.campus.network.core.network
 
 import android.content.Context
+import com.campus.network.core.security.DeviceAccountDecision
+import com.campus.network.core.security.DeviceAccountLimitPolicy
+import com.campus.network.core.security.DeviceAccountLimitStore
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -8,6 +11,12 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
+
+class DeviceAccountLimitExceededException(
+    message: String,
+    val accountCount: Int = DeviceAccountLimitPolicy.MAX_ACCOUNTS_PER_DEVICE,
+    val flagged: Boolean = true
+) : SecurityException(message)
 
 data class AuthenticatedSessionUser(
     val userId: String,
@@ -37,7 +46,8 @@ class SupabaseGoogleAuthClient(
     private val supabaseClient: SupabaseSdkClientProvider = SupabaseSdkClientProvider(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext: Context = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     init {
         SupabaseSessionStore.initialize(context)
@@ -55,7 +65,8 @@ class SupabaseGoogleAuthClient(
     private suspend fun invokeSupabaseRest(
         method: String,
         path: String,
-        body: String? = null
+        body: String? = null,
+        authBearer: String = supabaseKey
     ): String = withContext(ioDispatcher) {
         val cleanPath = path.removePrefix("/")
         val url = URL("$supabaseUrl/$cleanPath")
@@ -65,7 +76,7 @@ class SupabaseGoogleAuthClient(
             connectTimeout = 15000
             readTimeout = 15000
             setRequestProperty("apikey", supabaseKey)
-            setRequestProperty("Authorization", "Bearer $supabaseKey")
+            setRequestProperty("Authorization", "Bearer $authBearer")
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Accept", "application/json")
             if (body != null) {
@@ -83,6 +94,216 @@ class SupabaseGoogleAuthClient(
         responseBody
     }
 
+    suspend fun refreshDeviceAccountStatus(): Pair<Int, Boolean> = withContext(ioDispatcher) {
+        runCatching {
+            val deviceHash = DeviceAccountLimitStore.getDeviceHash(appContext)
+            val payload = JSONObject().put("p_device_hash", deviceHash).toString()
+            val response = invokeSupabaseRest("POST", "rest/v1/rpc/get_device_account_status", payload)
+            val json = JSONObject(response)
+            val count = json.optInt("account_count", 0)
+            val flagged = json.optBoolean("flagged", false)
+            DeviceAccountLimitStore.syncServerState(appContext, count, flagged)
+        }
+        DeviceAccountLimitStore.effectiveAccountCount(appContext) to DeviceAccountLimitStore.isDeviceFlagged(appContext)
+    }
+
+    suspend fun checkDeviceAccountEligibility(
+        email: String? = null,
+        attemptType: String = "signup"
+    ): DeviceAccountDecision = withContext(ioDispatcher) {
+        val cleanEmail = email?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val cleanType = attemptType.trim().lowercase().ifBlank { "signup" }
+        val localDecision = DeviceAccountLimitStore.checkLocalEligibility(
+            context = appContext,
+            candidateEmail = cleanEmail,
+            isNewSignup = cleanType == "signup"
+        )
+        val deviceHash = DeviceAccountLimitStore.getDeviceHash(appContext)
+        val payload = JSONObject().apply {
+            put("p_device_hash", deviceHash)
+            if (cleanEmail != null) put("p_email", cleanEmail) else put("p_email", JSONObject.NULL)
+            put("p_attempt_type", cleanType)
+        }.toString()
+
+        val serverJson = runCatching {
+            val response = invokeSupabaseRest("POST", "rest/v1/rpc/check_device_account_eligibility", payload)
+            JSONObject(response)
+        }.getOrNull()
+
+        if (serverJson != null) {
+            val serverAllowed = serverJson.optBoolean("allowed", true)
+            val serverAlreadyBound = serverJson.optBoolean("already_bound", false)
+            val serverFlagged = serverJson.optBoolean("flagged", false)
+            val serverCount = serverJson.optInt("account_count", 0)
+            val serverMessage = serverJson.optString("message", "").trim()
+            DeviceAccountLimitStore.syncServerState(appContext, serverCount, serverFlagged)
+
+            if (!serverAllowed) {
+                DeviceAccountLimitStore.recordLocalFlag(appContext, cleanEmail, cleanType)
+                return@withContext DeviceAccountDecision(
+                    allowed = false,
+                    alreadyBound = false,
+                    flagged = true,
+                    accountCount = maxOf(serverCount, localDecision.accountCount),
+                    message = serverMessage.ifBlank { DeviceAccountLimitPolicy.DEFAULT_BLOCKED_MESSAGE }
+                )
+            }
+            if (!serverAlreadyBound && !localDecision.allowed) {
+                DeviceAccountLimitStore.recordLocalFlag(appContext, cleanEmail, cleanType)
+                runCatching {
+                    val flagBody = JSONObject().apply {
+                        put("p_device_hash", deviceHash)
+                        if (cleanEmail != null) put("p_email", cleanEmail) else put("p_email", JSONObject.NULL)
+                        put("p_attempt_type", cleanType)
+                        put("p_reason", "MAX_ACCOUNTS_PER_DEVICE_EXCEEDED")
+                    }.toString()
+                    invokeSupabaseRest("POST", "rest/v1/rpc/flag_device_account_attempt", flagBody)
+                }
+                return@withContext localDecision.copy(
+                    flagged = true,
+                    accountCount = maxOf(serverCount, localDecision.accountCount)
+                )
+            }
+            return@withContext DeviceAccountDecision(
+                allowed = true,
+                alreadyBound = serverAlreadyBound,
+                flagged = false,
+                accountCount = maxOf(serverCount, localDecision.accountCount)
+            )
+        }
+
+        if (!localDecision.allowed) {
+            DeviceAccountLimitStore.recordLocalFlag(appContext, cleanEmail, cleanType)
+        }
+        localDecision
+    }
+
+    suspend fun flagDeviceAccountAttempt(
+        email: String?,
+        attemptType: String,
+        reason: String = "MAX_ACCOUNTS_PER_DEVICE_EXCEEDED"
+    ) = withContext(ioDispatcher) {
+        val cleanEmail = email?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val cleanType = attemptType.trim().lowercase().ifBlank { "add_profile" }
+        DeviceAccountLimitStore.recordLocalFlag(appContext, cleanEmail, cleanType)
+        runCatching {
+            val deviceHash = DeviceAccountLimitStore.getDeviceHash(appContext)
+            val payload = JSONObject().apply {
+                put("p_device_hash", deviceHash)
+                if (cleanEmail != null) put("p_email", cleanEmail) else put("p_email", JSONObject.NULL)
+                put("p_attempt_type", cleanType)
+                put("p_reason", reason)
+            }.toString()
+            val bearer = SupabaseSessionStore.accessToken() ?: supabaseKey
+            invokeSupabaseRest(
+                method = "POST",
+                path = "rest/v1/rpc/flag_device_account_attempt",
+                body = payload,
+                authBearer = bearer
+            )
+        }
+        Unit
+    }
+
+    private suspend fun enforceAndRegisterDeviceAccount(
+        user: AuthenticatedSessionUser,
+        attemptType: String
+    ) {
+        val cleanType = attemptType.trim().lowercase().ifBlank { "login" }
+        val localDecision = DeviceAccountLimitStore.checkLocalEligibility(
+            context = appContext,
+            candidateUserId = user.userId,
+            candidateEmail = user.email,
+            isNewSignup = false
+        )
+        val deviceHash = DeviceAccountLimitStore.getDeviceHash(appContext)
+        val payload = JSONObject().apply {
+            put("p_device_hash", deviceHash)
+            put("p_attempt_type", cleanType)
+        }.toString()
+
+        val serverJson = if (!user.accessToken.isNullOrBlank()) {
+            runCatching {
+                val response = invokeSupabaseRest(
+                    method = "POST",
+                    path = "rest/v1/rpc/register_device_account_login",
+                    body = payload,
+                    authBearer = user.accessToken
+                )
+                JSONObject(response)
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        if (serverJson != null) {
+            val serverAllowed = serverJson.optBoolean("allowed", true)
+            val serverAlreadyBound = serverJson.optBoolean("already_bound", false)
+            val serverFlagged = serverJson.optBoolean("flagged", false)
+            val serverCount = serverJson.optInt("account_count", 0)
+            val serverMessage = serverJson.optString("message", "").trim()
+            DeviceAccountLimitStore.syncServerState(appContext, serverCount, serverFlagged)
+
+            if (!serverAllowed) {
+                DeviceAccountLimitStore.recordLocalFlag(appContext, user.email, cleanType)
+                signOutAndAwait()
+                throw DeviceAccountLimitExceededException(
+                    message = serverMessage.ifBlank { DeviceAccountLimitPolicy.DEFAULT_BLOCKED_MESSAGE },
+                    accountCount = serverCount,
+                    flagged = true
+                )
+            }
+            if (!serverAlreadyBound && !localDecision.allowed) {
+                flagDeviceAccountAttempt(user.email, cleanType)
+                signOutAndAwait()
+                throw DeviceAccountLimitExceededException(
+                    message = localDecision.message.ifBlank { DeviceAccountLimitPolicy.DEFAULT_BLOCKED_MESSAGE },
+                    accountCount = localDecision.accountCount,
+                    flagged = true
+                )
+            }
+            DeviceAccountLimitStore.recordBoundAccount(appContext, user.userId, user.email)
+            return
+        }
+
+        if (!localDecision.allowed) {
+            DeviceAccountLimitStore.recordLocalFlag(appContext, user.email, cleanType)
+            signOutAndAwait()
+            throw DeviceAccountLimitExceededException(
+                message = localDecision.message.ifBlank { DeviceAccountLimitPolicy.DEFAULT_BLOCKED_MESSAGE },
+                accountCount = localDecision.accountCount,
+                flagged = true
+            )
+        }
+        DeviceAccountLimitStore.recordBoundAccount(appContext, user.userId, user.email)
+    }
+
+    suspend fun ensureCurrentSessionRegisteredOnDevice() = withContext(ioDispatcher) {
+        val saved = getSavedSession() ?: return@withContext
+        val deviceHash = DeviceAccountLimitStore.getDeviceHash(appContext)
+        val payload = JSONObject().apply {
+            put("p_device_hash", deviceHash)
+            put("p_attempt_type", "session_restore")
+        }.toString()
+        val serverJson = runCatching {
+            val bearer = saved.accessToken ?: supabaseKey
+            val response = invokeSupabaseRest(
+                method = "POST",
+                path = "rest/v1/rpc/register_device_account_login",
+                body = payload,
+                authBearer = bearer
+            )
+            JSONObject(response)
+        }.getOrNull()
+        if (serverJson != null) {
+            val serverCount = serverJson.optInt("account_count", 0)
+            val serverFlagged = serverJson.optBoolean("flagged", false)
+            DeviceAccountLimitStore.syncServerState(appContext, serverCount, serverFlagged)
+        }
+        DeviceAccountLimitStore.recordBoundAccount(appContext, saved.userId, saved.email)
+        Unit
+    }
+
     suspend fun signInWithGoogleIdToken(
         idToken: String,
         fallbackEmail: String? = null,
@@ -90,12 +311,26 @@ class SupabaseGoogleAuthClient(
         fallbackAvatarUrl: String? = null
     ): Result<AuthenticatedSessionUser> = withContext(ioDispatcher) {
         runCatching {
+            if (!fallbackEmail.isNullOrBlank()) {
+                val eligibility = checkDeviceAccountEligibility(
+                    email = fallbackEmail,
+                    attemptType = "google_login"
+                )
+                if (!eligibility.allowed) {
+                    throw DeviceAccountLimitExceededException(
+                        message = eligibility.message.ifBlank { DeviceAccountLimitPolicy.DEFAULT_BLOCKED_MESSAGE },
+                        accountCount = eligibility.accountCount,
+                        flagged = true
+                    )
+                }
+            }
             val payload = JSONObject().apply {
                 put("provider", "google")
                 put("id_token", idToken)
             }.toString()
             val response = invokeSupabaseRest("POST", "auth/v1/token?grant_type=id_token", payload)
             val user = parseAuthResponse(response, fallbackEmail, fallbackName, fallbackAvatarUrl)
+            enforceAndRegisterDeviceAccount(user, "google_login")
             saveSession(response, user)
             user
         }
@@ -131,12 +366,25 @@ class SupabaseGoogleAuthClient(
         password: String
     ): Result<AuthenticatedSessionUser> = withContext(ioDispatcher) {
         runCatching {
+            val cleanEmail = email.trim().lowercase()
+            val eligibility = checkDeviceAccountEligibility(
+                email = cleanEmail,
+                attemptType = "login"
+            )
+            if (!eligibility.allowed) {
+                throw DeviceAccountLimitExceededException(
+                    message = eligibility.message.ifBlank { DeviceAccountLimitPolicy.DEFAULT_BLOCKED_MESSAGE },
+                    accountCount = eligibility.accountCount,
+                    flagged = true
+                )
+            }
             val payload = JSONObject().apply {
                 put("email", email.trim())
                 put("password", password)
             }.toString()
             val response = invokeSupabaseRest("POST", "auth/v1/token?grant_type=password", payload)
             val user = parseAuthResponse(response, email.trim(), null, null)
+            enforceAndRegisterDeviceAccount(user, "login")
             saveSession(response, user)
             user
         }
@@ -149,6 +397,17 @@ class SupabaseGoogleAuthClient(
     ): Result<AuthenticatedSessionUser> = withContext(ioDispatcher) {
         runCatching {
             val cleanEmail = email.trim().lowercase()
+            val eligibility = checkDeviceAccountEligibility(
+                email = cleanEmail,
+                attemptType = "signup"
+            )
+            if (!eligibility.allowed) {
+                throw DeviceAccountLimitExceededException(
+                    message = eligibility.message.ifBlank { DeviceAccountLimitPolicy.DEFAULT_BLOCKED_MESSAGE },
+                    accountCount = eligibility.accountCount,
+                    flagged = true
+                )
+            }
             val payload = JSONObject().apply {
                 put("email", cleanEmail)
                 put("password", password)
@@ -161,6 +420,9 @@ class SupabaseGoogleAuthClient(
                 throw IllegalStateException("User already registered")
             }
             val user = parseAuthResponse(response, cleanEmail, fullName.trim(), null)
+            if (!user.accessToken.isNullOrBlank()) {
+                enforceAndRegisterDeviceAccount(user, "signup")
+            }
             saveSession(response, user)
             user
         }
@@ -172,8 +434,22 @@ class SupabaseGoogleAuthClient(
         createUser: Boolean = false
     ): Result<Boolean> = withContext(ioDispatcher) {
         runCatching {
+            val cleanEmail = email.trim().lowercase()
+            if (createUser) {
+                val eligibility = checkDeviceAccountEligibility(
+                    email = cleanEmail,
+                    attemptType = "signup"
+                )
+                if (!eligibility.allowed) {
+                    throw DeviceAccountLimitExceededException(
+                        message = eligibility.message.ifBlank { DeviceAccountLimitPolicy.DEFAULT_BLOCKED_MESSAGE },
+                        accountCount = eligibility.accountCount,
+                        flagged = true
+                    )
+                }
+            }
             val payload = JSONObject().apply {
-                put("email", email.trim().lowercase())
+                put("email", cleanEmail)
                 put("create_user", createUser)
                 if (!fullName.isNullOrBlank()) {
                     put("data", JSONObject().apply { put("full_name", fullName.trim()) })
@@ -198,6 +474,7 @@ class SupabaseGoogleAuthClient(
             }.toString()
             val response = invokeSupabaseRest("POST", "auth/v1/verify", payload)
             val user = parseAuthResponse(response, cleanEmail, null, null)
+            enforceAndRegisterDeviceAccount(user, "otp_verify")
             saveSession(response, user)
             user
         }
@@ -343,6 +620,14 @@ class SupabaseGoogleAuthClient(
         fun getFriendlyErrorMessage(error: Throwable?): String {
             if (error == null) return "An unexpected error occurred. Please try again."
             val message = error.message ?: error.toString()
+
+            if (error is DeviceAccountLimitExceededException ||
+                message.contains("maximum limit of 2 accounts", ignoreCase = true) ||
+                message.contains("maximum of 2 accounts", ignoreCase = true) ||
+                message.contains("MAX_ACCOUNTS_PER_DEVICE", ignoreCase = true)
+            ) {
+                return message.ifBlank { DeviceAccountLimitPolicy.DEFAULT_BLOCKED_MESSAGE }
+            }
 
             if (message.contains("Invalid login credentials", ignoreCase = true)) {
                 return "Incorrect email or password. Please try again."

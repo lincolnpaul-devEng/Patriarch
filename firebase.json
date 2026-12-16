@@ -57,7 +57,7 @@
     ],
     "redirects": [
       {
-        "source": "/campus.apk",
+        "source": "/download",
         "destination": "https://github.com/lincolnpaul-devEng/Patriarch/releases/download/latest-apk/campus.apk",
         "type": 302
       }

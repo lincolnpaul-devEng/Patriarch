@@ -17,6 +17,17 @@ import io.getstream.video.android.compose.theme.VideoTheme
 import io.getstream.video.android.compose.ui.components.video.VideoRenderer
 import io.getstream.video.android.core.Call
 
+@Composable
+fun rememberActiveStreamCall(): Call? {
+    val provider = CallMediaProviderRegistry.resolve() as? StreamVideoCallMediaProvider
+    return if (provider != null) {
+        val active by provider.activeCallFlow.collectAsStateWithLifecycle()
+        active
+    } else {
+        null
+    }
+}
+
 /**
  * Renders Stream Video tracks inside Campus custom call chrome.
  * Local CameraX preview must be unbound while this is active (camera exclusive).
@@ -25,7 +36,7 @@ import io.getstream.video.android.core.Call
 fun StreamRemoteParticipantVideo(
     modifier: Modifier = Modifier
 ) {
-    val call = peekActiveStreamCall()
+    val call = rememberActiveStreamCall()
     if (call == null) {
         Box(modifier = modifier.background(Color(0xFF0F172A)), contentAlignment = Alignment.Center) {
             Text("Connecting peer video…", color = Color(0x99FFFFFF), fontSize = 13.sp)
@@ -34,7 +45,7 @@ fun StreamRemoteParticipantVideo(
     }
     val participants by call.state.participants.collectAsStateWithLifecycle()
     val me by call.state.me.collectAsStateWithLifecycle()
-    val remote = participants.firstOrNull { it.sessionId != me?.sessionId } ?: participants.firstOrNull()
+    val remote = participants.firstOrNull { it.sessionId != me?.sessionId }
     VideoTheme {
         if (remote == null) {
             Box(modifier = modifier.background(Color(0xFF0F172A)), contentAlignment = Alignment.Center) {
@@ -62,7 +73,7 @@ fun StreamRemoteParticipantVideo(
 fun StreamLocalParticipantVideo(
     modifier: Modifier = Modifier
 ) {
-    val call = peekActiveStreamCall()
+    val call = rememberActiveStreamCall()
     if (call == null) {
         Box(modifier = modifier.background(Color(0xFF101722)))
         return

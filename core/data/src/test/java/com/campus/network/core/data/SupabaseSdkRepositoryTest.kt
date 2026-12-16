@@ -4,6 +4,7 @@ import com.campus.network.core.model.MarketItem
 import com.campus.network.core.model.StudentProfile
 import com.campus.network.core.model.cleanDisplayName
 import com.campus.network.core.model.isRealProfileDisplayName
+import com.campus.network.core.model.sanitizeUserFacingName
 import com.campus.network.core.model.stableUserId
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.createSupabaseClient
@@ -316,6 +317,7 @@ class SupabaseSdkRepositoryTest {
     @Test
     fun `isRealProfileDisplayName rejects generic placeholders`() {
         assertFalse("Campus Peer".isRealProfileDisplayName())
+        assertFalse("Patriarch User".isRealProfileDisplayName())
         assertFalse("Unknown".isRealProfileDisplayName())
         assertFalse("Student".isRealProfileDisplayName())
         assertFalse("Guest".isRealProfileDisplayName())
@@ -323,10 +325,35 @@ class SupabaseSdkRepositoryTest {
     }
 
     @Test
+    fun `isRealProfileDisplayName and sanitizeUserFacingName reject developer and database identifiers`() {
+        val developerStrings = listOf(
+            "aa9e4d06-4eca-48b1-9c2d-1234567890ab",
+            "aa9e4d06-4eca-48b...",
+            "aa9e4d06-4eca-48b…",
+            "507f1f77bcf86cd799439011",
+            "dm_12345_67890",
+            "thread_abc",
+            "mem_999",
+            "SCT211-0001/2023",
+            "lincoln@students.jkuat.ac.ke",
+            "123456789",
+            "Patriarch User"
+        )
+        for (raw in developerStrings) {
+            assertFalse("Expected rejection for '$raw'", raw.isRealProfileDisplayName())
+            assertEquals("", sanitizeUserFacingName(raw))
+        }
+    }
+
+    @Test
     fun `isRealProfileDisplayName accepts legitimate names`() {
         assertTrue("Lincoln Paul".isRealProfileDisplayName())
+        assertTrue("Emmanuel Juma".isRealProfileDisplayName())
         assertTrue("Erick Ochieng".isRealProfileDisplayName())
         assertTrue("Isack Kibet".isRealProfileDisplayName())
+        assertTrue("Mary-Anne O'Brien".isRealProfileDisplayName())
+        assertTrue("A. J. Kim".isRealProfileDisplayName())
+        assertEquals("Emmanuel Juma", sanitizeUserFacingName("Emmanuel Juma (Verified)"))
     }
 
     // ══════════════════════════════════════════════════════════════════════
@@ -447,6 +474,44 @@ class SupabaseSdkRepositoryTest {
         assertEquals("https://res.cloudinary.com/demo/image/upload/lincoln1.jpg", result["std-100"]?.avatarUrl)
         assertNull("Preset avatar_ string must normalize to null", result["std-200"]?.avatarUrl)
         assertNull("Missing avatar_url must remain null", result["std-300"]?.avatarUrl)
+    }
+
+    @Test
+    fun `resolveByExactUserIdsResult distinguishes server failure from missing profile`() = runBlocking {
+        val successClient = buildMockClient(campusProfilesJson)
+        val okResolver = SupabaseProfileNameResolver(successClient)
+        val okResult = okResolver.resolveByExactUserIdsResult(listOf("c43b0556-0341-4fdb-994c-d046ea824a9f"))
+        assertTrue(okResult.isSuccess)
+        assertEquals("Lincoln Paul", okResult.getOrNull()?.get("c43b0556-0341-4fdb-994c-d046ea824a9f")?.name)
+
+        val failingEngine = MockEngine {
+            respond(
+                content = """{"message":"Upstream timeout"}""",
+                status = HttpStatusCode.InternalServerError,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+            )
+        }
+        val failingClient = createSupabaseClient(
+            supabaseUrl = "https://test.supabase.co",
+            supabaseKey = "test-anon-key"
+        ) {
+            httpEngine = failingEngine
+            install(Auth) {
+                sessionManager = MemorySessionManager()
+                codeVerifierCache = MemoryCodeVerifierCache()
+                enableLifecycleCallbacks = false
+            }
+            install(Postgrest) {
+                serializer = KotlinXSerializer(Json {
+                    ignoreUnknownKeys = true
+                    isLenient = true
+                    coerceInputValues = true
+                })
+            }
+        }
+        val failingResolver = SupabaseProfileNameResolver(failingClient)
+        val errResult = failingResolver.resolveByExactUserIdsResult(listOf("aa9e4d06-4eca-48b1-9c2d-1234567890ab"))
+        assertTrue("5xx response must surface as Result.failure, not empty list", errResult.isFailure)
     }
 
     // ══════════════════════════════════════════════════════════════════════

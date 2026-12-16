@@ -17,6 +17,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.layout.ContentScale
+import com.campus.network.core.network.SupabaseGoogleAuthClient
+import com.campus.network.core.security.DeviceAccountLimitPolicy
+import com.campus.network.core.security.DeviceAccountLimitStore
 import com.campus.network.core.ui.components.CampusStudentAvatar
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -117,6 +120,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -1634,8 +1638,19 @@ private fun MultiProfileSheet(
     onSwitch: (String) -> Unit,
     onAddProfile: (StudentProfile) -> Unit
 ) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val authClient = remember(context) { SupabaseGoogleAuthClient(context) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var isAddingNew by remember { mutableStateOf(false) }
+    var blockedBannerMessage by remember { mutableStateOf<String?>(null) }
+
+    val totalDeviceAccounts = maxOf(
+        activeProfile.alternateProfiles.size + 1,
+        DeviceAccountLimitStore.effectiveAccountCount(context)
+    )
+    val isAtDeviceLimit = totalDeviceAccounts >= DeviceAccountLimitPolicy.MAX_ACCOUNTS_PER_DEVICE
 
     var newName by remember { mutableStateOf("") }
     var newId by remember { mutableStateOf("") }
@@ -1673,7 +1688,23 @@ private fun MultiProfileSheet(
 
                 if (!isAddingNew) {
                     TextButton(
-                        onClick = { isAddingNew = true },
+                        onClick = {
+                            if (isAtDeviceLimit) {
+                                blockedBannerMessage =
+                                    "Maximum 2 accounts per device reached. This attempt has been flagged and blocked."
+                                coroutineScope.launch {
+                                    runCatching {
+                                        authClient.flagDeviceAccountAttempt(
+                                            email = activeProfile.universityEmail,
+                                            attemptType = "add_profile"
+                                        )
+                                    }
+                                }
+                            } else {
+                                blockedBannerMessage = null
+                                isAddingNew = true
+                            }
+                        },
                         modifier = Modifier.accessibleTouchTarget()
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1690,6 +1721,23 @@ private fun MultiProfileSheet(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Close",
                         tint = Color(0xFF334155)
+                    )
+                }
+            }
+
+            blockedBannerMessage?.let { msg ->
+                Card(
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF2F2)),
+                    border = BorderStroke(1.dp, Color(0xFFFCA5A5)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = msg,
+                        color = Color(0xFF991B1B),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                     )
                 }
             }

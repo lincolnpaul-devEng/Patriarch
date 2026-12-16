@@ -14,6 +14,9 @@ import com.campus.network.core.data.ResolvedCampusProfile
 import com.campus.network.core.data.ServerRepository
 import com.campus.network.core.data.StudentProfileRepository
 import com.campus.network.core.data.SupabaseProfileNameResolver
+import com.campus.network.core.model.CallLogCodec
+import com.campus.network.core.model.CallLogDirection
+import com.campus.network.core.model.CallLogOutcome
 import com.campus.network.core.model.CallMediaKind
 import com.campus.network.core.model.CallSession
 import com.campus.network.core.model.CallSessionStatus
@@ -25,10 +28,12 @@ import com.campus.network.core.model.StudentProfile
 import com.campus.network.core.model.SyncStatus
 import com.campus.network.core.model.cleanDisplayName
 import com.campus.network.core.model.cleanProfileDisplayName
+import com.campus.network.core.model.directMessageChannelId
 import com.campus.network.core.model.firstName
 import com.campus.network.core.model.initials
 import com.campus.network.core.model.isDirectMessageParticipant
 import com.campus.network.core.model.isRealProfileDisplayName
+import com.campus.network.core.model.sanitizeUserFacingName
 import com.campus.network.core.model.stableUserId
 import com.campus.network.core.network.CloudinaryUploader
 import com.campus.network.core.network.PostgrestHttpException
@@ -46,6 +51,7 @@ import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Order
 import io.github.jan.supabase.postgrest.rpc
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,6 +61,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.json.JSONArray
@@ -129,11 +136,42 @@ class MessagesViewModel(
     private var dmTypingHeartbeatJob: Job? = null
     private var activeChannelObservationJob: Job? = null
     private var allMessagesObservationJob: Job? = null
+    private var callHistoryPollJob: Job? = null
     private var activeCallSessionId: String? = null
+    @Volatile
+    private var activeCallContext: ActiveCallContext? = null
+    @Volatile
+    private var joiningSessionId: String? = null
     private var lastAttemptedCallThread: ConversationThread? = null
+    private val loggedCallSessionIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    @Volatile
+    private var rawCallSessions: List<CallSession> = emptyList()
+    private val channelCallSessionsMap = java.util.concurrent.ConcurrentHashMap<String, List<CallSession>>()
+    private val inFlightProfileHydrations = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val unavailablePeerIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val lastProfileHydrationAttemptMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var knownProfilesRefreshedThisSession: Boolean = false
+    private val peerProfilePrefs by lazy {
+        appContext?.getSharedPreferences("campus_dm_peer_profiles_v1", Context.MODE_PRIVATE)
+    }
+    private val callHistoryPrefs by lazy {
+        appContext?.getSharedPreferences("campus_call_history_v1", Context.MODE_PRIVATE)
+    }
     private val seenIncomingSessionIds = mutableSetOf<String>()
     private val seenRemoteMessageIds = mutableSetOf<String>()
     private val _currentProfile = MutableStateFlow<StudentProfile?>(null)
+
+    private data class ActiveCallContext(
+        val sessionId: String,
+        val channelId: String,
+        val callerId: String,
+        val calleeId: String,
+        val mediaKind: CallMediaKind,
+        val startedAtEpochMs: Long,
+        val connectedAtEpochMs: Long? = null,
+        val isIncoming: Boolean = false
+    )
 
     private val initialThreads = emptyList<ConversationThread>()
 
@@ -149,6 +187,8 @@ class MessagesViewModel(
         sessionGeneration.incrementAndGet()
         inboxPollJob?.cancel()
         inboxPollJob = null
+        callHistoryPollJob?.cancel()
+        callHistoryPollJob = null
         incomingInvitePollJob?.cancel()
         incomingInvitePollJob = null
         dmTypingPollJob?.cancel()
@@ -167,10 +207,21 @@ class MessagesViewModel(
         threadMessagesMap.clear()
         seenRemoteMessageIds.clear()
         seenIncomingSessionIds.clear()
+        loggedCallSessionIds.clear()
+        rawCallSessions = emptyList()
+        channelCallSessionsMap.clear()
         remoteProfileNames.clear()
         remoteProfileAvatars.clear()
+        inFlightProfileHydrations.clear()
+        unavailablePeerIds.clear()
+        lastProfileHydrationAttemptMs.clear()
+        knownProfilesRefreshedThisSession = false
+        clearCachedProfilesOnDisk()
+        clearCachedCallHistoryOnDisk()
         lastDmSyncWatermarkMs = 0L
         activeCallSessionId = null
+        activeCallContext = null
+        joiningSessionId = null
         lastAttemptedCallThread = null
         lastObservedUserId = ""
         CampusSystemNotificationCenter.activeVisibleThreadId = null
@@ -181,6 +232,9 @@ class MessagesViewModel(
                 messages = emptyList(),
                 activeChatTypingLabel = null,
                 callState = null,
+                callHistory = emptyList(),
+                isCallHistoryLoading = false,
+                unseenMissedCallCount = 0,
                 currentScreen = MessagesScreenMode.THREADS
             )
         }
@@ -190,9 +244,24 @@ class MessagesViewModel(
         val cleanId = userId.trim()
         if (cleanId.isBlank()) return
         val gen = sessionGeneration.get()
+        // Hydrate cached peer names & avatars synchronously before Room emits threads (WhatsApp cache pattern).
+        loadCachedProfilesForOwner(cleanId)
+        loadCachedCallHistoryForOwner(cleanId)
         viewModelScope.launch {
             chatMessageDao?.purgeMessagesNotOwnedBy(cleanId)
             purgeInvalidDmChannels(cleanId)
+            if (sessionGeneration.get() == gen &&
+                resolveCurrentUserId().equals(cleanId, ignoreCase = true) &&
+                !knownProfilesRefreshedThisSession
+            ) {
+                knownProfilesRefreshedThisSession = true
+                runCatching { studentProfileRepository.refreshKnownProfiles() }
+            }
+            if (sessionGeneration.get() == gen &&
+                resolveCurrentUserId().equals(cleanId, ignoreCase = true)
+            ) {
+                refreshCallHistory()
+            }
         }
         allMessagesObservationJob?.cancel()
         allMessagesObservationJob = viewModelScope.launch {
@@ -204,7 +273,12 @@ class MessagesViewModel(
                 }
             }
         }
-        realtimeClient.start(listOf("campus_chat_messages", "campus_dm_typing"))
+        realtimeClient.start(listOf("campus_chat_messages", "campus_dm_typing", "campus_call_sessions"))
+        if (callMediaProvider.isConfigured) {
+            viewModelScope.launch {
+                runCatching { callMediaProvider.prewarm(cleanId) }
+            }
+        }
         startIncomingInvitePoll()
         startInboxMessagePoll()
         startDmTypingPresencePoll(focusThreadId = null)
@@ -260,7 +334,7 @@ class MessagesViewModel(
     )
 
     private fun resolvePeerCanonicalIdentity(rawPeerId: String, rawPeerName: String?): CanonicalPeerInfo {
-        val cleanName = cleanDisplayName(rawPeerName).ifBlank { cleanDisplayName(rawPeerId) }
+        val cleanName = sanitizeUserFacingName(rawPeerName)
         val myId = resolveCurrentUserId()
         val normalizedId = normalizePeerUserId(rawPeerId, myId)
 
@@ -269,45 +343,743 @@ class MessagesViewModel(
         val known = if (normalizedId.isNotBlank()) {
             studentProfileRepository.findKnownProfile(normalizedId)
                 ?: studentProfileRepository.findKnownProfile(rawPeerId)
-        } else {
+        } else if (cleanName.isNotBlank()) {
             studentProfileRepository.findKnownProfile(cleanName)
+        } else {
+            null
         }
 
         if (known != null) {
             val stableId = known.stableUserId().ifBlank { normalizedId }
+            val knownName = sanitizeUserFacingName(known.fullName)
             return CanonicalPeerInfo(
                 peerUserId = stableId,
-                peerName = known.fullName.cleanProfileDisplayName(),
+                peerName = knownName,
                 avatarUrl = known.avatarUrl
             )
         }
 
-        // 2. Check remote cached names & avatars
-        val cachedName = remoteProfileNames[normalizedId.lowercase()]
-            ?: remoteProfileNames[cleanName.lowercase()]
-            ?: cleanName.takeIf { it.isNotBlank() && !looksLikeRawThreadId(it) }
-            ?: normalizedId
+        // 2. Check remote cached names & avatars (never fall back to raw developer/UUID ids).
+        val cachedName = sanitizeUserFacingName(
+            remoteProfileNames[normalizedId.lowercase()]
+                ?: cleanName.takeIf { it.isNotBlank() }?.let { remoteProfileNames[it.lowercase()] }
+                ?: cleanName
+        )
         val cachedAvatar = remoteProfileAvatars[normalizedId.lowercase()]
-            ?: remoteProfileAvatars[cleanName.lowercase()]
+            ?: cleanName.takeIf { it.isNotBlank() }?.let { remoteProfileAvatars[it.lowercase()] }
 
         return CanonicalPeerInfo(
             peerUserId = normalizedId,
-            peerName = cachedName.cleanProfileDisplayName(),
+            peerName = cachedName,
             avatarUrl = cachedAvatar
         )
     }
 
-    private suspend fun resolveProfileNames(userIds: Collection<String>): Map<String, String> {
-        val profiles = profileNameResolver.resolveWithAvatars(userIds)
-        remoteProfileNames.putAll(profiles.mapValues { it.value.name })
-        profiles.forEach { (userId, profile) ->
-            val avatarUrl = profile.avatarUrl
-            if (avatarUrl == null) {
-                remoteProfileAvatars.remove(userId)
-            } else {
-                remoteProfileAvatars[userId] = avatarUrl
+    private fun computeNameInitials(name: String): String {
+        val clean = sanitizeUserFacingName(name)
+        if (clean.isBlank()) return ""
+        return clean.split(" ")
+            .filter { it.isNotBlank() }
+            .take(2)
+            .mapNotNull { it.firstOrNull()?.uppercase() }
+            .joinToString("")
+    }
+
+    private fun loadCachedProfilesForOwner(ownerUserId: String) {
+        val prefs = peerProfilePrefs ?: return
+        val key = "peers_${ownerUserId.trim().lowercase()}"
+        val raw = prefs.getString(key, null) ?: return
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        val keys = root.keys()
+        while (keys.hasNext()) {
+            val peerKey = keys.next().trim().lowercase()
+            val obj = root.optJSONObject(peerKey) ?: continue
+            val name = sanitizeUserFacingName(obj.optString("name", ""))
+            if (name.isNotBlank()) {
+                remoteProfileNames[peerKey] = name
+                unavailablePeerIds.remove(peerKey)
+                val avatar = obj.optString("avatarUrl", "").trim()
+                if (avatar.startsWith("http://", ignoreCase = true) ||
+                    avatar.startsWith("https://", ignoreCase = true)
+                ) {
+                    remoteProfileAvatars[peerKey] = avatar
+                }
             }
         }
+    }
+
+    private fun clearCachedProfilesOnDisk() {
+        runCatching {
+            peerProfilePrefs?.edit()?.clear()?.apply()
+        }
+    }
+
+    private fun persistResolvedProfilesToDisk(
+        ownerUserId: String,
+        profiles: Map<String, ResolvedCampusProfile>
+    ) {
+        if (ownerUserId.isBlank() || profiles.isEmpty()) return
+        val prefs = peerProfilePrefs ?: return
+        val key = "peers_${ownerUserId.trim().lowercase()}"
+        val root = runCatching {
+            prefs.getString(key, null)?.let { JSONObject(it) } ?: JSONObject()
+        }.getOrElse { JSONObject() }
+        var changed = false
+        profiles.forEach { (rawId, profile) ->
+            val peerKey = rawId.trim().lowercase()
+            val cleanName = sanitizeUserFacingName(profile.name)
+            if (peerKey.isNotBlank() && cleanName.isNotBlank()) {
+                root.put(
+                    peerKey,
+                    JSONObject().apply {
+                        put("name", cleanName)
+                        put("avatarUrl", profile.avatarUrl.orEmpty())
+                    }
+                )
+                changed = true
+            }
+        }
+        if (changed) {
+            runCatching { prefs.edit().putString(key, root.toString()).apply() }
+        }
+    }
+
+    private fun cacheResolvedProfiles(
+        profiles: Map<String, ResolvedCampusProfile>,
+        ownerUserId: String = resolveCurrentUserId()
+    ) {
+        if (profiles.isEmpty()) return
+        val cleanEntries = mutableMapOf<String, ResolvedCampusProfile>()
+        profiles.forEach { (rawId, profile) ->
+            val key = rawId.trim().lowercase()
+            val cleanName = sanitizeUserFacingName(profile.name)
+            if (key.isNotBlank() && cleanName.isNotBlank()) {
+                val sanitized = profile.copy(name = cleanName)
+                remoteProfileNames[key] = cleanName
+                unavailablePeerIds.remove(key)
+                val avatarUrl = sanitized.avatarUrl
+                if (avatarUrl.isNullOrBlank()) {
+                    remoteProfileAvatars.remove(key)
+                } else {
+                    remoteProfileAvatars[key] = avatarUrl
+                }
+                cleanEntries[key] = sanitized
+            }
+        }
+        if (cleanEntries.isNotEmpty() && ownerUserId.isNotBlank()) {
+            persistResolvedProfilesToDisk(ownerUserId, cleanEntries)
+        }
+    }
+
+    private fun applyResolvedPeerProfilesToUi() {
+        _uiState.update { state ->
+            var changed = false
+            val updatedThreads = state.threads.map { thread ->
+                val resolvedName = profileNameFor(thread.peerUserId)
+                    ?: sanitizeUserFacingName(thread.peerName)
+                val resolvedAvatar = profileAvatarFor(thread.peerUserId) ?: thread.avatarUrl
+                val isUnavailable = resolvedName.isBlank() &&
+                    thread.peerUserId.trim().lowercase() in unavailablePeerIds
+                val isLoading = resolvedName.isBlank() && !isUnavailable && thread.peerUserId.isNotBlank()
+                val resolvedInitials = if (resolvedName.isNotBlank()) computeNameInitials(resolvedName) else ""
+                if (resolvedName != thread.peerName ||
+                    resolvedAvatar != thread.avatarUrl ||
+                    isLoading != thread.isPeerProfileLoading ||
+                    isUnavailable != thread.isPeerAccountUnavailable ||
+                    resolvedInitials != thread.avatarInitials
+                ) {
+                    changed = true
+                    thread.copy(
+                        peerName = resolvedName,
+                        avatarInitials = resolvedInitials,
+                        avatarUrl = resolvedAvatar,
+                        isPeerProfileLoading = isLoading,
+                        isPeerAccountUnavailable = isUnavailable
+                    )
+                } else {
+                    thread
+                }
+            }
+            val currentSelected = state.selectedThread
+            val updatedSelected = currentSelected?.let { sel ->
+                updatedThreads.firstOrNull { it.id == sel.id } ?: run {
+                    val resolvedName = profileNameFor(sel.peerUserId) ?: sanitizeUserFacingName(sel.peerName)
+                    val resolvedAvatar = profileAvatarFor(sel.peerUserId) ?: sel.avatarUrl
+                    val isUnavailable = resolvedName.isBlank() &&
+                        sel.peerUserId.trim().lowercase() in unavailablePeerIds
+                    val isLoading = resolvedName.isBlank() && !isUnavailable && sel.peerUserId.isNotBlank()
+                    val resolvedInitials = if (resolvedName.isNotBlank()) computeNameInitials(resolvedName) else ""
+                    if (resolvedName != sel.peerName ||
+                        resolvedAvatar != sel.avatarUrl ||
+                        isLoading != sel.isPeerProfileLoading ||
+                        isUnavailable != sel.isPeerAccountUnavailable ||
+                        resolvedInitials != sel.avatarInitials
+                    ) {
+                        changed = true
+                        sel.copy(
+                            peerName = resolvedName,
+                            avatarInitials = resolvedInitials,
+                            avatarUrl = resolvedAvatar,
+                            isPeerProfileLoading = isLoading,
+                            isPeerAccountUnavailable = isUnavailable
+                        )
+                    } else {
+                        sel
+                    }
+                }
+            }
+            val unresolvedCallPeers = mutableSetOf<String>()
+            val currentUserId = resolveCurrentUserId()
+            val updatedCallHistory = if (currentUserId.isNotBlank() && rawCallSessions.isNotEmpty()) {
+                buildCallHistoryEntriesLocked(currentUserId, unresolvedCallPeers)
+            } else {
+                state.callHistory
+            }
+            val historyChanged = updatedCallHistory != state.callHistory
+            if (changed || historyChanged) {
+                state.copy(
+                    threads = updatedThreads,
+                    selectedThread = updatedSelected,
+                    callHistory = updatedCallHistory,
+                    unseenMissedCallCount = countUnseenMissedCalls(currentUserId, updatedCallHistory)
+                )
+            } else {
+                state
+            }
+        }
+    }
+
+    private fun clearCachedCallHistoryOnDisk() {
+        runCatching {
+            callHistoryPrefs?.edit()?.clear()?.apply()
+        }
+    }
+
+    private fun loadCachedCallHistoryForOwner(ownerUserId: String) {
+        val prefs = callHistoryPrefs ?: return
+        val key = "calls_${ownerUserId.trim().lowercase()}"
+        val raw = prefs.getString(key, null) ?: return
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return
+        val loaded = mutableListOf<CallSession>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("id", "").trim()
+            if (id.isBlank()) continue
+            val callerId = obj.optString("callerId", "").trim()
+            val calleeId = obj.optString("calleeId", "").trim()
+            if (!callerId.equals(ownerUserId, ignoreCase = true) &&
+                !calleeId.equals(ownerUserId, ignoreCase = true)
+            ) {
+                continue
+            }
+            val session = CallSession(
+                id = id,
+                channelId = obj.optString("channelId", "").trim(),
+                callerId = callerId,
+                callerName = sanitizeUserFacingName(obj.optString("callerName", "")),
+                calleeId = calleeId,
+                calleeName = sanitizeUserFacingName(obj.optString("calleeName", "")),
+                mediaKind = runCatching {
+                    CallMediaKind.valueOf(obj.optString("mediaKind", "AUDIO").uppercase())
+                }.getOrDefault(CallMediaKind.AUDIO),
+                status = runCatching {
+                    CallSessionStatus.valueOf(obj.optString("status", "MISSED").uppercase())
+                }.getOrDefault(CallSessionStatus.MISSED),
+                createdAtEpochMs = obj.optLong("createdAtEpochMs", 0L),
+                updatedAtEpochMs = obj.optLong("updatedAtEpochMs", 0L)
+            )
+            loaded.add(session)
+        }
+        if (loaded.isNotEmpty()) {
+            updateCallSessionCaches(ownerUserId, loaded)
+            rebuildCallHistoryUiState()
+        }
+    }
+
+    private fun persistCallHistoryToDisk(ownerUserId: String, sessions: List<CallSession>) {
+        if (ownerUserId.isBlank()) return
+        val prefs = callHistoryPrefs ?: return
+        val key = "calls_${ownerUserId.trim().lowercase()}"
+        val arr = JSONArray()
+        sessions.take(80).forEach { s ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", s.id)
+                    put("channelId", s.channelId)
+                    put("callerId", s.callerId)
+                    put("callerName", sanitizeUserFacingName(s.callerName))
+                    put("calleeId", s.calleeId)
+                    put("calleeName", sanitizeUserFacingName(s.calleeName))
+                    put("mediaKind", s.mediaKind.name)
+                    put("status", s.status.name)
+                    put("createdAtEpochMs", s.createdAtEpochMs)
+                    put("updatedAtEpochMs", s.updatedAtEpochMs)
+                }
+            )
+        }
+        runCatching { prefs.edit().putString(key, arr.toString()).apply() }
+    }
+
+    private fun lastSeenMissedCallAtMs(ownerId: String): Long {
+        if (ownerId.isBlank()) return 0L
+        val prefs = callHistoryPrefs ?: return 0L
+        return prefs.getLong("last_seen_missed_${ownerId.trim().lowercase()}", 0L)
+    }
+
+    private fun countUnseenMissedCalls(ownerId: String, entries: List<CallHistoryEntry>): Int {
+        if (ownerId.isBlank() || entries.isEmpty()) return 0
+        val lastSeenAt = lastSeenMissedCallAtMs(ownerId)
+        return entries.count { entry ->
+            entry.direction == CallLogDirection.INCOMING &&
+                entry.outcome == CallLogOutcome.MISSED &&
+                entry.timestampEpochMs > lastSeenAt
+        }
+    }
+
+    private fun markMissedCallsSeen() {
+        val ownerId = resolveCurrentUserId()
+        if (ownerId.isBlank()) return
+        val now = System.currentTimeMillis()
+        runCatching {
+            callHistoryPrefs?.edit()
+                ?.putLong("last_seen_missed_${ownerId.trim().lowercase()}", now)
+                ?.apply()
+        }
+        _uiState.update { it.copy(unseenMissedCallCount = 0) }
+    }
+
+    private fun canonicalChannelIdForSession(session: CallSession, currentUserId: String): String {
+        val raw = session.channelId.trim()
+        if (raw.startsWith("dm_", ignoreCase = true) && isDirectMessageParticipant(raw, currentUserId)) {
+            return raw
+        }
+        val peerId = if (session.callerId.trim().equals(currentUserId.trim(), ignoreCase = true)) {
+            session.calleeId.trim()
+        } else {
+            session.callerId.trim()
+        }
+        return if (currentUserId.isNotBlank() && peerId.isNotBlank()) {
+            runCatching { directMessageChannelId(currentUserId, peerId) }.getOrElse { raw }
+        } else {
+            raw
+        }
+    }
+
+    private fun isFinishedCallSession(session: CallSession, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (session.id == activeCallSessionId) return false
+        return when (session.status) {
+            CallSessionStatus.ENDED,
+            CallSessionStatus.DECLINED,
+            CallSessionStatus.MISSED,
+            CallSessionStatus.FAILED -> true
+            CallSessionStatus.RINGING -> {
+                val ts = session.createdAtEpochMs.takeIf { it > 0L } ?: session.updatedAtEpochMs
+                ts > 0L && (nowMs - ts) >= 55_000L
+            }
+            CallSessionStatus.ACCEPTED -> {
+                val ts = session.updatedAtEpochMs.takeIf { it > 0L } ?: session.createdAtEpochMs
+                ts > 0L && (nowMs - ts) >= 120_000L
+            }
+        }
+    }
+
+    private fun durationForSessionFromMessages(sessionId: String, channelId: String): Int? {
+        val expectedMsgId = CallLogCodec.messageIdForSession(sessionId)
+        val cachedMsg = threadMessagesMap[channelId]?.firstOrNull { it.id == expectedMsgId }
+        val duration = cachedMsg?.callLog?.durationSeconds ?: 0
+        return duration.takeIf { it > 0 }
+    }
+
+    private fun updateCallSessionCaches(currentUserId: String, sessions: List<CallSession>) {
+        val byId = LinkedHashMap<String, CallSession>()
+        rawCallSessions.forEach { existing ->
+            if (existing.id.isNotBlank()) byId[existing.id] = existing
+        }
+        sessions.forEach { incoming ->
+            if (incoming.id.isNotBlank()) {
+                val prior = byId[incoming.id]
+                byId[incoming.id] = if (prior != null && incoming.callerName.isBlank()) {
+                    incoming.copy(
+                        callerName = prior.callerName,
+                        calleeName = incoming.calleeName.ifBlank { prior.calleeName }
+                    )
+                } else {
+                    incoming
+                }
+            }
+        }
+        val sorted = byId.values
+            .filter { s ->
+                s.callerId.trim().equals(currentUserId, ignoreCase = true) ||
+                    s.calleeId.trim().equals(currentUserId, ignoreCase = true)
+            }
+            .sortedByDescending { it.createdAtEpochMs.takeIf { ts -> ts > 0L } ?: it.updatedAtEpochMs }
+        rawCallSessions = sorted
+
+        val byChannel = HashMap<String, MutableList<CallSession>>()
+        sorted.forEach { s ->
+            val ch = canonicalChannelIdForSession(s, currentUserId)
+            if (ch.isNotBlank()) {
+                byChannel.getOrPut(ch) { mutableListOf() }.add(s)
+            }
+        }
+        byChannel.forEach { (ch, list) ->
+            channelCallSessionsMap[ch] = list
+        }
+    }
+
+    private fun buildCallHistoryEntriesLocked(
+        currentUserId: String,
+        unresolvedPeerIds: MutableSet<String>
+    ): List<CallHistoryEntry> {
+        val nowMs = System.currentTimeMillis()
+        return rawCallSessions
+            .asSequence()
+            .filter { isFinishedCallSession(it, nowMs) }
+            .mapNotNull { session ->
+                val isOutgoing = session.callerId.trim().equals(currentUserId.trim(), ignoreCase = true)
+                val peerUserId = (if (isOutgoing) session.calleeId else session.callerId).trim()
+                if (peerUserId.isBlank() || peerUserId.equals(currentUserId, ignoreCase = true)) {
+                    return@mapNotNull null
+                }
+                val channelId = canonicalChannelIdForSession(session, currentUserId)
+                val rawPeerName = if (isOutgoing) session.calleeName else session.callerName
+                val resolvedName = (profileNameFor(peerUserId) ?: sanitizeUserFacingName(rawPeerName))
+                    .let(::sanitizeUserFacingName)
+                val peerKey = peerUserId.lowercase()
+                val isUnavailable = resolvedName.isBlank() && peerKey in unavailablePeerIds
+                val isLoading = resolvedName.isBlank() && !isUnavailable
+                if (isLoading) {
+                    unresolvedPeerIds.add(peerUserId)
+                }
+                val avatarUrl = profileAvatarFor(peerUserId)
+                    ?: _uiState.value.threads.firstOrNull {
+                        it.peerUserId.equals(peerUserId, ignoreCase = true)
+                    }?.avatarUrl
+                val meta = CallLogCodec.fromCallSession(
+                    session = session,
+                    currentUserId = currentUserId,
+                    durationSecondsOverride = durationForSessionFromMessages(session.id, channelId)
+                )
+                CallHistoryEntry(
+                    sessionId = session.id,
+                    channelId = channelId,
+                    peerUserId = peerUserId,
+                    peerName = resolvedName,
+                    peerAvatarUrl = avatarUrl,
+                    peerInitials = if (resolvedName.isNotBlank()) computeNameInitials(resolvedName) else "",
+                    mediaKind = meta.mediaKind,
+                    direction = meta.direction,
+                    outcome = meta.outcome,
+                    durationSeconds = meta.durationSeconds,
+                    timestampEpochMs = session.createdAtEpochMs.takeIf { it > 0L } ?: session.updatedAtEpochMs,
+                    isPeerProfileLoading = isLoading,
+                    isPeerAccountUnavailable = isUnavailable
+                )
+            }
+            .toList()
+    }
+
+    private fun rebuildCallHistoryUiState() {
+        val currentUserId = resolveCurrentUserId()
+        if (currentUserId.isBlank()) return
+        val unresolved = mutableSetOf<String>()
+        val entries = buildCallHistoryEntriesLocked(currentUserId, unresolved)
+        val unseen = countUnseenMissedCalls(currentUserId, entries)
+        _uiState.update { state ->
+            state.copy(
+                callHistory = entries,
+                unseenMissedCallCount = unseen,
+                isCallHistoryLoading = false
+            )
+        }
+        if (unresolved.isNotEmpty()) {
+            hydrateUnresolvedPeerProfiles(unresolved)
+        }
+    }
+
+    private suspend fun refreshCallHistory() {
+        val gen = sessionGeneration.get()
+        val me = resolveCurrentUserId()
+        if (me.isBlank()) return
+        if (rawCallSessions.isEmpty()) {
+            _uiState.update { it.copy(isCallHistoryLoading = true) }
+        }
+        val fetched = runCatching {
+            callSignalingRepository.fetchRecentCallsForUser(me, limit = 80)
+        }.getOrNull()
+        if (sessionGeneration.get() != gen || !resolveCurrentUserId().equals(me, ignoreCase = true)) {
+            return
+        }
+        if (fetched == null) {
+            _uiState.update { it.copy(isCallHistoryLoading = false) }
+            return
+        }
+        updateCallSessionCaches(me, fetched)
+        persistCallHistoryToDisk(me, rawCallSessions)
+        rebuildCallHistoryUiState()
+
+        // If user is currently viewing a chat, merge any newly discovered call sessions into its timeline.
+        val openChannelId = _uiState.value.selectedThread?.id
+        if (!openChannelId.isNullOrBlank()) {
+            val base = threadMessagesMap[openChannelId].orEmpty()
+            val merged = mergeChannelMessagesWithCallSessions(openChannelId, base, me)
+            if (merged != base) {
+                threadMessagesMap[openChannelId] = merged
+                if (_uiState.value.selectedThread?.id == openChannelId) {
+                    _uiState.update { it.copy(messages = merged) }
+                }
+            }
+        }
+    }
+
+    private suspend fun syncChannelCallSessions(channelId: String, currentUserId: String) {
+        val gen = sessionGeneration.get()
+        if (channelId.isBlank() || currentUserId.isBlank()) return
+        val fetched = runCatching {
+            callSignalingRepository.fetchRecentCallsForChannel(channelId, currentUserId, limit = 50)
+        }.getOrNull() ?: return
+        if (sessionGeneration.get() != gen || !resolveCurrentUserId().equals(currentUserId, ignoreCase = true)) {
+            return
+        }
+        if (fetched.isNotEmpty()) {
+            updateCallSessionCaches(currentUserId, fetched)
+            rebuildCallHistoryUiState()
+            val currentMsgs = threadMessagesMap[channelId].orEmpty()
+            val merged = mergeChannelMessagesWithCallSessions(channelId, currentMsgs, currentUserId)
+            if (merged != currentMsgs) {
+                threadMessagesMap[channelId] = merged
+                if (_uiState.value.selectedThread?.id == channelId) {
+                    _uiState.update { it.copy(messages = merged) }
+                }
+            }
+        }
+    }
+
+    private fun mergeChannelMessagesWithCallSessions(
+        channelId: String,
+        messages: List<DirectMessageItem>,
+        currentUserId: String
+    ): List<DirectMessageItem> {
+        if (channelId.isBlank() || currentUserId.isBlank()) return messages
+        val sessions = (channelCallSessionsMap[channelId].orEmpty() +
+            rawCallSessions.filter { canonicalChannelIdForSession(it, currentUserId) == channelId })
+            .distinctBy { it.id }
+        if (sessions.isEmpty()) return messages
+
+        val existingIds = messages.map { it.id }.toHashSet()
+        val nowMs = System.currentTimeMillis()
+        val synthesized = mutableListOf<DirectMessageItem>()
+        for (session in sessions) {
+            if (!isFinishedCallSession(session, nowMs)) continue
+            val msgId = CallLogCodec.messageIdForSession(session.id)
+            if (msgId in existingIds) continue
+            val isMine = session.callerId.trim().equals(currentUserId.trim(), ignoreCase = true)
+            val meta = CallLogCodec.fromCallSession(session, currentUserId)
+            val ts = session.createdAtEpochMs.takeIf { it > 0L } ?: session.updatedAtEpochMs.takeIf { it > 0L } ?: nowMs
+            val timeStr = java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault())
+                .format(java.util.Date(ts))
+            synthesized.add(
+                DirectMessageItem(
+                    id = msgId,
+                    senderName = if (isMine) "You" else profileNameFor(session.callerId).orEmpty(),
+                    senderId = session.callerId,
+                    isMine = isMine,
+                    text = CallLogCodec.encodeMessageText(session.mediaKind, meta.outcome, meta.durationSeconds),
+                    timestamp = timeStr,
+                    callLog = meta,
+                    isPending = false,
+                    isDelivered = true,
+                    isRead = true,
+                    timestampEpochMs = ts
+                )
+            )
+        }
+        if (synthesized.isEmpty()) return messages
+        return (messages + synthesized).sortedBy { it.timestampEpochMs }
+    }
+
+    private fun recordTerminalCallLog(
+        ctx: ActiveCallContext,
+        terminalStatus: CallSessionStatus,
+        durationSeconds: Int
+    ) {
+        if (ctx.sessionId.isBlank() || !loggedCallSessionIds.add(ctx.sessionId)) return
+        val me = resolveCurrentUserId()
+        if (me.isBlank()) return
+
+        val effectiveOutcome = when (terminalStatus) {
+            CallSessionStatus.ENDED,
+            CallSessionStatus.ACCEPTED -> CallLogOutcome.COMPLETED
+            CallSessionStatus.DECLINED -> CallLogOutcome.DECLINED
+            CallSessionStatus.FAILED -> CallLogOutcome.FAILED
+            CallSessionStatus.MISSED,
+            CallSessionStatus.RINGING -> CallLogOutcome.MISSED
+        }
+        val effectiveStatus = when (effectiveOutcome) {
+            CallLogOutcome.COMPLETED -> CallSessionStatus.ENDED
+            CallLogOutcome.DECLINED -> CallSessionStatus.DECLINED
+            CallLogOutcome.FAILED -> CallSessionStatus.FAILED
+            CallLogOutcome.MISSED -> CallSessionStatus.MISSED
+        }
+        val cleanDuration = if (effectiveOutcome == CallLogOutcome.COMPLETED) durationSeconds.coerceAtLeast(0) else 0
+        val nowMs = System.currentTimeMillis()
+        val session = CallSession(
+            id = ctx.sessionId,
+            channelId = ctx.channelId,
+            callerId = ctx.callerId,
+            callerName = profileNameFor(ctx.callerId).orEmpty(),
+            calleeId = ctx.calleeId,
+            calleeName = profileNameFor(ctx.calleeId).orEmpty(),
+            mediaKind = ctx.mediaKind,
+            status = effectiveStatus,
+            createdAtEpochMs = ctx.startedAtEpochMs,
+            updatedAtEpochMs = nowMs
+        )
+        updateCallSessionCaches(me, listOf(session))
+        persistCallHistoryToDisk(me, rawCallSessions)
+
+        val msgId = CallLogCodec.messageIdForSession(ctx.sessionId)
+        val encodedText = CallLogCodec.encodeMessageText(ctx.mediaKind, effectiveOutcome, cleanDuration)
+        val isCaller = ctx.callerId.trim().equals(me.trim(), ignoreCase = true)
+
+        val existingList = threadMessagesMap[ctx.channelId].orEmpty()
+        if (existingList.none { it.id == msgId }) {
+            val timeStr = java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault())
+                .format(java.util.Date(ctx.startedAtEpochMs))
+            val localItem = DirectMessageItem(
+                id = msgId,
+                senderName = if (isCaller) "You" else profileNameFor(ctx.callerId).orEmpty(),
+                senderId = ctx.callerId,
+                isMine = isCaller,
+                text = encodedText,
+                timestamp = timeStr,
+                callLog = CallLogCodec.fromCallSession(session, me, durationSecondsOverride = cleanDuration),
+                isPending = false,
+                isDelivered = true,
+                isRead = true,
+                timestampEpochMs = ctx.startedAtEpochMs
+            )
+            val updated = (existingList + localItem).sortedBy { it.timestampEpochMs }
+            threadMessagesMap[ctx.channelId] = updated
+            if (_uiState.value.selectedThread?.id == ctx.channelId) {
+                _uiState.update { it.copy(messages = updated) }
+            }
+        }
+        rebuildCallHistoryUiState()
+
+        // Only the caller writes into `campus_chat_messages` so Supabase RLS (`is_current_campus_user(sender_id)`) passes cleanly.
+        if (isCaller) {
+            val entity = ChatMessageEntity(
+                id = msgId,
+                channelId = ctx.channelId,
+                senderId = ctx.callerId,
+                senderName = currentProfileName(),
+                text = encodedText,
+                timestampEpochMs = ctx.startedAtEpochMs,
+                isOptimistic = false,
+                isMine = true,
+                isDelivered = false,
+                isRead = false,
+                syncStatus = SyncStatus.PENDING.name,
+                syncId = java.util.UUID.randomUUID().toString(),
+                ownerUserId = me
+            )
+            viewModelScope.launch {
+                chatMessageDao?.insertMessage(entity)
+                dispatchMessageToRemote(entity)
+                refreshCallHistory()
+            }
+        } else {
+            viewModelScope.launch {
+                refreshCallHistory()
+            }
+        }
+    }
+
+    private fun hydrateUnresolvedPeerProfiles(peerIds: Collection<String>, force: Boolean = false) {
+        val me = resolveCurrentUserId()
+        if (me.isBlank()) return
+        val gen = sessionGeneration.get()
+        val now = System.currentTimeMillis()
+        val missing = peerIds.map { it.trim() }
+            .filter { it.isNotBlank() && profileNameFor(it).isNullOrBlank() }
+            .distinctBy { it.lowercase() }
+            .filter { id ->
+                val key = id.lowercase()
+                if (key in inFlightProfileHydrations) return@filter false
+                if (force) return@filter true
+                val lastAttempt = lastProfileHydrationAttemptMs[key] ?: 0L
+                (now - lastAttempt) >= 15_000L
+            }
+        if (missing.isEmpty()) return
+
+        missing.forEach { id ->
+            val key = id.lowercase()
+            inFlightProfileHydrations.add(key)
+            lastProfileHydrationAttemptMs[key] = now
+        }
+
+        viewModelScope.launch {
+            try {
+                val exactResult = profileNameResolver.resolveByExactUserIdsResult(missing)
+                if (sessionGeneration.get() != gen ||
+                    !resolveCurrentUserId().equals(me, ignoreCase = true)
+                ) {
+                    return@launch
+                }
+                if (exactResult.isSuccess) {
+                    val exactMap = exactResult.getOrNull().orEmpty()
+                    cacheResolvedProfiles(exactMap, ownerUserId = me)
+
+                    val stillMissing = missing.filter { id ->
+                        val key = id.lowercase()
+                        !exactMap.containsKey(key) && profileNameFor(id).isNullOrBlank()
+                    }
+                    if (stillMissing.isNotEmpty() && !knownProfilesRefreshedThisSession) {
+                        knownProfilesRefreshedThisSession = true
+                        runCatching { studentProfileRepository.refreshKnownProfiles() }
+                    }
+                    if (sessionGeneration.get() != gen ||
+                        !resolveCurrentUserId().equals(me, ignoreCase = true)
+                    ) {
+                        return@launch
+                    }
+                    val directoryResolved = mutableMapOf<String, ResolvedCampusProfile>()
+                    for (id in stillMissing) {
+                        val known = studentProfileRepository.findKnownProfile(id)
+                        val cleanKnownName = sanitizeUserFacingName(known?.fullName)
+                        if (cleanKnownName.isNotBlank()) {
+                            directoryResolved[id.lowercase()] = ResolvedCampusProfile(
+                                name = cleanKnownName,
+                                avatarUrl = known?.avatarUrl?.takeIf(String::isNotBlank)
+                            )
+                        } else {
+                            unavailablePeerIds.add(id.lowercase())
+                        }
+                    }
+                    if (directoryResolved.isNotEmpty()) {
+                        cacheResolvedProfiles(directoryResolved, ownerUserId = me)
+                    }
+                    applyResolvedPeerProfilesToUi()
+                } else {
+                    // Network error: allow immediate retry on reconnect; keep loading shimmer.
+                    missing.forEach { lastProfileHydrationAttemptMs.remove(it.lowercase()) }
+                }
+            } finally {
+                missing.forEach { inFlightProfileHydrations.remove(it.lowercase()) }
+            }
+        }
+    }
+
+    private suspend fun resolveProfileNames(userIds: Collection<String>): Map<String, String> {
+        val exactResult = profileNameResolver.resolveByExactUserIdsResult(userIds)
+        val profiles = if (exactResult.isSuccess && !exactResult.getOrNull().isNullOrEmpty()) {
+            exactResult.getOrNull().orEmpty()
+        } else {
+            profileNameResolver.resolveWithAvatars(userIds)
+        }
+        cacheResolvedProfiles(profiles)
         return profiles.mapValues { it.value.name }
     }
 
@@ -324,6 +1096,7 @@ class MessagesViewModel(
             isMine = isMine,
             text = e.text,
             timestamp = timeStr,
+            callLog = CallLogCodec.parseMessage(e.id, e.text, isMine),
             // Clock = still queued locally. Delivered/read are separate receipt states.
             isPending = e.isOptimistic,
             isDelivered = e.isDelivered,
@@ -363,11 +1136,12 @@ class MessagesViewModel(
                 ) {
                     return@collect
                 }
-                if (entities.isNotEmpty()) {
-                    val mapped = entities.map { e -> mapEntityToMessage(e, ownerId) }
-                    threadMessagesMap[channelId] = mapped
+                val mapped = entities.map { e -> mapEntityToMessage(e, ownerId) }
+                val merged = mergeChannelMessagesWithCallSessions(channelId, mapped, ownerId)
+                if (merged.isNotEmpty() || threadMessagesMap.containsKey(channelId)) {
+                    threadMessagesMap[channelId] = merged
                     if (_uiState.value.selectedThread?.id == channelId) {
-                        _uiState.update { it.copy(messages = mapped) }
+                        _uiState.update { it.copy(messages = merged) }
                     }
                 }
             }
@@ -455,6 +1229,15 @@ class MessagesViewModel(
             }
         }
 
+        // Observe knownProfiles directory refreshes so newly resolved peer names/avatars appear immediately.
+        viewModelScope.launch {
+            studentProfileRepository.knownProfiles.collect { profiles ->
+                if (profiles.isNotEmpty() && resolveCurrentUserId().isNotBlank()) {
+                    applyResolvedPeerProfilesToUi()
+                }
+            }
+        }
+
         // Realtime WebSocket collectors (started per-session in activateSessionForUser)
         viewModelScope.launch {
             var wasConnected = false
@@ -463,6 +1246,12 @@ class MessagesViewModel(
                     pollIncomingDirectMessages()
                     _uiState.value.selectedThread?.id?.let { activeId ->
                         syncRemoteMessagesForChannel(activeId)
+                    }
+                    val missingIds = _uiState.value.threads
+                        .filter { sanitizeUserFacingName(it.peerName).isBlank() && it.peerUserId.isNotBlank() }
+                        .map { it.peerUserId }
+                    if (missingIds.isNotEmpty()) {
+                        hydrateUnresolvedPeerProfiles(missingIds, force = true)
                     }
                 }
                 wasConnected = connected
@@ -489,6 +1278,9 @@ class MessagesViewModel(
                                 if (_uiState.value.currentScreen == MessagesScreenMode.CHAT) focusId else null
                             )
                         }
+                    }
+                    "campus_call_sessions" -> {
+                        handleRealtimeCallSessionChange(change.recordJson)
                     }
                 }
             }
@@ -591,6 +1383,7 @@ class MessagesViewModel(
         }
         val byChannel = scopedMessages.groupBy { it.channelId }
         val existingById = _uiState.value.threads.associateBy { it.id }
+        val unresolvedPeerIds = mutableSetOf<String>()
         val rebuilt = byChannel.mapNotNull { (channelId, msgs) ->
             val ordered = msgs.sortedBy { it.timestampEpochMs }
             val last = ordered.last()
@@ -607,20 +1400,47 @@ class MessagesViewModel(
             val peerUserId = com.campus.network.core.model.directMessagePeerId(channelId, currentUserId)
                 ?: peerMsg?.senderId?.takeIf { it.isNotBlank() }
                 ?: prior?.peerUserId.orEmpty()
-            val resolvedName = profileNameFor(peerUserId)
-                ?: peerMsg?.senderName?.takeIf(String::isRealProfileDisplayName)
-                ?: prior?.peerName?.takeIf(String::isRealProfileDisplayName)
-                ?: peerUserId.takeUnless { looksLikeRawThreadId(it) }
-                ?: return@mapNotNull null
+            val resolvedName = (
+                profileNameFor(peerUserId)
+                    ?: peerMsg?.senderName?.takeIf(String::isRealProfileDisplayName)
+                    ?: prior?.peerName?.takeIf(String::isRealProfileDisplayName)
+                )?.let { sanitizeUserFacingName(it) }
+                ?.takeIf { it.isNotBlank() }
+                .orEmpty()
+            val cleanKey = peerUserId.trim().lowercase()
+            val isUnavailable = resolvedName.isBlank() && cleanKey.isNotBlank() && cleanKey in unavailablePeerIds
+            val isLoading = resolvedName.isBlank() && !isUnavailable && cleanKey.isNotBlank()
+            if (isLoading) {
+                unresolvedPeerIds.add(peerUserId.trim())
+            }
             val peerHandle = prior?.peerHandle
                 ?.takeUnless { looksLikeRawThreadId(it.removePrefix("@")) }
                 .orEmpty()
-            val initials = prior?.avatarInitials
-                ?.takeUnless { it.equals("T", true) && looksLikeRawThreadId(prior.peerName) }
-                ?: resolvedName.split(" ").take(2).mapNotNull { it.firstOrNull()?.uppercase() }.joinToString("")
-                    .ifBlank { "P" }
+            val initials = if (resolvedName.isNotBlank()) {
+                computeNameInitials(resolvedName)
+            } else {
+                ""
+            }
             val timeLabel = java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault())
                 .format(java.util.Date(last.timestampEpochMs))
+            val lastIsMine = currentUserId.isNotBlank() &&
+                last.senderId.isNotBlank() &&
+                last.senderId.equals(currentUserId, ignoreCase = true)
+            val lastCallLog = CallLogCodec.parseMessage(last.id, last.text, lastIsMine)
+            val previewText = if (lastCallLog != null) {
+                CallLogCodec.threadPreviewText(lastCallLog)
+            } else {
+                last.text.ifBlank {
+                    when {
+                        !last.gifUrl.isNullOrBlank() -> "[GIF]"
+                        !last.imageUrl.isNullOrBlank() || !last.imageUri.isNullOrBlank() -> "[Photo]"
+                        else -> "Attachment"
+                    }
+                }
+            }
+            val isLastMissedCall = lastCallLog != null &&
+                lastCallLog.direction == CallLogDirection.INCOMING &&
+                lastCallLog.outcome == CallLogOutcome.MISSED
             ConversationThread(
                 id = channelId,
                 peerName = resolvedName,
@@ -628,20 +1448,17 @@ class MessagesViewModel(
                 peerHandle = peerHandle,
                 avatarInitials = initials,
                 avatarUrl = profileAvatarFor(peerUserId) ?: prior?.avatarUrl,
-                lastMessage = last.text.ifBlank {
-                    when {
-                        !last.gifUrl.isNullOrBlank() -> "[GIF]"
-                        !last.imageUrl.isNullOrBlank() || !last.imageUri.isNullOrBlank() -> "[Photo]"
-                        else -> "Attachment"
-                    }
-                },
+                lastMessage = previewText,
                 lastTimestamp = timeLabel,
                 unreadCount = unread,
                 isOnline = prior?.isOnline ?: false,
                 isVerified = prior?.isVerified ?: false,
                 category = prior?.category ?: ThreadCategory.DIRECT,
                 serverBadgeText = prior?.serverBadgeText,
-                typingLabel = prior?.typingLabel
+                typingLabel = prior?.typingLabel,
+                isPeerProfileLoading = isLoading,
+                isPeerAccountUnavailable = isUnavailable,
+                isLastMessageMissedCall = isLastMissedCall
             )
         }.sortedByDescending { thread ->
             byChannel[thread.id]?.maxOfOrNull { it.timestampEpochMs } ?: 0L
@@ -656,10 +1473,23 @@ class MessagesViewModel(
             ) {
                 null
             } else {
-                profileNameFor(thread.peerUserId)?.let { name ->
+                val realName = profileNameFor(thread.peerUserId)
+                    ?: sanitizeUserFacingName(thread.peerName).takeIf { it.isNotBlank() }
+                if (realName != null) {
                     thread.copy(
-                        peerName = name,
-                        avatarUrl = profileAvatarFor(thread.peerUserId) ?: thread.avatarUrl
+                        peerName = realName,
+                        avatarInitials = computeNameInitials(realName),
+                        avatarUrl = profileAvatarFor(thread.peerUserId) ?: thread.avatarUrl,
+                        isPeerProfileLoading = false,
+                        isPeerAccountUnavailable = false
+                    )
+                } else {
+                    if (thread.peerUserId.isNotBlank()) {
+                        unresolvedPeerIds.add(thread.peerUserId.trim())
+                    }
+                    thread.copy(
+                        peerName = "",
+                        avatarInitials = ""
                     )
                 }
             }
@@ -668,15 +1498,22 @@ class MessagesViewModel(
         val deduplicated = mutableListOf<ConversationThread>()
         val seenPeers = mutableSetOf<String>()
         for (thread in merged) {
-            val cleanName = cleanDisplayName(thread.peerName).ifBlank { thread.peerName }
+            val cleanName = sanitizeUserFacingName(thread.peerName)
             val canonical = resolvePeerCanonicalIdentity(thread.peerUserId, cleanName)
-            val canonicalName = canonical.peerName.ifBlank { cleanName }
+            val canonicalName = canonical.peerName.ifBlank { cleanName }.let { sanitizeUserFacingName(it) }
             val canonicalId = canonical.peerUserId.ifBlank { thread.peerUserId }
             val canonicalAvatar = canonical.avatarUrl
                 ?: profileAvatarFor(canonicalId)
                 ?: profileAvatarFor(thread.peerUserId)
-                ?: profileAvatarFor(canonicalName)
+                ?: canonicalName.takeIf { it.isNotBlank() }?.let { profileAvatarFor(it) }
                 ?: thread.avatarUrl
+            val keyLower = canonicalId.trim().lowercase()
+            val isUnavailable = canonicalName.isBlank() && keyLower.isNotBlank() && keyLower in unavailablePeerIds
+            val isLoading = canonicalName.isBlank() && !isUnavailable && keyLower.isNotBlank()
+            if (isLoading) {
+                unresolvedPeerIds.add(canonicalId.trim())
+            }
+            val canonicalInitials = if (canonicalName.isNotBlank()) computeNameInitials(canonicalName) else ""
 
             // Key by stable account id. Display names are NOT unique (two "Mike"s are different
             // people) — merging by name routed messages into the wrong conversation.
@@ -687,7 +1524,10 @@ class MessagesViewModel(
                     thread.copy(
                         peerName = canonicalName,
                         peerUserId = canonicalId.takeUnless { looksLikeRawThreadId(it) } ?: thread.peerUserId,
-                        avatarUrl = canonicalAvatar
+                        avatarInitials = canonicalInitials,
+                        avatarUrl = canonicalAvatar,
+                        isPeerProfileLoading = isLoading,
+                        isPeerAccountUnavailable = isUnavailable
                     )
                 )
             } else {
@@ -702,8 +1542,11 @@ class MessagesViewModel(
                     deduplicated[idx] = newer.copy(
                         peerName = canonicalName,
                         peerUserId = canonicalId.takeUnless { looksLikeRawThreadId(it) } ?: prior.peerUserId,
+                        avatarInitials = canonicalInitials,
                         unreadCount = mergedUnread,
-                        avatarUrl = canonicalAvatar ?: prior.avatarUrl ?: thread.avatarUrl
+                        avatarUrl = canonicalAvatar ?: prior.avatarUrl ?: thread.avatarUrl,
+                        isPeerProfileLoading = isLoading,
+                        isPeerAccountUnavailable = isUnavailable
                     )
                 }
             }
@@ -722,6 +1565,9 @@ class MessagesViewModel(
                     state.currentScreen
                 }
             )
+        }
+        if (unresolvedPeerIds.isNotEmpty()) {
+            hydrateUnresolvedPeerProfiles(unresolvedPeerIds)
         }
     }
 
@@ -824,12 +1670,27 @@ class MessagesViewModel(
         if (sessionGeneration.get() != gen || !resolveCurrentUserId().equals(me, ignoreCase = true)) return
         if (list.isEmpty()) return
 
-        val senderIds = list.map { it.sender_id }.filter { it.isNotBlank() }
-        val exactProfiles = runCatching { profileNameResolver.resolveByExactUserIds(senderIds) }.getOrDefault(emptyMap())
+        val participantIds = buildSet {
+            list.forEach { row ->
+                row.sender_id.trim().takeIf { it.isNotEmpty() }?.let(::add)
+                com.campus.network.core.model.directMessagePeerId(row.channel_id, me)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let(::add)
+            }
+        }.toList()
+        val exactResult = profileNameResolver.resolveByExactUserIdsResult(participantIds)
+        val exactProfiles = if (exactResult.isSuccess) {
+            exactResult.getOrNull().orEmpty().also {
+                cacheResolvedProfiles(it, ownerUserId = me)
+            }
+        } else {
+            emptyMap()
+        }
         val profileNames = if (exactProfiles.isNotEmpty()) {
             exactProfiles.mapValues { it.value.name }
         } else {
-            runCatching { resolveProfileNames(senderIds) }.getOrDefault(emptyMap())
+            runCatching { resolveProfileNames(participantIds) }.getOrDefault(emptyMap())
         }
         if (sessionGeneration.get() != gen || !resolveCurrentUserId().equals(me, ignoreCase = true)) return
         val channelsNeedingDeliveryAck = mutableSetOf<String>()
@@ -925,7 +1786,8 @@ class MessagesViewModel(
         val senderName = if (isMine) "You" else (
             profileNames[senderId.lowercase()]?.takeIf(String::isRealProfileDisplayName)
                 ?: obj.sender_name.takeIf(String::isRealProfileDisplayName)
-                ?: "Campus Peer"
+                ?: profileNameFor(senderId)
+                ?: ""
             )
         val isDeliveredEffective = obj.is_delivered || (!isMine)
         val isReadEffective = viewingThis || obj.is_read
@@ -1058,12 +1920,15 @@ class MessagesViewModel(
         peerName: String
     ) {
         val canonical = resolvePeerCanonicalIdentity(peerUserId, peerName)
-        val safePeerName = canonical.peerName.ifBlank { "Campus Peer" }
+        val safePeerName = sanitizeUserFacingName(canonical.peerName.ifBlank { peerName })
         val safePeerUserId = canonical.peerUserId.ifBlank { peerUserId }
         val resolvedAvatar = event.avatarUrl?.takeIf(String::isNotBlank)
             ?: canonical.avatarUrl
             ?: profileAvatarFor(safePeerUserId)
             ?: profileAvatarFor(peerUserId)
+        val isUnavailable = safePeerName.isBlank() &&
+            safePeerUserId.trim().lowercase() in unavailablePeerIds
+        val isLoading = safePeerName.isBlank() && !isUnavailable && safePeerUserId.isNotBlank()
 
         val currentUserId = resolveCurrentUserId()
 
@@ -1075,10 +1940,15 @@ class MessagesViewModel(
                 (peerUserId.isNotBlank() && it.peerUserId.equals(peerUserId, ignoreCase = true))
         }
         if (existing != null) {
+            val effectiveName = safePeerName.ifBlank { sanitizeUserFacingName(existing.peerName) }
+            val effectiveInitials = if (effectiveName.isNotBlank()) computeNameInitials(effectiveName) else ""
             val canonicalThread = existing.copy(
-                peerName = safePeerName,
+                peerName = effectiveName,
                 peerUserId = safePeerUserId.takeUnless { looksLikeRawThreadId(it) } ?: existing.peerUserId,
-                avatarUrl = resolvedAvatar ?: existing.avatarUrl
+                avatarInitials = effectiveInitials,
+                avatarUrl = resolvedAvatar ?: existing.avatarUrl,
+                isPeerProfileLoading = effectiveName.isBlank() && !isUnavailable,
+                isPeerAccountUnavailable = effectiveName.isBlank() && isUnavailable
             )
             CampusSystemNotificationCenter.activeVisibleThreadId = existing.id
             val messages = threadMessagesMap[existing.id] ?: emptyList()
@@ -1109,9 +1979,7 @@ class MessagesViewModel(
         }
 
         CampusSystemNotificationCenter.activeVisibleThreadId = threadId
-        val initials = safePeerName.split(" ").take(2)
-            .mapNotNull { it.firstOrNull()?.uppercase() }.joinToString("")
-            .ifBlank { "P" }
+        val initials = computeNameInitials(safePeerName)
         val badge = if (!event.serverTag.isNullOrBlank()) {
             "${event.serverTag.uppercase()} • ${event.serverName ?: "Server"}"
         } else {
@@ -1130,7 +1998,9 @@ class MessagesViewModel(
             isOnline = true,
             isVerified = true,
             category = ThreadCategory.DIRECT,
-            serverBadgeText = badge
+            serverBadgeText = badge,
+            isPeerProfileLoading = isLoading,
+            isPeerAccountUnavailable = isUnavailable
         )
         val messages = threadMessagesMap[threadId] ?: emptyList()
         _uiState.update {
@@ -1147,7 +2017,10 @@ class MessagesViewModel(
         }
         startDmTypingPresencePoll(focusThreadId = threadId)
         observeChannelMessages(threadId, currentUserId)
-        viewModelScope.launch { syncRemoteMessagesForChannel(threadId) }
+        viewModelScope.launch {
+            syncRemoteMessagesForChannel(threadId)
+            syncChannelCallSessions(threadId, currentUserId)
+        }
     }
 
     private fun applyInlineNotificationReply(
@@ -1234,8 +2107,14 @@ class MessagesViewModel(
             is MessagesEvent.SelectThread -> {
                 val thread = _uiState.value.threads.find { it.id == event.threadId }
                 if (thread != null) {
+                    val currentUserId = resolveCurrentUserId()
                     com.campus.network.core.ui.notifications.CampusSystemNotificationCenter.activeVisibleThreadId = thread.id
-                    val messages = threadMessagesMap[thread.id] ?: emptyList()
+                    val messages = mergeChannelMessagesWithCallSessions(
+                        channelId = thread.id,
+                        messages = threadMessagesMap[thread.id] ?: emptyList(),
+                        currentUserId = currentUserId
+                    )
+                    threadMessagesMap[thread.id] = messages
                     _uiState.update {
                         it.copy(
                             currentScreen = MessagesScreenMode.CHAT,
@@ -1248,11 +2127,11 @@ class MessagesViewModel(
                     }
                     markThreadRead(thread.id)
                     startDmTypingPresencePoll(focusThreadId = thread.id)
-                    val currentUserId = resolveCurrentUserId()
                     observeChannelMessages(thread.id, currentUserId)
                     // Pull remote history so peer messages arrive with correct senderId / isMine.
                     viewModelScope.launch {
                         syncRemoteMessagesForChannel(thread.id)
+                        syncChannelCallSessions(thread.id, currentUserId)
                     }
                 }
             }
@@ -1276,7 +2155,7 @@ class MessagesViewModel(
                 val canonical = resolvePeerCanonicalIdentity(peerUserId, event.peerName)
                 val targetPeerId = canonical.peerUserId.ifBlank { peerUserId }
                 val targetPeerName = canonical.peerName.ifBlank {
-                    cleanDisplayName(event.peerName).takeIf { it.isNotBlank() } ?: targetPeerId
+                    sanitizeUserFacingName(event.peerName)
                 }
                 val threadId = resolveDirectThreadId(myId, targetPeerId, event.peerId)
                 if (isInvalidDmThreadId(threadId)) {
@@ -1286,36 +2165,7 @@ class MessagesViewModel(
 
                 openOrCreateDirectChat(event, targetPeerId, threadId, targetPeerName)
 
-                viewModelScope.launch {
-                    val resolvedMap = resolveProfileNames(listOf(targetPeerId, peerUserId, targetPeerName))
-                    val resolvedName = resolvedMap[targetPeerId.lowercase()]
-                        ?: resolvedMap[peerUserId.lowercase()]
-                        ?: resolvedMap[targetPeerName.lowercase()]
-                    val resolvedAvatar = remoteProfileAvatars[targetPeerId.lowercase()]
-                        ?: remoteProfileAvatars[peerUserId.lowercase()]
-                    if (!resolvedName.isNullOrBlank()) {
-                        val cleanResolved = cleanDisplayName(resolvedName)
-                        _uiState.update { state ->
-                            val updatedThreads = state.threads.map { t ->
-                                if (t.id == threadId || t.peerUserId.equals(targetPeerId, ignoreCase = true)) {
-                                    t.copy(
-                                        peerName = cleanResolved,
-                                        avatarUrl = resolvedAvatar ?: t.avatarUrl
-                                    )
-                                } else t
-                            }
-                            val updatedSelected = if (state.selectedThread?.id == threadId ||
-                                state.selectedThread?.peerUserId.equals(targetPeerId, ignoreCase = true)
-                            ) {
-                                state.selectedThread?.copy(
-                                    peerName = cleanResolved,
-                                    avatarUrl = resolvedAvatar ?: state.selectedThread.avatarUrl
-                                )
-                            } else state.selectedThread
-                            state.copy(threads = updatedThreads, selectedThread = updatedSelected)
-                        }
-                    }
-                }
+                hydrateUnresolvedPeerProfiles(listOf(targetPeerId, peerUserId), force = true)
             }
 
             is MessagesEvent.BackToThreads -> {
@@ -1967,12 +2817,63 @@ class MessagesViewModel(
             is MessagesEvent.FlushPendingMessages -> {
                 flushPendingMessages()
             }
+
+            is MessagesEvent.RefreshCallHistory -> {
+                viewModelScope.launch {
+                    refreshCallHistory()
+                }
+            }
+
+            is MessagesEvent.MarkMissedCallsSeen -> {
+                markMissedCallsSeen()
+            }
+
+            is MessagesEvent.StartCallFromHistory -> {
+                val myId = resolveCurrentUserId()
+                if (myId.isBlank()) return
+                val cleanPeerId = normalizePeerUserId(event.peerUserId, myId).ifBlank { event.peerUserId.trim() }
+                if (cleanPeerId.isBlank() || cleanPeerId.equals(myId, ignoreCase = true)) return
+                val existingThread = _uiState.value.threads.firstOrNull {
+                    it.peerUserId.equals(cleanPeerId, ignoreCase = true)
+                }
+                val targetThread = existingThread ?: run {
+                    val channelId = resolveDirectThreadId(myId, cleanPeerId, cleanPeerId)
+                    val safeName = sanitizeUserFacingName(event.peerName)
+                        .ifBlank { profileNameFor(cleanPeerId).orEmpty() }
+                    ConversationThread(
+                        id = channelId,
+                        peerName = safeName,
+                        peerUserId = cleanPeerId,
+                        peerHandle = "",
+                        avatarInitials = computeNameInitials(safeName),
+                        avatarUrl = event.avatarUrl ?: profileAvatarFor(cleanPeerId),
+                        lastMessage = "",
+                        lastTimestamp = "Now",
+                        unreadCount = 0,
+                        isOnline = false,
+                        isVerified = false,
+                        category = ThreadCategory.DIRECT,
+                        isPeerProfileLoading = safeName.isBlank(),
+                        isPeerAccountUnavailable = safeName.isBlank() && cleanPeerId.lowercase() in unavailablePeerIds
+                    )
+                }
+                _uiState.update { it.copy(selectedThread = targetThread) }
+                startCall(
+                    thread = targetThread,
+                    type = if (event.isVideo) CallType.VIDEO else CallType.AUDIO
+                )
+            }
         }
     }
 
     private fun friendlyCallFailureMessage(err: Throwable): String {
         val raw = err.message?.trim().orEmpty().lowercase()
         return when {
+            raw.contains("microphone permission") ||
+                raw.contains("record_audio") ->
+                "Microphone permission is required to connect audio/video calls."
+            raw.contains("camera permission") ->
+                "Camera permission is required for video calls."
             raw.contains("unknownhost") ||
                 raw.contains("unable to resolve") ||
                 raw.contains("connect") ||
@@ -1983,6 +2884,102 @@ class MessagesViewModel(
                 "No internet connection. Please check your network and try again."
             else ->
                 "Could not connect the call. Please try again."
+        }
+    }
+
+    private suspend fun releaseCameraXBeforeWebRtcJoin() {
+        val ctx = appContext ?: return
+        withContext(Dispatchers.Main) {
+            runCatching {
+                androidx.camera.lifecycle.ProcessCameraProvider.getInstance(ctx).get().unbindAll()
+            }
+        }
+        delay(120L)
+    }
+
+    private fun handleRealtimeCallSessionChange(recordJson: String?) {
+        val json = recordJson?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return
+        val sessionId = json.optString("id", "").trim()
+        if (sessionId.isBlank()) return
+        val status = runCatching {
+            CallSessionStatus.valueOf(json.optString("status", "").trim().uppercase())
+        }.getOrNull() ?: return
+
+        val me = resolveCurrentUserId()
+        if (me.isBlank()) return
+
+        val callerId = json.optString("caller_id", "").trim()
+        val calleeId = json.optString("callee_id", "").trim()
+        val mediaKind = runCatching {
+            CallMediaKind.valueOf(json.optString("media_kind", "AUDIO").trim().uppercase())
+        }.getOrDefault(CallMediaKind.AUDIO)
+
+        if (calleeId.equals(me, ignoreCase = true) &&
+            !callerId.equals(me, ignoreCase = true) &&
+            status == CallSessionStatus.RINGING
+        ) {
+            if (_uiState.value.callState == null && seenIncomingSessionIds.add(sessionId)) {
+                viewModelScope.launch {
+                    val exactCaller = if (callerId.isNotBlank()) {
+                        runCatching {
+                            profileNameResolver.resolveByExactUserIds(listOf(callerId))[callerId.lowercase()]
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
+                    val callerName = exactCaller?.name
+                        ?: profileNameFor(callerId)
+                        ?: resolveProfileNames(listOf(callerId))[callerId.lowercase()]
+                        ?: json.optString("caller_name", "").takeIf(String::isRealProfileDisplayName)
+                        ?: ""
+                    if (_uiState.value.callState == null) {
+                        presentIncomingCall(
+                            sessionId = sessionId,
+                            peerId = callerId,
+                            peerName = callerName,
+                            isVideo = mediaKind == CallMediaKind.VIDEO,
+                            peerAvatarUrl = exactCaller?.avatarUrl
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        if (sessionId == activeCallSessionId) {
+            when (status) {
+                CallSessionStatus.ACCEPTED -> {
+                    val currentCall = _uiState.value.callState
+                    if (currentCall != null &&
+                        !currentCall.isIncoming &&
+                        (currentCall.status == CallStatus.CALLING || currentCall.status == CallStatus.RINGING)
+                    ) {
+                        viewModelScope.launch {
+                            handleOutgoingCallAccepted(sessionId)
+                        }
+                    }
+                }
+                CallSessionStatus.DECLINED,
+                CallSessionStatus.ENDED,
+                CallSessionStatus.MISSED,
+                CallSessionStatus.FAILED -> {
+                    viewModelScope.launch {
+                        handleRemoteCallTerminated(sessionId, status)
+                    }
+                }
+                CallSessionStatus.RINGING -> Unit
+            }
+        } else if ((callerId.equals(me, ignoreCase = true) || calleeId.equals(me, ignoreCase = true)) &&
+            status in setOf(
+                CallSessionStatus.DECLINED,
+                CallSessionStatus.ENDED,
+                CallSessionStatus.MISSED,
+                CallSessionStatus.FAILED
+            )
+        ) {
+            viewModelScope.launch {
+                refreshCallHistory()
+            }
         }
     }
 
@@ -2022,6 +3019,7 @@ class MessagesViewModel(
         callTimerJob?.cancel()
         callSignalPollJob?.cancel()
         activeCallSessionId = null
+        joiningSessionId = null
 
         val mediaReady = callMediaProvider.isConfigured
         val newCallState = CallUiState(
@@ -2032,7 +3030,7 @@ class MessagesViewModel(
             status = CallStatus.CALLING,
             durationSeconds = 0,
             isMuted = false,
-            isSpeakerOn = true,
+            isSpeakerOn = (type == CallType.VIDEO),
             isVideoEnabled = (type == CallType.VIDEO),
             isFrontCamera = true,
             isPeerOnline = thread.isOnline,
@@ -2051,16 +3049,29 @@ class MessagesViewModel(
         }
 
         ringtoneManager?.startOutgoingRingback()
-        telecomCallManager?.startOutgoingCall(
-            peerName = thread.peerName,
-            peerHandle = thread.peerHandle,
-            isVideo = (type == CallType.VIDEO),
-            onDisconnectBySystem = { stopCall(remoteNotify = true) }
-        )
+        if (!callMediaProvider.isConfigured) {
+            telecomCallManager?.startOutgoingCall(
+                peerName = thread.peerName,
+                peerHandle = thread.peerHandle,
+                isVideo = (type == CallType.VIDEO),
+                onDisconnectBySystem = { stopCall(remoteNotify = true) }
+            )
+        } else {
+            viewModelScope.launch {
+                runCatching { callMediaProvider.prewarm(callerId) }
+            }
+        }
 
         viewModelScope.launch {
+            val canonicalChannelId = if (thread.id.startsWith("dm_", ignoreCase = true) &&
+                isDirectMessageParticipant(thread.id, callerId)
+            ) {
+                thread.id
+            } else {
+                resolveDirectThreadId(callerId, calleeId, thread.id)
+            }
             val invite = OutgoingCallInvite(
-                channelId = thread.id,
+                channelId = canonicalChannelId,
                 callerId = callerId,
                 callerName = currentProfileName(),
                 calleeId = calleeId,
@@ -2070,7 +3081,7 @@ class MessagesViewModel(
             val created = callSignalingRepository.createOutgoingInvite(invite)
             created.onFailure { err ->
                 Log.e(TAG, "Failed to create call session", err)
-                ringtoneManager?.stop()
+                ringtoneManager?.stop(restoreAudioMode = true)
                 _uiState.update { state ->
                     state.copy(
                         callState = state.callState?.copy(
@@ -2083,6 +3094,15 @@ class MessagesViewModel(
             }
             val session = created.getOrThrow()
             activeCallSessionId = session.id
+            activeCallContext = ActiveCallContext(
+                sessionId = session.id,
+                channelId = canonicalChannelId,
+                callerId = callerId,
+                calleeId = calleeId,
+                mediaKind = session.mediaKind,
+                startedAtEpochMs = session.createdAtEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                isIncoming = false
+            )
             seenIncomingSessionIds.add(session.id)
             _uiState.update { state ->
                 state.copy(
@@ -2094,7 +3114,6 @@ class MessagesViewModel(
                 )
             }
             startOutgoingSignalPoll(session.id)
-            startConnectedDurationTimer()
         }
     }
 
@@ -2131,18 +3150,30 @@ class MessagesViewModel(
         }
         callTimerJob?.cancel()
         callSignalPollJob?.cancel()
+        val me = resolveCurrentUserId()
+        val canonicalChannelId = if (me.isNotBlank() && peerId.isNotBlank()) {
+            resolveDirectThreadId(me, peerId, peerId)
+        } else {
+            peerId
+        }
         activeCallSessionId = sessionId
+        activeCallContext = ActiveCallContext(
+            sessionId = sessionId,
+            channelId = canonicalChannelId,
+            callerId = peerId,
+            calleeId = me,
+            mediaKind = if (isVideo) CallMediaKind.VIDEO else CallMediaKind.AUDIO,
+            startedAtEpochMs = System.currentTimeMillis(),
+            isIncoming = true
+        )
         seenIncomingSessionIds.add(sessionId)
 
-        val initials = peerName.split(" ")
-            .take(2)
-            .mapNotNull { it.firstOrNull()?.uppercase() }
-            .joinToString("")
-            .ifBlank { "P" }
+        val safePeerName = sanitizeUserFacingName(peerName)
+        val initials = computeNameInitials(safePeerName)
         val mediaReady = callMediaProvider.isConfigured
         val callState = CallUiState(
-            peerName = peerName,
-            peerHandle = "@${peerId.take(12)}",
+            peerName = safePeerName,
+            peerHandle = "",
             peerInitials = initials,
             callType = if (isVideo) CallType.VIDEO else CallType.AUDIO,
             status = CallStatus.INCOMING,
@@ -2154,16 +3185,23 @@ class MessagesViewModel(
             mediaProviderReady = mediaReady
         )
         _uiState.update {
+            val matchedThread = it.threads.firstOrNull { thread ->
+                thread.id == canonicalChannelId || thread.peerUserId.equals(peerId, ignoreCase = true)
+            }
             it.copy(
                 callState = callState,
                 currentScreen = if (isVideo) MessagesScreenMode.VIDEO_CALL else MessagesScreenMode.AUDIO_CALL,
-                selectedThread = it.selectedThread ?: ConversationThread(
-                    id = peerId,
-                    peerName = peerName,
-                    peerHandle = "@${peerId.take(12)}",
+                selectedThread = it.selectedThread ?: matchedThread ?: ConversationThread(
+                    id = canonicalChannelId,
+                    peerName = safePeerName,
+                    peerUserId = peerId,
+                    peerHandle = "",
                     avatarInitials = initials,
+                    avatarUrl = peerAvatarUrl,
                     lastMessage = "Incoming call",
-                    lastTimestamp = "Now"
+                    lastTimestamp = "Now",
+                    isPeerProfileLoading = safePeerName.isBlank(),
+                    isPeerAccountUnavailable = safePeerName.isBlank() && peerId.trim().lowercase() in unavailablePeerIds
                 )
             )
         }
@@ -2184,26 +3222,167 @@ class MessagesViewModel(
     private fun acceptIncomingCall() {
         val call = _uiState.value.callState ?: return
         val sessionId = call.callSessionId ?: activeCallSessionId
-        ringtoneManager?.stop()
-        telecomCallManager?.setCallConnected()
+        if (!sessionId.isNullOrBlank() && joiningSessionId == sessionId) return
+        if (!sessionId.isNullOrBlank()) {
+            joiningSessionId = sessionId
+        }
+        val isVideo = call.callType == CallType.VIDEO
+        ringtoneManager?.stop(restoreAudioMode = false)
+        activeCallContext?.callerId?.takeIf { it.isNotBlank() }?.let { peerId ->
+            appContext?.let { ctx ->
+                CampusSystemNotificationCenter.cancelIncomingCallNotification(ctx, peerId)
+            }
+        }
+        if (!callMediaProvider.isConfigured) {
+            telecomCallManager?.setCallConnected()
+        }
+        _uiState.update { state ->
+            state.copy(
+                callState = state.callState?.copy(
+                    status = CallStatus.CONNECTING,
+                    isIncoming = false,
+                    isSpeakerOn = isVideo,
+                    connectionState = "Connecting…"
+                )
+            )
+        }
+        viewModelScope.launch {
+            try {
+                if (!sessionId.isNullOrBlank()) {
+                    callSignalingRepository.updateStatus(sessionId, CallSessionStatus.ACCEPTED)
+                    if (isVideo) {
+                        releaseCameraXBeforeWebRtcJoin()
+                    }
+                    if (callMediaProvider.isConfigured) {
+                        val joinResult = callMediaProvider.joinCall(
+                            sessionId = sessionId,
+                            isVideo = isVideo,
+                            localUserId = resolveCurrentUserId()
+                        )
+                        if (activeCallSessionId != sessionId) {
+                            callMediaProvider.leaveCall(sessionId)
+                            return@launch
+                        }
+                        if (joinResult.isFailure) {
+                            val err = joinResult.exceptionOrNull() ?: IllegalStateException("Unable to join call")
+                            Log.e(TAG, "Incoming media join failed for session=$sessionId", err)
+                            ringtoneManager?.stop(restoreAudioMode = true)
+                            _uiState.update { state ->
+                                state.copy(
+                                    callState = state.callState?.copy(
+                                        status = CallStatus.FAILED,
+                                        isIncoming = false,
+                                        connectionState = friendlyCallFailureMessage(err)
+                                    )
+                                )
+                            }
+                            return@launch
+                        }
+                    }
+                    startOutgoingSignalPoll(sessionId)
+                }
+                activeCallContext = activeCallContext?.let { ctx ->
+                    if (ctx.sessionId == sessionId) ctx.copy(connectedAtEpochMs = System.currentTimeMillis()) else ctx
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        callState = state.callState?.copy(
+                            status = CallStatus.CONNECTED,
+                            isIncoming = false,
+                            connectionState = if (callMediaProvider.isConfigured) {
+                                "Connected • ${callMediaProvider.displayName}"
+                            } else {
+                                "Connected"
+                            }
+                        )
+                    )
+                }
+                startConnectedDurationTimer()
+            } finally {
+                if (joiningSessionId == sessionId) {
+                    joiningSessionId = null
+                }
+            }
+        }
+    }
+
+    private fun declineIncomingCall() {
+        val ctxSnapshot = activeCallContext
+        val sessionId = _uiState.value.callState?.callSessionId ?: activeCallSessionId
+        ringtoneManager?.stop(restoreAudioMode = true)
+        ctxSnapshot?.callerId?.takeIf { it.isNotBlank() }?.let { peerId ->
+            appContext?.let { ctx ->
+                CampusSystemNotificationCenter.cancelIncomingCallNotification(ctx, peerId)
+            }
+        }
         viewModelScope.launch {
             if (!sessionId.isNullOrBlank()) {
-                callSignalingRepository.updateStatus(sessionId, CallSessionStatus.ACCEPTED)
-                if (callMediaProvider.isConfigured) {
-                    callMediaProvider.joinCall(
-                        sessionId = sessionId,
-                        isVideo = call.callType == CallType.VIDEO,
-                        localUserId = resolveCurrentUserId()
-                    ).onFailure { err ->
-                        Log.w(TAG, "Media join failed (signaling still connected): ${err.message}")
-                    }
+                callSignalingRepository.updateStatus(sessionId, CallSessionStatus.DECLINED)
+            }
+        }
+        if (ctxSnapshot != null) {
+            recordTerminalCallLog(ctxSnapshot, CallSessionStatus.DECLINED, 0)
+        }
+        stopCall(remoteNotify = false)
+    }
+
+    private suspend fun handleOutgoingCallAccepted(sessionId: String) {
+        if (activeCallSessionId != sessionId) return
+        if (joiningSessionId == sessionId) return
+        val currentStatus = _uiState.value.callState?.status ?: return
+        if (currentStatus == CallStatus.CONNECTING || currentStatus == CallStatus.CONNECTED) return
+
+        joiningSessionId = sessionId
+        val isVideo = _uiState.value.callState?.callType == CallType.VIDEO
+        try {
+            ringtoneManager?.stop(restoreAudioMode = false)
+            if (!callMediaProvider.isConfigured) {
+                telecomCallManager?.setCallConnected()
+            }
+            _uiState.update { state ->
+                state.copy(
+                    callState = state.callState?.copy(
+                        status = CallStatus.CONNECTING,
+                        isSpeakerOn = isVideo,
+                        connectionState = "Connecting…"
+                    )
+                )
+            }
+            if (isVideo) {
+                releaseCameraXBeforeWebRtcJoin()
+            }
+            if (callMediaProvider.isConfigured) {
+                val joinResult = callMediaProvider.joinCall(
+                    sessionId = sessionId,
+                    isVideo = isVideo,
+                    localUserId = resolveCurrentUserId()
+                )
+                if (activeCallSessionId != sessionId) {
+                    callMediaProvider.leaveCall(sessionId)
+                    return
                 }
+                if (joinResult.isFailure) {
+                    val err = joinResult.exceptionOrNull() ?: IllegalStateException("Unable to join call")
+                    Log.e(TAG, "Outgoing media join failed for session=$sessionId", err)
+                    ringtoneManager?.stop(restoreAudioMode = true)
+                    _uiState.update { state ->
+                        state.copy(
+                            callState = state.callState?.copy(
+                                status = CallStatus.FAILED,
+                                connectionState = friendlyCallFailureMessage(err)
+                            )
+                        )
+                    }
+                    return
+                }
+            }
+            activeCallContext = activeCallContext?.let { ctx ->
+                if (ctx.sessionId == sessionId) ctx.copy(connectedAtEpochMs = System.currentTimeMillis()) else ctx
             }
             _uiState.update { state ->
                 state.copy(
                     callState = state.callState?.copy(
                         status = CallStatus.CONNECTED,
-                        isIncoming = false,
                         connectionState = if (callMediaProvider.isConfigured) {
                             "Connected • ${callMediaProvider.displayName}"
                         } else {
@@ -2213,67 +3392,98 @@ class MessagesViewModel(
                 )
             }
             startConnectedDurationTimer()
+        } finally {
+            if (joiningSessionId == sessionId) {
+                joiningSessionId = null
+            }
         }
     }
 
-    private fun declineIncomingCall() {
-        val sessionId = _uiState.value.callState?.callSessionId ?: activeCallSessionId
-        ringtoneManager?.stop()
-        viewModelScope.launch {
-            if (!sessionId.isNullOrBlank()) {
-                callSignalingRepository.updateStatus(sessionId, CallSessionStatus.DECLINED)
+    private suspend fun handleRemoteCallTerminated(sessionId: String, status: CallSessionStatus) {
+        if (activeCallSessionId != sessionId) return
+        val ctxSnapshot = activeCallContext?.takeIf { it.sessionId == sessionId }
+        val currentCall = _uiState.value.callState
+        val connectedElapsed = ctxSnapshot?.connectedAtEpochMs?.let { connectedAt ->
+            ((System.currentTimeMillis() - connectedAt) / 1_000L).toInt().coerceAtLeast(0)
+        } ?: 0
+        val finalDuration = if (status == CallSessionStatus.ENDED) {
+            maxOf(currentCall?.durationSeconds ?: 0, connectedElapsed)
+        } else {
+            0
+        }
+        if (ctxSnapshot?.isIncoming == true) {
+            appContext?.let { ctx ->
+                CampusSystemNotificationCenter.cancelIncomingCallNotification(ctx, ctxSnapshot.callerId)
             }
         }
-        stopCall(remoteNotify = false)
+        if (ctxSnapshot != null) {
+            recordTerminalCallLog(ctxSnapshot, status, finalDuration)
+        }
+        ringtoneManager?.stop(restoreAudioMode = true)
+        _uiState.update { state ->
+            state.copy(
+                callState = state.callState?.copy(
+                    status = CallStatus.FAILED,
+                    connectionState = "Call ${status.name.lowercase()}"
+                )
+            )
+        }
+        delay(1_200L)
+        if (activeCallSessionId == sessionId) {
+            stopCall(remoteNotify = false)
+        }
     }
 
     private fun startOutgoingSignalPoll(sessionId: String) {
         callSignalPollJob?.cancel()
+        val ringStartedAtMs = System.currentTimeMillis()
         callSignalPollJob = viewModelScope.launch {
-            while (isActive) {
-                delay(1_500L)
-                val session = callSignalingRepository.getSession(sessionId) ?: continue
-                when (session.status) {
+            while (isActive && activeCallSessionId == sessionId) {
+                val currentCall = _uiState.value.callState
+                val callStatus = currentCall?.status
+                if (currentCall != null &&
+                    !currentCall.isIncoming &&
+                    (callStatus == CallStatus.CALLING || callStatus == CallStatus.RINGING) &&
+                    (System.currentTimeMillis() - ringStartedAtMs) >= 45_000L
+                ) {
+                    val ctxSnapshot = activeCallContext?.takeIf { it.sessionId == sessionId }
+                    ringtoneManager?.stop(restoreAudioMode = true)
+                    callSignalingRepository.updateStatus(sessionId, CallSessionStatus.MISSED)
+                    if (ctxSnapshot != null) {
+                        recordTerminalCallLog(ctxSnapshot, CallSessionStatus.MISSED, 0)
+                    }
+                    _uiState.update { state ->
+                        state.copy(
+                            callState = state.callState?.copy(
+                                status = CallStatus.FAILED,
+                                connectionState = "No answer"
+                            )
+                        )
+                    }
+                    delay(1_200L)
+                    if (activeCallSessionId == sessionId) {
+                        stopCall(remoteNotify = false)
+                    }
+                    return@launch
+                }
+                val intervalMs = if (callStatus == CallStatus.CONNECTED) 3_000L else 1_500L
+                delay(intervalMs)
+                if (activeCallSessionId != sessionId) return@launch
+                val status = callSignalingRepository.getSessionStatus(sessionId) ?: continue
+                when (status) {
                     CallSessionStatus.ACCEPTED -> {
-                        ringtoneManager?.stop()
-                        telecomCallManager?.setCallConnected()
-                        if (callMediaProvider.isConfigured) {
-                            callMediaProvider.joinCall(
-                                sessionId = sessionId,
-                                isVideo = _uiState.value.callState?.callType == CallType.VIDEO,
-                                localUserId = resolveCurrentUserId()
-                            )
+                        val currentUiStatus = _uiState.value.callState?.status
+                        if (_uiState.value.callState?.isIncoming == false &&
+                            (currentUiStatus == CallStatus.CALLING || currentUiStatus == CallStatus.RINGING)
+                        ) {
+                            handleOutgoingCallAccepted(sessionId)
                         }
-                        _uiState.update { state ->
-                            state.copy(
-                                callState = state.callState?.copy(
-                                    status = CallStatus.CONNECTED,
-                                    connectionState = if (callMediaProvider.isConfigured) {
-                                        "Connected • ${callMediaProvider.displayName}"
-                                    } else {
-                                        "Connected"
-                                    }
-                                )
-                            )
-                        }
-                        callSignalPollJob?.cancel()
-                        return@launch
                     }
                     CallSessionStatus.DECLINED,
                     CallSessionStatus.ENDED,
                     CallSessionStatus.MISSED,
                     CallSessionStatus.FAILED -> {
-                        ringtoneManager?.stop()
-                        _uiState.update { state ->
-                            state.copy(
-                                callState = state.callState?.copy(
-                                    status = CallStatus.FAILED,
-                                    connectionState = "Call ${session.status.name.lowercase()}"
-                                )
-                            )
-                        }
-                        delay(1_200L)
-                        stopCall(remoteNotify = false)
+                        handleRemoteCallTerminated(sessionId, status)
                         return@launch
                     }
                     CallSessionStatus.RINGING -> Unit
@@ -2413,9 +3623,24 @@ class MessagesViewModel(
         if (rawList.isEmpty()) return
 
         val list = rawList.reversed()
-        val senderIds = list.map { it.sender_id }
-        val profileNames = runCatching { resolveProfileNames(senderIds) }
-            .getOrDefault(emptyMap())
+        val participantIds = buildSet {
+            list.forEach { row ->
+                row.sender_id.trim().takeIf { it.isNotEmpty() }?.let(::add)
+            }
+            com.campus.network.core.model.directMessagePeerId(channelId, currentUserId)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let(::add)
+        }.toList()
+        val exactResult = profileNameResolver.resolveByExactUserIdsResult(participantIds)
+        val profileNames = if (exactResult.isSuccess) {
+            val exactMap = exactResult.getOrNull().orEmpty()
+            cacheResolvedProfiles(exactMap, ownerUserId = currentUserId)
+            exactMap.mapValues { it.value.name }
+        } else {
+            runCatching { resolveProfileNames(participantIds) }.getOrDefault(emptyMap())
+        }
+        applyResolvedPeerProfilesToUi()
         if (sessionGeneration.get() != gen ||
             !resolveCurrentUserId().equals(currentUserId, ignoreCase = true)
         ) {
@@ -2443,7 +3668,14 @@ class MessagesViewModel(
                     id = obj.id,
                     channelId = obj.channel_id.ifBlank { channelId },
                     senderId = senderId,
-                    senderName = if (isMine) "You" else profileNames[senderId.lowercase()]?.takeIf { it.isNotBlank() } ?: obj.sender_name,
+                    senderName = if (isMine) {
+                        "You"
+                    } else {
+                        profileNames[senderId.lowercase()]?.takeIf(String::isRealProfileDisplayName)
+                            ?: obj.sender_name.takeIf(String::isRealProfileDisplayName)
+                            ?: profileNameFor(senderId)
+                            ?: ""
+                    },
                     text = obj.text,
                     timestampEpochMs = ts,
                     isOptimistic = false,
@@ -2465,9 +3697,13 @@ class MessagesViewModel(
         chatMessageDao?.let { dao ->
             entities.forEach { dao.insertMessage(it) }
         }
-        val mapped = entities.map { e ->
-            mapEntityToMessage(e, currentUserId).copy(reaction = reactionsById[e.id])
-        }
+        val mapped = mergeChannelMessagesWithCallSessions(
+            channelId = channelId,
+            messages = entities.map { e ->
+                mapEntityToMessage(e, currentUserId).copy(reaction = reactionsById[e.id])
+            },
+            currentUserId = currentUserId
+        )
         threadMessagesMap[channelId] = mapped
         if (_uiState.value.selectedThread?.id == channelId) {
             _uiState.update { it.copy(messages = mapped) }
@@ -2501,23 +3737,53 @@ class MessagesViewModel(
     }
 
     private fun stopCall(remoteNotify: Boolean = true) {
-        val sessionId = activeCallSessionId ?: _uiState.value.callState?.callSessionId
-        ringtoneManager?.stop()
+        val currentCall = _uiState.value.callState
+        val ctxSnapshot = activeCallContext
+        val sessionId = activeCallSessionId ?: currentCall?.callSessionId
+        val terminalStatus = when {
+            currentCall == null -> CallSessionStatus.ENDED
+            currentCall.status == CallStatus.FAILED -> CallSessionStatus.FAILED
+            !currentCall.isIncoming &&
+                (currentCall.status == CallStatus.CALLING || currentCall.status == CallStatus.RINGING) ->
+                CallSessionStatus.MISSED
+            currentCall.isIncoming && currentCall.status == CallStatus.INCOMING ->
+                CallSessionStatus.DECLINED
+            else -> CallSessionStatus.ENDED
+        }
+        val connectedElapsedSec = ctxSnapshot?.connectedAtEpochMs?.let { connectedAt ->
+            ((System.currentTimeMillis() - connectedAt) / 1_000L).toInt().coerceAtLeast(0)
+        } ?: 0
+        val finalDurationSec = if (terminalStatus == CallSessionStatus.ENDED && currentCall != null) {
+            maxOf(currentCall.durationSeconds, connectedElapsedSec)
+        } else {
+            0
+        }
+        if (ctxSnapshot?.isIncoming == true) {
+            appContext?.let { ctx ->
+                CampusSystemNotificationCenter.cancelIncomingCallNotification(ctx, ctxSnapshot.callerId)
+            }
+        }
+        ringtoneManager?.stop(restoreAudioMode = true)
         voiceTransformerEngine.stopLoopback()
         telecomCallManager?.endCall()
         callTimerJob?.cancel()
         callTimerJob = null
         callSignalPollJob?.cancel()
         callSignalPollJob = null
+        activeCallSessionId = null
+        activeCallContext = null
+        joiningSessionId = null
+        if (ctxSnapshot != null) {
+            recordTerminalCallLog(ctxSnapshot, terminalStatus, finalDurationSec)
+        }
         viewModelScope.launch {
             if (remoteNotify && !sessionId.isNullOrBlank()) {
-                callSignalingRepository.updateStatus(sessionId, CallSessionStatus.ENDED)
+                callSignalingRepository.updateStatus(sessionId, terminalStatus)
             }
             if (!sessionId.isNullOrBlank() && callMediaProvider.isConfigured) {
                 callMediaProvider.leaveCall(sessionId)
             }
         }
-        activeCallSessionId = null
         _uiState.update {
             it.copy(
                 callState = null,

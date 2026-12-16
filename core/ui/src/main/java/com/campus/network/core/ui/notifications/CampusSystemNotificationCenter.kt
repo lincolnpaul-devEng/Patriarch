@@ -327,6 +327,15 @@ object CampusSystemNotificationCenter {
         }
     }
 
+    fun cancelIncomingCallNotification(context: Context, peerId: String) {
+        val cleanPeer = peerId.trim()
+        if (cleanPeer.isBlank()) return
+        val notificationId = 2001 + (cleanPeer.hashCode().let { if (it < 0) -it else it } % 900)
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(notificationId)
+        }
+    }
+
     fun getActiveUserId(context: Context): String? {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_ACTIVE_USER_ID, null)
