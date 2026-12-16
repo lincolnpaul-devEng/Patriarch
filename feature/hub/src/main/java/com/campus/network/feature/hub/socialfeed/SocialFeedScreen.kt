@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -90,6 +91,7 @@ import kotlinx.coroutines.launch
 fun SocialFeedScreen(
     viewModel: SocialFeedViewModel,
     isActivePage: Boolean,
+    onNavigateHome: () -> Unit = {},
     onNavigateToNotifications: () -> Unit,
     onNavigateToProfile: () -> Unit,
     onNavigateToDirectChat: (peerId: String, peerName: String) -> Unit,
@@ -397,6 +399,7 @@ fun SocialFeedScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(start = 10.dp, end = 10.dp, bottom = 18.dp)
         ) {
             Row(
@@ -411,12 +414,9 @@ fun SocialFeedScreen(
                         .background(palette.accent)
                         .semantics {
                             role = Role.Button
-                            contentDescription = "Scroll feed to top"
+                            contentDescription = "Back to Home"
                         }
-                        .clickable {
-                            viewModel.onHomeTap()
-                            coroutineScope.launch { listState.animateScrollToItem(0) }
-                        },
+                        .clickable { onNavigateHome() },
                     contentAlignment = Alignment.Center
                 ) {
                     FeedHomeIcon(
@@ -488,6 +488,7 @@ fun SocialFeedScreen(
             exit = fadeOut() + scaleOut(targetScale = 0.92f),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
                 .padding(bottom = 94.dp)
         ) {
             Surface(

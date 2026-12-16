@@ -125,6 +125,7 @@ fun MainSwipeablePagerScreen(
     }
     val isInActiveCall = messagesUiState.currentScreen == MessagesScreenMode.AUDIO_CALL ||
         messagesUiState.currentScreen == MessagesScreenMode.VIDEO_CALL
+    val shouldHideBottomNavDock = isInActiveCall || pagerState.currentPage == 1
     val isPagerSwipeEnabled = !isInNestedSubScreen && !isInActiveCall
 
     fun navigateToTab(targetPage: Int) {
@@ -176,7 +177,7 @@ fun MainSwipeablePagerScreen(
     )
 
     val view = LocalView.current
-    DisposableEffect(view, isDarkMode) {
+    DisposableEffect(view, isDarkMode, pagerState.currentPage) {
         var ctx: Context = view.context
         while (ctx is ContextWrapper && ctx !is Activity) {
             ctx = ctx.baseContext
@@ -185,7 +186,7 @@ fun MainSwipeablePagerScreen(
         val controller = window?.let { WindowCompat.getInsetsController(it, view) }
         val previousLightNav = controller?.isAppearanceLightNavigationBars
         val previousLightStatus = controller?.isAppearanceLightStatusBars
-        controller?.isAppearanceLightNavigationBars = false
+        controller?.isAppearanceLightNavigationBars = if (pagerState.currentPage == 1) !isDarkMode else false
         controller?.isAppearanceLightStatusBars = !isDarkMode
         onDispose {
             if (controller != null && previousLightNav != null) {
@@ -204,7 +205,13 @@ fun MainSwipeablePagerScreen(
                 .weight(1f)
                 .fillMaxWidth()
                 .clipToBounds()
-                .consumeWindowInsets(WindowInsets.navigationBars),
+                .then(
+                    if (!shouldHideBottomNavDock) {
+                        Modifier.consumeWindowInsets(WindowInsets.navigationBars)
+                    } else {
+                        Modifier
+                    }
+                ),
             userScrollEnabled = isPagerSwipeEnabled,
             pageSpacing = 0.dp,
             beyondViewportPageCount = 0,
@@ -261,6 +268,9 @@ fun MainSwipeablePagerScreen(
                     SocialFeedScreen(
                         viewModel = socialFeedViewModel,
                         isActivePage = pagerState.currentPage == 1,
+                        onNavigateHome = {
+                            navigateToTab(0)
+                        },
                         onNavigateToNotifications = {
                             navController.navigate(Screen.Notifications.route) {
                                 launchSingleTop = true
@@ -406,8 +416,8 @@ fun MainSwipeablePagerScreen(
         }
     }
 
-        // Accessible single-tap + keyboard/switch focusable 5-tab navigation dock (hidden during full-screen calls)
-        if (!isInActiveCall) {
+        // Accessible single-tap + keyboard/switch focusable 5-tab navigation dock (hidden during Feeds and full-screen calls)
+        if (!shouldHideBottomNavDock) {
         Surface(
             color = navBarBg,
             modifier = Modifier.fillMaxWidth()
