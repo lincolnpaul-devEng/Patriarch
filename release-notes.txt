@@ -1,3 +1,4 @@
+- Loaded peer profile photos across Audio and Video call screens (with exact-ID hydration and camera-off/PiP fallbacks).
 - Fixed native ToneGenerator double-release crash (SIGABRT) during audio and video calls.
 - Fixed SQL constraint rejections on outgoing call invites and added automatic JWT refresh before retry.
 - Fixed Stream Video server-prepared call join ordering with clean retry handling.

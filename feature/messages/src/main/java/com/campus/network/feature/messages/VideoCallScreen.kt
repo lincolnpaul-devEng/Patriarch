@@ -94,6 +94,7 @@ import com.campus.network.core.ui.accessibility.accessibleHeading
 import com.campus.network.core.ui.accessibility.accessibleLiveRegion
 import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
+import com.campus.network.core.ui.components.CampusStudentAvatar
 import com.campus.network.core.ui.theme.AlertRed
 import com.campus.network.core.ui.theme.BrandBlueMid
 import com.campus.network.core.ui.theme.BrandBluePrimary
@@ -197,16 +198,45 @@ fun VideoCallScreen(
                         .background(Color(0xFF0F172A)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = if (callState.status == CallStatus.CONNECTING) "Connecting video…" else "",
-                        color = Color(0x99FFFFFF),
-                        fontSize = 14.sp
-                    )
+                    if (callState.status == CallStatus.CONNECTING) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(110.dp)
+                                    .clip(CircleShape)
+                                    .background(Brush.linearGradient(listOf(BrandBluePrimary, BrandBlueMid)))
+                                    .border(2.dp, Color(0x66FFFFFF), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CampusStudentAvatar(
+                                    avatarUrl = callState.peerAvatarUrl,
+                                    fullName = callState.peerName,
+                                    backgroundColor = Color.Transparent,
+                                    initialsColor = TextWhite,
+                                    fontSize = 40.sp,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            Text(
+                                text = "Connecting video…",
+                                color = Color(0xCCFFFFFF),
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
                 }
             }
         } else {
             if (useStreamMedia) {
-                StreamRemoteParticipantVideo(modifier = Modifier.fillMaxSize())
+                StreamRemoteParticipantVideo(
+                    peerName = callState.peerName,
+                    peerAvatarUrl = callState.peerAvatarUrl,
+                    isPip = false,
+                    modifier = Modifier.fillMaxSize()
+                )
             } else {
                 RemoteParticipantSurface(
                     callState = callState,
@@ -251,7 +281,12 @@ fun VideoCallScreen(
                     if (isLocalFullscreen) {
                         // Remote is in PiP
                         if (useStreamMedia) {
-                            StreamRemoteParticipantVideo(modifier = Modifier.fillMaxSize())
+                            StreamRemoteParticipantVideo(
+                                peerName = callState.peerName,
+                                peerAvatarUrl = callState.peerAvatarUrl,
+                                isPip = true,
+                                modifier = Modifier.fillMaxSize()
+                            )
                         } else {
                             RemoteParticipantSurface(
                                 callState = callState,
@@ -328,7 +363,7 @@ fun VideoCallScreen(
             }
         }
 
-        // 4. Top Center: Peer Name + Call Status / Duration
+        // 4. Top Center: Peer Avatar (pre-connect) + Peer Name + Call Status / Duration
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -336,6 +371,26 @@ fun VideoCallScreen(
                 .padding(top = 16.dp, start = 68.dp, end = 68.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            if (callState.status != CallStatus.CONNECTED) {
+                Box(
+                    modifier = Modifier
+                        .size(60.dp)
+                        .clip(CircleShape)
+                        .background(Brush.linearGradient(listOf(BrandBluePrimary, BrandBlueMid)))
+                        .border(2.dp, Color(0x80FFFFFF), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CampusStudentAvatar(
+                        avatarUrl = callState.peerAvatarUrl,
+                        fullName = callState.peerName,
+                        backgroundColor = Color.Transparent,
+                        initialsColor = TextWhite,
+                        fontSize = 22.sp,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
             Text(
                 text = callState.peerName.ifBlank { "Campus Peer" },
                 fontSize = 19.sp,
@@ -827,21 +882,14 @@ private fun RemoteParticipantSurface(
                     .border(2.dp, Color(0x66FFFFFF), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                if (callState.peerInitials.isNotBlank()) {
-                    Text(
-                        text = callState.peerInitials,
-                        fontSize = if (isPip) 18.sp else 40.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = TextWhite
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Default.Person,
-                        contentDescription = callState.peerName,
-                        tint = TextWhite,
-                        modifier = Modifier.size(if (isPip) 24.dp else 60.dp)
-                    )
-                }
+                CampusStudentAvatar(
+                    avatarUrl = callState.peerAvatarUrl,
+                    fullName = callState.peerName,
+                    backgroundColor = Color.Transparent,
+                    initialsColor = TextWhite,
+                    fontSize = if (isPip) 18.sp else 40.sp,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
 
             if (!isPip) {

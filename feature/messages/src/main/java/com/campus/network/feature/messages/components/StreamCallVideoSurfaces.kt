@@ -1,18 +1,33 @@
 package com.campus.network.feature.messages.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.campus.network.core.network.call.CallMediaProviderRegistry
 import com.campus.network.core.network.call.StreamVideoCallMediaProvider
+import com.campus.network.core.ui.components.CampusStudentAvatar
+import com.campus.network.core.ui.theme.BrandBlueMid
+import com.campus.network.core.ui.theme.BrandBluePrimary
+import com.campus.network.core.ui.theme.TextWhite
 import io.getstream.video.android.compose.theme.VideoTheme
 import io.getstream.video.android.compose.ui.components.video.VideoRenderer
 import io.getstream.video.android.core.Call
@@ -28,19 +43,80 @@ fun rememberActiveStreamCall(): Call? {
     }
 }
 
+@Composable
+private fun PeerVideoAvatarFallback(
+    peerName: String,
+    peerAvatarUrl: String?,
+    statusText: String,
+    isPip: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier.background(
+            Brush.radialGradient(
+                colors = listOf(
+                    Color(0xFF1E2D44),
+                    Color(0xFF0F172A),
+                    Color(0xFF030712)
+                )
+            )
+        ),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(if (isPip) 6.dp else 24.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(if (isPip) 48.dp else 110.dp)
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(listOf(BrandBluePrimary, BrandBlueMid)))
+                    .border(2.dp, Color(0x66FFFFFF), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                CampusStudentAvatar(
+                    avatarUrl = peerAvatarUrl,
+                    fullName = peerName,
+                    backgroundColor = Color.Transparent,
+                    initialsColor = TextWhite,
+                    fontSize = if (isPip) 18.sp else 40.sp,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            if (!isPip) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = statusText,
+                    color = Color(0xCCFFFFFF),
+                    fontSize = 13.sp
+                )
+            }
+        }
+    }
+}
+
 /**
  * Renders Stream Video tracks inside Campus custom call chrome.
  * Local CameraX preview must be unbound while this is active (camera exclusive).
  */
 @Composable
 fun StreamRemoteParticipantVideo(
+    peerName: String = "",
+    peerAvatarUrl: String? = null,
+    isPip: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val call = rememberActiveStreamCall()
     if (call == null) {
-        Box(modifier = modifier.background(Color(0xFF0F172A)), contentAlignment = Alignment.Center) {
-            Text("Connecting peer video…", color = Color(0x99FFFFFF), fontSize = 13.sp)
-        }
+        PeerVideoAvatarFallback(
+            peerName = peerName,
+            peerAvatarUrl = peerAvatarUrl,
+            statusText = "Connecting peer video…",
+            isPip = isPip,
+            modifier = modifier
+        )
         return
     }
     val participants by call.state.participants.collectAsStateWithLifecycle()
@@ -48,9 +124,13 @@ fun StreamRemoteParticipantVideo(
     val remote = participants.firstOrNull { it.sessionId != me?.sessionId }
     VideoTheme {
         if (remote == null) {
-            Box(modifier = modifier.background(Color(0xFF0F172A)), contentAlignment = Alignment.Center) {
-                Text("Waiting for peer…", color = Color(0x99FFFFFF), fontSize = 13.sp)
-            }
+            PeerVideoAvatarFallback(
+                peerName = peerName,
+                peerAvatarUrl = peerAvatarUrl,
+                statusText = "Waiting for peer…",
+                isPip = isPip,
+                modifier = modifier
+            )
         } else {
             val remoteVideo by remote.video.collectAsStateWithLifecycle()
             val videoTrack = remoteVideo
@@ -61,9 +141,13 @@ fun StreamRemoteParticipantVideo(
                     video = videoTrack
                 )
             } else {
-                Box(modifier = modifier.background(Color(0xFF0F172A)), contentAlignment = Alignment.Center) {
-                    Text("Peer camera off", color = Color(0x99FFFFFF), fontSize = 13.sp)
-                }
+                PeerVideoAvatarFallback(
+                    peerName = peerName,
+                    peerAvatarUrl = peerAvatarUrl,
+                    statusText = "Peer camera off",
+                    isPip = isPip,
+                    modifier = modifier
+                )
             }
         }
     }

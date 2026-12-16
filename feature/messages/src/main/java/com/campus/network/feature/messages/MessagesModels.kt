@@ -131,9 +131,11 @@ enum class CallStatus(val label: String) {
 }
 
 data class CallUiState(
+    val peerUserId: String = "",
     val peerName: String,
     val peerHandle: String,
     val peerInitials: String,
+    val peerAvatarUrl: String? = null,
     val callType: CallType,
     val status: CallStatus = CallStatus.CALLING,
     val durationSeconds: Int = 0,

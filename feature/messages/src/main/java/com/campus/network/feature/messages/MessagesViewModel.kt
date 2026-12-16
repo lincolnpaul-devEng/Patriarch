@@ -3015,6 +3015,57 @@ class MessagesViewModel(
         }
     }
 
+    private fun String?.validCallAvatarUrl(): String? {
+        val clean = this?.trim().orEmpty()
+        if (clean.isEmpty() || clean.startsWith("avatar_", ignoreCase = true)) return null
+        val isSupportedUri = clean.startsWith("https://", ignoreCase = true) ||
+            clean.startsWith("http://", ignoreCase = true) ||
+            clean.startsWith("content://", ignoreCase = true) ||
+            clean.startsWith("file://", ignoreCase = true)
+        return clean.takeIf { isSupportedUri }
+    }
+
+    private fun exactPeerAvatarFor(peerId: String): String? {
+        val cleanId = peerId.trim()
+        if (cleanId.isBlank()) return null
+        val lower = cleanId.lowercase()
+        remoteProfileAvatars[lower].validCallAvatarUrl()?.let { return it }
+        studentProfileRepository.findKnownProfile(cleanId)?.avatarUrl.validCallAvatarUrl()?.let { return it }
+        return studentProfileRepository.knownProfiles.value.entries
+            .firstOrNull { entry ->
+                val p = entry.value
+                entry.key.equals(lower, ignoreCase = true) ||
+                    p.stableUserId().equals(cleanId, ignoreCase = true) ||
+                    p.studentId.equals(cleanId, ignoreCase = true) ||
+                    p.universityEmail.equals(cleanId, ignoreCase = true)
+            }
+            ?.value
+            ?.avatarUrl
+            .validCallAvatarUrl()
+    }
+
+    private fun hydrateCallPeerAvatarIfMissing(peerId: String, currentAvatarUrl: String?) {
+        val cleanPeerId = peerId.trim()
+        if (cleanPeerId.isBlank() || !currentAvatarUrl.isNullOrBlank()) return
+        val expectedGen = sessionGeneration.get()
+        viewModelScope.launch {
+            val resolved = runCatching {
+                profileNameResolver.resolveByExactUserIds(listOf(cleanPeerId))[cleanPeerId.lowercase()]
+            }.getOrNull() ?: return@launch
+            val freshAvatar = resolved.avatarUrl.validCallAvatarUrl() ?: return@launch
+            if (sessionGeneration.get() != expectedGen) return@launch
+            remoteProfileAvatars[cleanPeerId.lowercase()] = freshAvatar
+            _uiState.update { state ->
+                val currentCall = state.callState
+                if (currentCall != null && currentCall.peerUserId.equals(cleanPeerId, ignoreCase = true)) {
+                    state.copy(callState = currentCall.copy(peerAvatarUrl = freshAvatar))
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
     private fun startCall(thread: ConversationThread, type: CallType) {
         lastAttemptedCallThread = thread
         val callerId = resolveCurrentUserId()
@@ -3024,14 +3075,18 @@ class MessagesViewModel(
         }
         // Prefer peer's stable id from thread.id when it is a dm_* channel or raw user id.
         val calleeId = resolveCalleeId(thread)
+        val initialAvatarUrl = thread.avatarUrl.validCallAvatarUrl()
+            ?: exactPeerAvatarFor(calleeId)
         if (calleeId.isBlank() || calleeId.equals(callerId, ignoreCase = true)) {
             Log.w(TAG, "Cannot resolve callee id for thread=${thread.id}")
             _uiState.update { state ->
                 state.copy(
                     callState = CallUiState(
+                        peerUserId = thread.peerUserId,
                         peerName = thread.peerName,
                         peerHandle = thread.peerHandle,
                         peerInitials = thread.avatarInitials,
+                        peerAvatarUrl = initialAvatarUrl,
                         callType = type,
                         status = CallStatus.FAILED,
                         connectionState = "Cannot place call — peer identity missing",
@@ -3055,9 +3110,11 @@ class MessagesViewModel(
 
         val mediaReady = callMediaProvider.isConfigured
         val newCallState = CallUiState(
+            peerUserId = calleeId,
             peerName = thread.peerName,
             peerHandle = thread.peerHandle,
             peerInitials = thread.avatarInitials,
+            peerAvatarUrl = initialAvatarUrl,
             callType = type,
             status = CallStatus.CALLING,
             durationSeconds = 0,
@@ -3079,6 +3136,7 @@ class MessagesViewModel(
         _uiState.update {
             it.copy(callState = newCallState, currentScreen = nextMode)
         }
+        hydrateCallPeerAvatarIfMissing(calleeId, initialAvatarUrl)
 
         ringtoneManager?.startOutgoingRingback()
         if (!callMediaProvider.isConfigured) {
@@ -3202,11 +3260,15 @@ class MessagesViewModel(
 
         val safePeerName = sanitizeUserFacingName(peerName)
         val initials = computeNameInitials(safePeerName)
+        val resolvedPeerAvatar = peerAvatarUrl.validCallAvatarUrl()
+            ?: exactPeerAvatarFor(peerId)
         val mediaReady = callMediaProvider.isConfigured
         val callState = CallUiState(
+            peerUserId = peerId,
             peerName = safePeerName,
             peerHandle = "",
             peerInitials = initials,
+            peerAvatarUrl = resolvedPeerAvatar,
             callType = if (isVideo) CallType.VIDEO else CallType.AUDIO,
             status = CallStatus.INCOMING,
             isIncoming = true,
@@ -3229,7 +3291,7 @@ class MessagesViewModel(
                     peerUserId = peerId,
                     peerHandle = "",
                     avatarInitials = initials,
-                    avatarUrl = peerAvatarUrl,
+                    avatarUrl = resolvedPeerAvatar,
                     lastMessage = "Incoming call",
                     lastTimestamp = "Now",
                     isPeerProfileLoading = safePeerName.isBlank(),
@@ -3237,6 +3299,7 @@ class MessagesViewModel(
                 )
             )
         }
+        hydrateCallPeerAvatarIfMissing(peerId, resolvedPeerAvatar)
         ringtoneManager?.startIncomingRingtone()
         appContext?.let { ctx ->
             CampusSystemNotificationCenter.showIncomingCallNotification(
@@ -3246,7 +3309,7 @@ class MessagesViewModel(
                 callerRoleOrHandle = "Campus call",
                 isVideoCall = isVideo,
                 callSessionId = sessionId,
-                callerAvatarUrl = peerAvatarUrl
+                callerAvatarUrl = resolvedPeerAvatar
             )
         }
     }

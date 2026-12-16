@@ -87,6 +87,7 @@ import com.campus.network.core.ui.accessibility.accessibleHeading
 import com.campus.network.core.ui.accessibility.accessibleLiveRegion
 import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
+import com.campus.network.core.ui.components.CampusStudentAvatar
 import com.campus.network.core.ui.theme.AlertRed
 import com.campus.network.core.ui.theme.BrandBlueAction
 import com.campus.network.core.ui.theme.BrandBlueMid
@@ -357,6 +358,30 @@ fun AudioCallScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        Brush.linearGradient(
+                                            listOf(
+                                                Color(0xFF1E2D44),
+                                                Color(0xFF131D2E)
+                                            )
+                                        )
+                                    )
+                                    .border(1.5.dp, Color(0x3338BDF8), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CampusStudentAvatar(
+                                    avatarUrl = callState.peerAvatarUrl,
+                                    fullName = callState.peerName,
+                                    backgroundColor = Color.Transparent,
+                                    initialsColor = TextWhite,
+                                    fontSize = 22.sp,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                             Text(
                                 text = "Let's try that again",
                                 fontSize = 17.sp,
@@ -427,21 +452,14 @@ fun AudioCallScreen(
                             .border(3.dp, Color(0x3338BDF8), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (callState.peerInitials.isNotBlank()) {
-                            Text(
-                                text = callState.peerInitials,
-                                fontSize = 68.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = TextWhite
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.Person,
-                                contentDescription = callState.peerName,
-                                tint = Color(0xFF94A3B8),
-                                modifier = Modifier.size(110.dp)
-                            )
-                        }
+                        CampusStudentAvatar(
+                            avatarUrl = callState.peerAvatarUrl,
+                            fullName = callState.peerName,
+                            backgroundColor = Color.Transparent,
+                            initialsColor = TextWhite,
+                            fontSize = 68.sp,
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
                 }
             }
