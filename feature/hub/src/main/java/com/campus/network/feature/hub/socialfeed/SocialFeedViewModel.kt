@@ -13,6 +13,7 @@ import com.campus.network.core.data.FeedReply
 import com.campus.network.core.data.SocialFeedRepository
 import com.campus.network.core.data.StudentProfileRepository
 import com.campus.network.core.data.filterFeedPosts
+import com.campus.network.core.data.hasFeedComposerContent
 import com.campus.network.core.data.sanitizeFeedHandle
 import com.campus.network.core.model.StudentProfile
 import com.campus.network.core.model.isRealProfileDisplayName
@@ -360,11 +361,15 @@ class SocialFeedViewModel(
     fun submitReplyOrQuote(
         text: String,
         imageUri: Uri? = null,
+        gifUrl: String? = null,
+        audioUri: Uri? = null,
+        audioDurationSec: Int? = null,
         musicTag: String? = null
     ) {
         val target = _uiState.value.composerTarget ?: return
         val cleanText = text.trim()
-        if (cleanText.isBlank() && imageUri == null) return
+        val cleanGif = gifUrl?.trim()?.takeIf { it.isNotBlank() }
+        if (!hasFeedComposerContent(cleanText, imageUri != null, cleanGif, audioUri != null)) return
 
         val state = _uiState.value
         if (state.currentUserId.isBlank() || state.isSubmitting) return
@@ -387,6 +392,21 @@ class SocialFeedViewModel(
                 return@launch
             }
 
+            val uploadedAudioUrl = if (audioUri != null && appContext != null) {
+                cloudinaryUploader.uploadAudioFromUri(
+                    context = appContext,
+                    uri = audioUri,
+                    category = "feed_audio"
+                ).getOrNull()
+            } else {
+                null
+            }
+            if (audioUri != null && uploadedAudioUrl.isNullOrBlank()) {
+                _uiState.update { it.copy(isSubmitting = false) }
+                showToast("Could not upload audio")
+                return@launch
+            }
+
             if (target.kind == FeedComposerKind.REPLY) {
                 val replyId = "reply_${UUID.randomUUID()}"
                 feedRepository.addReply(
@@ -396,7 +416,10 @@ class SocialFeedViewModel(
                     authorName = state.currentUserName,
                     authorAvatarUrl = state.currentUserAvatarUrl,
                     body = cleanText,
-                    imageUrl = uploadedImageUrl
+                    imageUrl = uploadedImageUrl,
+                    gifUrl = cleanGif,
+                    audioUrl = uploadedAudioUrl,
+                    audioDurationSec = if (uploadedAudioUrl != null) audioDurationSec else null
                 ).onSuccess { updatedReplyCount ->
                     if (sessionGeneration.get() != expectedGen) return@onSuccess
                     patchPostInState(target.post.id) { it.copy(replyCount = updatedReplyCount) }
@@ -423,6 +446,9 @@ class SocialFeedViewModel(
                     authorAvatarUrl = state.currentUserAvatarUrl,
                     body = cleanText,
                     imageUrl = uploadedImageUrl,
+                    gifUrl = cleanGif,
+                    audioUrl = uploadedAudioUrl,
+                    audioDurationSec = if (uploadedAudioUrl != null) audioDurationSec else null,
                     musicTag = musicTag,
                     audience = FeedAudience.EVERYONE,
                     quotedPost = target.post
@@ -457,11 +483,15 @@ class SocialFeedViewModel(
     fun submitNewPost(
         text: String,
         imageUri: Uri? = null,
+        gifUrl: String? = null,
+        audioUri: Uri? = null,
+        audioDurationSec: Int? = null,
         musicTag: String? = null,
         audience: FeedAudience = FeedAudience.EVERYONE
     ) {
         val cleanText = text.trim()
-        if (cleanText.isBlank() && imageUri == null) return
+        val cleanGif = gifUrl?.trim()?.takeIf { it.isNotBlank() }
+        if (!hasFeedComposerContent(cleanText, imageUri != null, cleanGif, audioUri != null)) return
         val state = _uiState.value
         if (state.currentUserId.isBlank() || state.isSubmitting) return
 
@@ -483,6 +513,21 @@ class SocialFeedViewModel(
                 return@launch
             }
 
+            val uploadedAudioUrl = if (audioUri != null && appContext != null) {
+                cloudinaryUploader.uploadAudioFromUri(
+                    context = appContext,
+                    uri = audioUri,
+                    category = "feed_audio"
+                ).getOrNull()
+            } else {
+                null
+            }
+            if (audioUri != null && uploadedAudioUrl.isNullOrBlank()) {
+                _uiState.update { it.copy(isSubmitting = false) }
+                showToast("Could not upload audio")
+                return@launch
+            }
+
             val postId = "post_${UUID.randomUUID()}"
             feedRepository.createPost(
                 postId = postId,
@@ -492,6 +537,9 @@ class SocialFeedViewModel(
                 authorAvatarUrl = state.currentUserAvatarUrl,
                 body = cleanText,
                 imageUrl = uploadedImageUrl,
+                gifUrl = cleanGif,
+                audioUrl = uploadedAudioUrl,
+                audioDurationSec = if (uploadedAudioUrl != null) audioDurationSec else null,
                 musicTag = musicTag,
                 audience = audience
             ).onSuccess { createdPost ->

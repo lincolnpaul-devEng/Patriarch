@@ -75,6 +75,49 @@ class CloudinaryUploader {
         category: String = "other"
     ): Result<String> = uploadDetailedBytes(bytes, fileName, mimeType, category).map { it.url }
 
+    /**
+     * Uploads an audio clip or voice note and returns the Cloudinary secure URL.
+     */
+    suspend fun uploadAudioFromUri(
+        context: Context,
+        uri: Uri,
+        category: String = "feed_audio"
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val uploadData = runCatching {
+            val contentResolver = context.contentResolver
+            val inputStream = contentResolver.openInputStream(uri)
+                ?: throw IllegalArgumentException("Could not open audio stream from uri: $uri")
+            val bytes = inputStream.use { it.readBytes() }
+            val rawMime = contentResolver.getType(uri)?.trim()?.lowercase().orEmpty()
+            val mimeType = if (rawMime.isBlank() || rawMime == "application/octet-stream") {
+                "audio/mp4"
+            } else {
+                rawMime
+            }
+            val extension = when {
+                mimeType.contains("mpeg") || mimeType.contains("mp3") -> "mp3"
+                mimeType.contains("wav") -> "wav"
+                mimeType.contains("ogg") -> "ogg"
+                mimeType.contains("aac") -> "aac"
+                mimeType.contains("3gpp") -> "3gp"
+                mimeType.contains("webm") -> "webm"
+                else -> "m4a"
+            }
+            Triple(bytes, mimeType, extension)
+        }
+        uploadData.fold(
+            onSuccess = { (bytes, mimeType, extension) ->
+                uploadDetailedAudioBytes(
+                    bytes = bytes,
+                    fileName = "feed_audio_${System.currentTimeMillis()}.$extension",
+                    mimeType = mimeType,
+                    category = category
+                ).map { it.url }
+            },
+            onFailure = { Result.failure(it) }
+        )
+    }
+
     suspend fun uploadDetailedBytes(
         bytes: ByteArray,
         fileName: String = "image_${System.currentTimeMillis()}.jpg",
@@ -86,49 +129,88 @@ class CloudinaryUploader {
             require(mimeType in listOf("image/jpeg", "image/png", "image/webp", "image/gif")) {
                 "Unsupported image type"
             }
-            val signature = requestUploadSignature()
-
-            val requestBody = MultipartBody.Builder()
-                .setType(okhttp3.MultipartBody.FORM)
-                .addFormDataPart("api_key", signature.apiKey)
-                .addFormDataPart("timestamp", signature.timestamp)
-                .addFormDataPart("folder", signature.folder)
-                .addFormDataPart("signature", signature.signature)
-                .addFormDataPart("file", fileName, bytes.toRequestBody(mimeType.toMediaTypeOrNull()))
-                .build()
-
-            val request = Request.Builder()
-                .url("https://api.cloudinary.com/v1_1/${signature.cloudName}/image/upload")
-                .post(requestBody)
-                .build()
-
-            val uploaded = client.newCall(request).execute().use { response ->
-                val responseBody = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val errorMsg = runCatching {
-                        JSONObject(responseBody).optJSONObject("error")?.optString("message")
-                    }.getOrNull()?.takeIf(String::isNotBlank) ?: "HTTP ${response.code}: $responseBody"
-                    throw IllegalStateException("Cloudinary upload failed: $errorMsg")
-                }
-                val json = JSONObject(responseBody)
-                val url = json.optString("secure_url").takeIf { it.isNotBlank() }
-                    ?: json.optString("url").takeIf { it.isNotBlank() }
-                    ?: throw IllegalStateException("Cloudinary response missing secure_url")
-                CloudinaryUploadResult(
-                    url = url,
-                    bytes = json.optLong("bytes").takeIf { it > 0L } ?: bytes.size.toLong(),
-                    publicId = json.optString("public_id").takeIf { it.isNotBlank() }
-                )
-            }
-
-            registerMediaAsset(
-                url = uploaded.url,
-                bytes = uploaded.bytes,
-                category = category,
-                publicId = uploaded.publicId
+            performSignedUpload(
+                resourceType = "image",
+                fileName = fileName,
+                mimeType = mimeType,
+                bytes = bytes,
+                category = category
             )
-            uploaded
         }
+    }
+
+    suspend fun uploadDetailedAudioBytes(
+        bytes: ByteArray,
+        fileName: String = "feed_audio_${System.currentTimeMillis()}.m4a",
+        mimeType: String = "audio/mp4",
+        category: String = "feed_audio"
+    ): Result<CloudinaryUploadResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(bytes.size <= 15 * 1024 * 1024) { "Audio exceeds 15 MB" }
+            val normalized = mimeType.trim().lowercase().let {
+                if (it.isBlank() || it == "application/octet-stream") "audio/mp4" else it
+            }
+            require(normalized in SUPPORTED_AUDIO_MIME_TYPES) {
+                "Unsupported audio type: $normalized"
+            }
+            performSignedUpload(
+                resourceType = "video",
+                fileName = fileName,
+                mimeType = normalized,
+                bytes = bytes,
+                category = category
+            )
+        }
+    }
+
+    private suspend fun performSignedUpload(
+        resourceType: String,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray,
+        category: String
+    ): CloudinaryUploadResult {
+        val signature = requestUploadSignature()
+        val requestBody = MultipartBody.Builder()
+            .setType(okhttp3.MultipartBody.FORM)
+            .addFormDataPart("api_key", signature.apiKey)
+            .addFormDataPart("timestamp", signature.timestamp)
+            .addFormDataPart("folder", signature.folder)
+            .addFormDataPart("signature", signature.signature)
+            .addFormDataPart("file", fileName, bytes.toRequestBody(mimeType.toMediaTypeOrNull()))
+            .build()
+
+        val request = Request.Builder()
+            .url("https://api.cloudinary.com/v1_1/${signature.cloudName}/$resourceType/upload")
+            .post(requestBody)
+            .build()
+
+        val uploaded = client.newCall(request).execute().use { response ->
+            val responseBody = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val errorMsg = runCatching {
+                    JSONObject(responseBody).optJSONObject("error")?.optString("message")
+                }.getOrNull()?.takeIf(String::isNotBlank) ?: "HTTP ${response.code}: $responseBody"
+                throw IllegalStateException("Cloudinary upload failed: $errorMsg")
+            }
+            val json = JSONObject(responseBody)
+            val url = json.optString("secure_url").takeIf { it.isNotBlank() }
+                ?: json.optString("url").takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("Cloudinary response missing secure_url")
+            CloudinaryUploadResult(
+                url = url,
+                bytes = json.optLong("bytes").takeIf { it > 0L } ?: bytes.size.toLong(),
+                publicId = json.optString("public_id").takeIf { it.isNotBlank() }
+            )
+        }
+
+        registerMediaAsset(
+            url = uploaded.url,
+            bytes = uploaded.bytes,
+            category = category,
+            publicId = uploaded.publicId
+        )
+        return uploaded
     }
 
     private fun registerMediaAsset(
@@ -203,5 +285,19 @@ class CloudinaryUploader {
 
     companion object {
         private const val TAG = "CloudinaryUploader"
+        private val SUPPORTED_AUDIO_MIME_TYPES = setOf(
+            "audio/mp4",
+            "audio/mp4a-latm",
+            "audio/m4a",
+            "audio/x-m4a",
+            "audio/mpeg",
+            "audio/mp3",
+            "audio/aac",
+            "audio/ogg",
+            "audio/wav",
+            "audio/x-wav",
+            "audio/3gpp",
+            "audio/webm"
+        )
     }
 }

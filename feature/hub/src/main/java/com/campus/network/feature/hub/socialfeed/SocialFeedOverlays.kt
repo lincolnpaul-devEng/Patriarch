@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -54,9 +55,11 @@ import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.SentimentSatisfiedAlt
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -102,13 +105,24 @@ import com.campus.network.core.data.FeedPost
 import com.campus.network.core.data.FeedReply
 import com.campus.network.core.data.filterFeedPosts
 import com.campus.network.core.data.formatFeedRelativeTime
+import com.campus.network.core.data.hasFeedComposerContent
 import com.campus.network.core.ui.components.CampusStudentAvatar
+import com.campus.network.core.ui.components.EmojiDrawerTab
 import com.campus.network.core.ui.components.HomescreenBackground
+import com.campus.network.core.ui.components.HybridEmojiReactionDrawer
+
+private enum class FeedComposerTray {
+    NONE,
+    EMOJI,
+    GIF,
+    AUDIO
+}
 
 @Composable
 internal fun SocialFeedOverlaysHost(
     uiState: SocialFeedUiState,
     palette: SocialFeedPalette,
+    audioPlayer: FeedAudioPlaybackController,
     viewModel: SocialFeedViewModel,
     onNavigateToProfile: () -> Unit,
     onMessageCreator: (FeedCreatorProfileSummary) -> Unit
@@ -127,6 +141,7 @@ internal fun SocialFeedOverlaysHost(
             RepostSpotlightMenuOverlay(
                 post = post,
                 palette = palette,
+                audioPlayer = audioPlayer,
                 currentUserAvatarUrl = uiState.currentUserAvatarUrl,
                 currentUserName = uiState.currentUserName,
                 onDismiss = { viewModel.closeRepostMenu() },
@@ -163,14 +178,22 @@ internal fun SocialFeedOverlaysHost(
             ReplyOrQuoteComposerOverlay(
                 target = target,
                 palette = palette,
+                audioPlayer = audioPlayer,
                 replies = uiState.composerReplies,
                 isRepliesLoading = uiState.isRepliesLoading,
                 isSubmitting = uiState.isSubmitting,
                 currentUserAvatarUrl = uiState.currentUserAvatarUrl,
                 currentUserName = uiState.currentUserName,
                 onDismiss = { viewModel.closeComposer() },
-                onSubmit = { body, imageUri, musicTag ->
-                    viewModel.submitReplyOrQuote(body, imageUri, musicTag)
+                onSubmit = { body, imageUri, gifUrl, audioUri, audioDurationSec, musicTag ->
+                    viewModel.submitReplyOrQuote(
+                        text = body,
+                        imageUri = imageUri,
+                        gifUrl = gifUrl,
+                        audioUri = audioUri,
+                        audioDurationSec = audioDurationSec,
+                        musicTag = musicTag
+                    )
                 }
             )
         }
@@ -185,12 +208,21 @@ internal fun SocialFeedOverlaysHost(
         BackHandler { viewModel.closeNewPost() }
         NewPostComposerOverlay(
             palette = palette,
+            audioPlayer = audioPlayer,
             isSubmitting = uiState.isSubmitting,
             currentUserAvatarUrl = uiState.currentUserAvatarUrl,
             currentUserName = uiState.currentUserName,
             onDismiss = { viewModel.closeNewPost() },
-            onSubmit = { body, imageUri, musicTag, audience ->
-                viewModel.submitNewPost(body, imageUri, musicTag, audience)
+            onSubmit = { body, imageUri, gifUrl, audioUri, audioDurationSec, musicTag, audience ->
+                viewModel.submitNewPost(
+                    text = body,
+                    imageUri = imageUri,
+                    gifUrl = gifUrl,
+                    audioUri = audioUri,
+                    audioDurationSec = audioDurationSec,
+                    musicTag = musicTag,
+                    audience = audience
+                )
             }
         )
     }
@@ -260,6 +292,7 @@ internal fun SocialFeedOverlaysHost(
 private fun RepostSpotlightMenuOverlay(
     post: FeedPost,
     palette: SocialFeedPalette,
+    audioPlayer: FeedAudioPlaybackController,
     currentUserAvatarUrl: String?,
     currentUserName: String,
     onDismiss: () -> Unit,
@@ -337,6 +370,7 @@ private fun RepostSpotlightMenuOverlay(
             FeedPostCard(
                 post = post,
                 palette = palette,
+                audioPlayer = audioPlayer,
                 isMine = false,
                 isHighlighted = false,
                 forceRepostHot = true,
@@ -433,17 +467,28 @@ private fun SpotlightActionRow(
 private fun ReplyOrQuoteComposerOverlay(
     target: FeedComposerTarget,
     palette: SocialFeedPalette,
+    audioPlayer: FeedAudioPlaybackController,
     replies: List<FeedReply>,
     isRepliesLoading: Boolean,
     isSubmitting: Boolean,
     currentUserAvatarUrl: String?,
     currentUserName: String,
     onDismiss: () -> Unit,
-    onSubmit: (body: String, imageUri: Uri?, musicTag: String?) -> Unit
+    onSubmit: (
+        body: String,
+        imageUri: Uri?,
+        gifUrl: String?,
+        audioUri: Uri?,
+        audioDurationSec: Int?,
+        musicTag: String?
+    ) -> Unit
 ) {
     var text by remember(target.post.id, target.kind) { mutableStateOf("") }
     var pickedImageUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedGifUrl by remember { mutableStateOf<String?>(null) }
+    var selectedAudio by remember { mutableStateOf<FeedPendingAudio?>(null) }
     var selectedMusicTag by remember { mutableStateOf<String?>(null) }
+    var activeTray by remember { mutableStateOf(FeedComposerTray.NONE) }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -451,8 +496,25 @@ private fun ReplyOrQuoteComposerOverlay(
         if (uri != null) pickedImageUri = uri
     }
 
-    val isReady = (text.trim().isNotEmpty() || pickedImageUri != null) && !isSubmitting
+    val isReady = hasFeedComposerContent(
+        body = text,
+        hasImage = pickedImageUri != null,
+        gifUrl = selectedGifUrl,
+        hasAudio = selectedAudio != null
+    ) && !isSubmitting
     val targetUserLabel = target.post.authorName.ifBlank { target.post.authorHandle }
+
+    fun submitCurrent() {
+        activeTray = FeedComposerTray.NONE
+        onSubmit(
+            text,
+            pickedImageUri,
+            selectedGifUrl,
+            selectedAudio?.uri,
+            selectedAudio?.durationSec,
+            selectedAudio?.label ?: selectedMusicTag
+        )
+    }
 
     HomescreenBackground {
         Column(
@@ -522,7 +584,10 @@ private fun ReplyOrQuoteComposerOverlay(
                             .size(40.dp)
                             .clip(CircleShape)
                             .background(palette.canvasButtonBg)
-                            .clickable { onDismiss() },
+                            .clickable {
+                                audioPlayer.stop()
+                                onDismiss()
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -540,9 +605,7 @@ private fun ReplyOrQuoteComposerOverlay(
                         color = if (isReady) palette.accent else palette.onCanvasPrimary.copy(alpha = 0.14f),
                         modifier = Modifier
                             .height(40.dp)
-                            .clickable(enabled = isReady) {
-                                onSubmit(text, pickedImageUri, selectedMusicTag)
-                            }
+                            .clickable(enabled = isReady) { submitCurrent() }
                     ) {
                         Box(
                             modifier = Modifier.padding(horizontal = 16.dp),
@@ -659,7 +722,7 @@ private fun ReplyOrQuoteComposerOverlay(
                                     Box(modifier = Modifier.fillMaxWidth()) {
                                         if (text.isEmpty()) {
                                             Text(
-                                                text = "Add your thoughts",
+                                                text = "Add a comment with emojis, GIFs, or audio",
                                                 color = palette.cardTextMuted,
                                                 fontSize = 16.sp
                                             )
@@ -669,34 +732,19 @@ private fun ReplyOrQuoteComposerOverlay(
                                 }
                             )
 
-                            if (pickedImageUri != null) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(140.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                ) {
-                                    SubcomposeAsyncImage(
-                                        model = pickedImageUri,
-                                        contentDescription = "Selected attachment",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(6.dp)
-                                            .size(28.dp)
-                                            .clip(CircleShape)
-                                            .background(palette.mediaDismissScrim)
-                                            .clickable { pickedImageUri = null },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(Icons.Default.Close, null, tint = palette.onMediaDismiss, modifier = Modifier.size(16.dp))
-                                    }
+                            FeedComposerAttachmentPreviews(
+                                pickedImageUri = pickedImageUri,
+                                selectedGifUrl = selectedGifUrl,
+                                selectedAudio = selectedAudio,
+                                audioPlayer = audioPlayer,
+                                palette = palette,
+                                onRemoveImage = { pickedImageUri = null },
+                                onRemoveGif = { selectedGifUrl = null },
+                                onRemoveAudio = {
+                                    audioPlayer.stop()
+                                    selectedAudio = null
                                 }
-                            }
+                            )
 
                             if (target.kind == FeedComposerKind.REPLY && (replies.isNotEmpty() || isRepliesLoading)) {
                                 Spacer(modifier = Modifier.height(14.dp))
@@ -716,7 +764,7 @@ private fun ReplyOrQuoteComposerOverlay(
                                 } else {
                                     LazyColumn(
                                         modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         items(replies, key = { it.id }) { reply ->
                                             Row(verticalAlignment = Alignment.Top) {
@@ -729,7 +777,10 @@ private fun ReplyOrQuoteComposerOverlay(
                                                     fontSize = 11.sp
                                                 )
                                                 Spacer(modifier = Modifier.width(8.dp))
-                                                Column(modifier = Modifier.weight(1f)) {
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                                ) {
                                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                                         Text(
                                                             text = reply.authorName.ifBlank { "Student" },
@@ -744,11 +795,66 @@ private fun ReplyOrQuoteComposerOverlay(
                                                             color = palette.cardTextMuted
                                                         )
                                                     }
-                                                    Text(
-                                                        text = reply.body,
-                                                        fontSize = 14.sp,
-                                                        color = palette.cardTextSecondary
-                                                    )
+                                                    if (reply.body.isNotBlank()) {
+                                                        Text(
+                                                            text = reply.body,
+                                                            fontSize = 14.sp,
+                                                            color = palette.cardTextSecondary
+                                                        )
+                                                    }
+                                                    if (!reply.imageUrl.isNullOrBlank()) {
+                                                        SubcomposeAsyncImage(
+                                                            model = reply.imageUrl,
+                                                            contentDescription = "Reply photo",
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .heightIn(min = 100.dp, max = 180.dp)
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                        )
+                                                    }
+                                                    if (!reply.gifUrl.isNullOrBlank()) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .heightIn(min = 100.dp, max = 180.dp)
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .background(palette.mediaPlaceholderBg)
+                                                        ) {
+                                                            SubcomposeAsyncImage(
+                                                                model = reply.gifUrl,
+                                                                contentDescription = "Reply GIF",
+                                                                contentScale = ContentScale.Crop,
+                                                                modifier = Modifier.fillMaxSize()
+                                                            )
+                                                            Surface(
+                                                                shape = RoundedCornerShape(6.dp),
+                                                                color = palette.mediaDismissScrim,
+                                                                modifier = Modifier
+                                                                    .align(Alignment.BottomStart)
+                                                                    .padding(6.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = "GIF",
+                                                                    fontSize = 9.5.sp,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = palette.onMediaDismiss,
+                                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    if (!reply.audioUrl.isNullOrBlank()) {
+                                                        FeedAudioPlayerCard(
+                                                            audioKey = "reply_${reply.id}",
+                                                            audioUrl = reply.audioUrl.orEmpty(),
+                                                            durationSec = reply.audioDurationSec,
+                                                            label = "Voice comment",
+                                                            controller = audioPlayer,
+                                                            palette = palette,
+                                                            compact = true
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -763,15 +869,53 @@ private fun ReplyOrQuoteComposerOverlay(
                     ComposerToolbarRow(
                         charCount = text.length,
                         palette = palette,
+                        activeTray = activeTray,
+                        hasGif = !selectedGifUrl.isNullOrBlank(),
+                        hasAudio = selectedAudio != null,
                         onPickPhoto = {
+                            activeTray = FeedComposerTray.NONE
                             imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
-                        onToggleMusic = {
-                            selectedMusicTag = if (selectedMusicTag == null) "Campus FM • Lo-fi" else null
+                        onToggleAudio = {
+                            activeTray = if (activeTray == FeedComposerTray.AUDIO) {
+                                FeedComposerTray.NONE
+                            } else {
+                                FeedComposerTray.AUDIO
+                            }
                         },
-                        onInsertGifTag = {
-                            text = (text + if (text.isBlank()) "[GIF]" else " [GIF]").take(280)
+                        onToggleGif = {
+                            activeTray = if (activeTray == FeedComposerTray.GIF) {
+                                FeedComposerTray.NONE
+                            } else {
+                                FeedComposerTray.GIF
+                            }
+                        },
+                        onToggleEmoji = {
+                            activeTray = if (activeTray == FeedComposerTray.EMOJI) {
+                                FeedComposerTray.NONE
+                            } else {
+                                FeedComposerTray.EMOJI
+                            }
                         }
+                    )
+
+                    FeedComposerDrawerHost(
+                        activeTray = activeTray,
+                        palette = palette,
+                        onEmojiPicked = { emoji ->
+                            if (text.length + emoji.length <= 280) {
+                                text += emoji
+                            }
+                        },
+                        onGifPicked = { gif ->
+                            selectedGifUrl = gif.originalUrl
+                            activeTray = FeedComposerTray.NONE
+                        },
+                        onAudioReady = { audio ->
+                            selectedAudio = audio
+                            activeTray = FeedComposerTray.NONE
+                        },
+                        onCloseTray = { activeTray = FeedComposerTray.NONE }
                     )
                 }
             }
@@ -782,17 +926,29 @@ private fun ReplyOrQuoteComposerOverlay(
 @Composable
 private fun NewPostComposerOverlay(
     palette: SocialFeedPalette,
+    audioPlayer: FeedAudioPlaybackController,
     isSubmitting: Boolean,
     currentUserAvatarUrl: String?,
     currentUserName: String,
     onDismiss: () -> Unit,
-    onSubmit: (body: String, imageUri: Uri?, musicTag: String?, audience: FeedAudience) -> Unit
+    onSubmit: (
+        body: String,
+        imageUri: Uri?,
+        gifUrl: String?,
+        audioUri: Uri?,
+        audioDurationSec: Int?,
+        musicTag: String?,
+        audience: FeedAudience
+    ) -> Unit
 ) {
     var text by remember { mutableStateOf("") }
     var pickedImageUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedGifUrl by remember { mutableStateOf<String?>(null) }
+    var selectedAudio by remember { mutableStateOf<FeedPendingAudio?>(null) }
     var selectedMusicTag by remember { mutableStateOf<String?>(null) }
     var audience by remember { mutableStateOf(FeedAudience.EVERYONE) }
     var audienceMenuOpen by remember { mutableStateOf(false) }
+    var activeTray by remember { mutableStateOf(FeedComposerTray.NONE) }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -800,7 +956,12 @@ private fun NewPostComposerOverlay(
         if (uri != null) pickedImageUri = uri
     }
 
-    val isReady = (text.trim().isNotEmpty() || pickedImageUri != null) && !isSubmitting
+    val isReady = hasFeedComposerContent(
+        body = text,
+        hasImage = pickedImageUri != null,
+        gifUrl = selectedGifUrl,
+        hasAudio = selectedAudio != null
+    ) && !isSubmitting
 
     HomescreenBackground {
         Column(
@@ -821,7 +982,10 @@ private fun NewPostComposerOverlay(
                         .size(40.dp)
                         .clip(CircleShape)
                         .background(palette.canvasButtonBg)
-                        .clickable { onDismiss() },
+                        .clickable {
+                            audioPlayer.stop()
+                            onDismiss()
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -847,7 +1011,16 @@ private fun NewPostComposerOverlay(
                     modifier = Modifier
                         .height(40.dp)
                         .clickable(enabled = isReady) {
-                            onSubmit(text, pickedImageUri, selectedMusicTag, audience)
+                            activeTray = FeedComposerTray.NONE
+                            onSubmit(
+                                text,
+                                pickedImageUri,
+                                selectedGifUrl,
+                                selectedAudio?.uri,
+                                selectedAudio?.durationSec,
+                                selectedAudio?.label ?: selectedMusicTag,
+                                audience
+                            )
                         }
                 ) {
                     Box(
@@ -996,48 +1169,71 @@ private fun NewPostComposerOverlay(
                         }
                     )
 
-                    if (pickedImageUri != null) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(170.dp)
-                                .padding(bottom = 12.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                        ) {
-                            SubcomposeAsyncImage(
-                                model = pickedImageUri,
-                                contentDescription = "Selected post photo",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(8.dp)
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(palette.mediaDismissScrim)
-                                    .clickable { pickedImageUri = null },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Default.Close, null, tint = palette.onMediaDismiss, modifier = Modifier.size(16.dp))
-                            }
+                    FeedComposerAttachmentPreviews(
+                        pickedImageUri = pickedImageUri,
+                        selectedGifUrl = selectedGifUrl,
+                        selectedAudio = selectedAudio,
+                        audioPlayer = audioPlayer,
+                        palette = palette,
+                        onRemoveImage = { pickedImageUri = null },
+                        onRemoveGif = { selectedGifUrl = null },
+                        onRemoveAudio = {
+                            audioPlayer.stop()
+                            selectedAudio = null
                         }
-                    }
+                    )
 
                     ComposerToolbarRow(
                         charCount = text.length,
                         palette = palette,
                         showCharRing = true,
+                        activeTray = activeTray,
+                        hasGif = !selectedGifUrl.isNullOrBlank(),
+                        hasAudio = selectedAudio != null,
                         onPickPhoto = {
+                            activeTray = FeedComposerTray.NONE
                             imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
-                        onToggleMusic = {
-                            selectedMusicTag = if (selectedMusicTag == null) "Campus FM • Chill" else null
+                        onToggleAudio = {
+                            activeTray = if (activeTray == FeedComposerTray.AUDIO) {
+                                FeedComposerTray.NONE
+                            } else {
+                                FeedComposerTray.AUDIO
+                            }
                         },
-                        onInsertGifTag = {
-                            text = (text + if (text.isBlank()) "[GIF]" else " [GIF]").take(280)
+                        onToggleGif = {
+                            activeTray = if (activeTray == FeedComposerTray.GIF) {
+                                FeedComposerTray.NONE
+                            } else {
+                                FeedComposerTray.GIF
+                            }
+                        },
+                        onToggleEmoji = {
+                            activeTray = if (activeTray == FeedComposerTray.EMOJI) {
+                                FeedComposerTray.NONE
+                            } else {
+                                FeedComposerTray.EMOJI
+                            }
                         }
+                    )
+
+                    FeedComposerDrawerHost(
+                        activeTray = activeTray,
+                        palette = palette,
+                        onEmojiPicked = { emoji ->
+                            if (text.length + emoji.length <= 280) {
+                                text += emoji
+                            }
+                        },
+                        onGifPicked = { gif ->
+                            selectedGifUrl = gif.originalUrl
+                            activeTray = FeedComposerTray.NONE
+                        },
+                        onAudioReady = { audio ->
+                            selectedAudio = audio
+                            activeTray = FeedComposerTray.NONE
+                        },
+                        onCloseTray = { activeTray = FeedComposerTray.NONE }
                     )
                 }
             }
@@ -1046,14 +1242,161 @@ private fun NewPostComposerOverlay(
 }
 
 @Composable
+private fun FeedComposerAttachmentPreviews(
+    pickedImageUri: Uri?,
+    selectedGifUrl: String?,
+    selectedAudio: FeedPendingAudio?,
+    audioPlayer: FeedAudioPlaybackController,
+    palette: SocialFeedPalette,
+    onRemoveImage: () -> Unit,
+    onRemoveGif: () -> Unit,
+    onRemoveAudio: () -> Unit
+) {
+    if (pickedImageUri != null) {
+        Spacer(modifier = Modifier.height(10.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(148.dp)
+                .clip(RoundedCornerShape(14.dp))
+        ) {
+            SubcomposeAsyncImage(
+                model = pickedImageUri,
+                contentDescription = "Selected post photo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(palette.mediaDismissScrim)
+                    .clickable { onRemoveImage() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Close, "Remove photo", tint = palette.onMediaDismiss, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+
+    if (!selectedGifUrl.isNullOrBlank()) {
+        Spacer(modifier = Modifier.height(10.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(148.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(palette.mediaPlaceholderBg)
+        ) {
+            SubcomposeAsyncImage(
+                model = selectedGifUrl,
+                contentDescription = "Selected GIF",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = palette.mediaDismissScrim,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(8.dp)
+            ) {
+                Text(
+                    text = "GIF",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.onMediaDismiss,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(palette.mediaDismissScrim)
+                    .clickable { onRemoveGif() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Close, "Remove GIF", tint = palette.onMediaDismiss, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+
+    if (selectedAudio != null) {
+        Spacer(modifier = Modifier.height(10.dp))
+        FeedAudioPlayerCard(
+            audioKey = "composer_${selectedAudio.uri}",
+            audioUrl = selectedAudio.uri.toString(),
+            durationSec = selectedAudio.durationSec,
+            label = selectedAudio.label,
+            controller = audioPlayer,
+            palette = palette,
+            onRemove = onRemoveAudio
+        )
+    }
+}
+
+@Composable
+private fun FeedComposerDrawerHost(
+    activeTray: FeedComposerTray,
+    palette: SocialFeedPalette,
+    onEmojiPicked: (String) -> Unit,
+    onGifPicked: (com.campus.network.core.ui.components.GiphyGif) -> Unit,
+    onAudioReady: (FeedPendingAudio) -> Unit,
+    onCloseTray: () -> Unit
+) {
+    when (activeTray) {
+        FeedComposerTray.EMOJI -> {
+            Spacer(modifier = Modifier.height(10.dp))
+            HybridEmojiReactionDrawer(
+                onEmojiPicked = onEmojiPicked,
+                onGifPicked = onGifPicked,
+                initialTab = EmojiDrawerTab.ALL_EMOJIS,
+                containerColor = palette.cardBg
+            )
+        }
+        FeedComposerTray.GIF -> {
+            Spacer(modifier = Modifier.height(10.dp))
+            HybridEmojiReactionDrawer(
+                onEmojiPicked = onEmojiPicked,
+                onGifPicked = onGifPicked,
+                initialTab = EmojiDrawerTab.GIFS,
+                containerColor = palette.cardBg
+            )
+        }
+        FeedComposerTray.AUDIO -> {
+            Spacer(modifier = Modifier.height(10.dp))
+            FeedAudioCaptureTray(
+                palette = palette,
+                onAudioReady = onAudioReady,
+                onClose = onCloseTray
+            )
+        }
+        FeedComposerTray.NONE -> Unit
+    }
+}
+
+@Composable
 private fun ComposerToolbarRow(
     charCount: Int,
     palette: SocialFeedPalette,
     showCharRing: Boolean = false,
+    activeTray: FeedComposerTray = FeedComposerTray.NONE,
+    hasGif: Boolean = false,
+    hasAudio: Boolean = false,
     onPickPhoto: () -> Unit,
-    onToggleMusic: () -> Unit,
-    onInsertGifTag: () -> Unit
+    onToggleAudio: () -> Unit,
+    onToggleGif: () -> Unit,
+    onToggleEmoji: () -> Unit
 ) {
+    val audioActive = activeTray == FeedComposerTray.AUDIO || hasAudio
+    val gifActive = activeTray == FeedComposerTray.GIF || hasGif
+    val emojiActive = activeTray == FeedComposerTray.EMOJI
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1075,14 +1418,14 @@ private fun ComposerToolbarRow(
             modifier = Modifier
                 .size(40.dp)
                 .clip(CircleShape)
-                .background(palette.pillBg)
-                .clickable(onClick = onToggleMusic),
+                .background(if (audioActive) palette.accent else palette.pillBg)
+                .clickable(onClick = onToggleAudio),
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = Icons.Default.MusicNote,
-                contentDescription = "Tag music",
-                tint = palette.onPill,
+                imageVector = Icons.Default.Mic,
+                contentDescription = "Record or attach audio",
+                tint = if (audioActive) palette.onAccent else palette.onPill,
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -1090,15 +1433,30 @@ private fun ComposerToolbarRow(
             modifier = Modifier
                 .size(40.dp)
                 .clip(CircleShape)
-                .background(palette.pillBg)
-                .clickable(onClick = onInsertGifTag),
+                .background(if (gifActive) palette.accent else palette.pillBg)
+                .clickable(onClick = onToggleGif),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = "GIF",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
-                color = palette.onPill
+                color = if (gifActive) palette.onAccent else palette.onPill
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(if (emojiActive) palette.accent else palette.pillBg)
+                .clickable(onClick = onToggleEmoji),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.SentimentSatisfiedAlt,
+                contentDescription = "Add emoji",
+                tint = if (emojiActive) palette.onAccent else palette.onPill,
+                modifier = Modifier.size(19.dp)
             )
         }
 

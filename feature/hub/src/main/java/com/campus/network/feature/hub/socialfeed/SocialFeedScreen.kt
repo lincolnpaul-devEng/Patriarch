@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -99,9 +100,16 @@ fun SocialFeedScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val palette = rememberSocialFeedPalette()
+    val audioPlayer = rememberFeedAudioPlaybackController()
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
+
+    LaunchedEffect(isActivePage) {
+        if (!isActivePage) {
+            audioPlayer.stop()
+        }
+    }
 
     LaunchedEffect(isActivePage, uiState.currentUserId) {
         if (isActivePage && uiState.currentUserId.isNotBlank() && uiState.allPosts.isEmpty() && !uiState.isLoading) {
@@ -242,6 +250,7 @@ fun SocialFeedScreen(
                         FeedPostCard(
                             post = post,
                             palette = palette,
+                            audioPlayer = audioPlayer,
                             isMine = uiState.currentUserId.isNotBlank() &&
                                 post.authorId.equals(uiState.currentUserId, ignoreCase = true),
                             isHighlighted = uiState.highlightedPostId == post.id,
@@ -473,6 +482,7 @@ fun SocialFeedScreen(
         SocialFeedOverlaysHost(
             uiState = uiState,
             palette = palette,
+            audioPlayer = audioPlayer,
             viewModel = viewModel,
             onNavigateToProfile = onNavigateToProfile,
             onMessageCreator = { creator ->
@@ -512,6 +522,7 @@ fun SocialFeedScreen(
 internal fun FeedPostCard(
     post: FeedPost,
     palette: SocialFeedPalette,
+    audioPlayer: FeedAudioPlaybackController,
     isMine: Boolean,
     isHighlighted: Boolean,
     forceRepostHot: Boolean,
@@ -626,7 +637,52 @@ internal fun FeedPostCard(
                 }
             }
 
-            if (!post.musicTag.isNullOrBlank()) {
+            if (!post.gifUrl.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp, max = 240.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.mediaPlaceholderBg)
+                ) {
+                    SubcomposeAsyncImage(
+                        model = post.gifUrl,
+                        contentDescription = "GIF posted by ${post.authorName}",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = palette.mediaDismissScrim,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(8.dp)
+                    ) {
+                        Text(
+                            text = "GIF",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.onMediaDismiss,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            if (!post.audioUrl.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                FeedAudioPlayerCard(
+                    audioKey = "post_${post.id}",
+                    audioUrl = post.audioUrl.orEmpty(),
+                    durationSec = post.audioDurationSec,
+                    label = post.musicTag,
+                    controller = audioPlayer,
+                    palette = palette
+                )
+            }
+
+            if (!post.musicTag.isNullOrBlank() && post.audioUrl.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Surface(
                     shape = RoundedCornerShape(12.dp),

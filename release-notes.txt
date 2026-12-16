@@ -1,3 +1,4 @@
+- Added real GIPHY GIF, Unicode emoji picker, and voice recording / audio upload & inline playback across Social Feed comments, quotes, and posts.
 - Added full-screen Social Feeds screen (For You / Following, live Supabase posts, likes, reposts, quotes, replies, search, and creator profiles) synced with the app's global light and dark theme.
 - Hid the global bottom tab bar inside Feeds for an immersive timeline—tap the floating Home button (or Back) to return to Home.
 - Moved Servers behind the community button in Messages while preserving all server deep links.

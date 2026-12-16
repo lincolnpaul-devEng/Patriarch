@@ -1,6 +1,8 @@
 package com.campus.network.core.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SocialFeedPolicyTest {
@@ -60,5 +62,22 @@ class SocialFeedPolicyTest {
 
         val searchMatches = filterFeedPosts(sample, FeedMode.FOR_YOU, emptySet(), query = "paper kites")
         assertEquals(listOf("2"), searchMatches.map { it.id })
+    }
+
+    @Test
+    fun `formatFeedAudioDuration formats seconds into minutes and zero-padded seconds`() {
+        assertEquals("0:00", formatFeedAudioDuration(null))
+        assertEquals("0:00", formatFeedAudioDuration(-5))
+        assertEquals("0:14", formatFeedAudioDuration(14))
+        assertEquals("1:05", formatFeedAudioDuration(65))
+    }
+
+    @Test
+    fun `hasFeedComposerContent allows emoji text, image, gif, or audio and rejects empty`() {
+        assertFalse(hasFeedComposerContent("   ", hasImage = false, gifUrl = null, hasAudio = false))
+        assertTrue(hasFeedComposerContent("🔥"))
+        assertTrue(hasFeedComposerContent("", hasImage = true))
+        assertTrue(hasFeedComposerContent("", gifUrl = "https://media.giphy.com/media/abc/giphy.gif"))
+        assertTrue(hasFeedComposerContent("", hasAudio = true))
     }
 }

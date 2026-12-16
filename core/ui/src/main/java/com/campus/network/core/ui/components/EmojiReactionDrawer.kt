@@ -176,15 +176,17 @@ object GiphyProxyClient {
 fun HybridEmojiReactionDrawer(
     onEmojiPicked: (String) -> Unit,
     onGifPicked: (GiphyGif) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    initialTab: EmojiDrawerTab = EmojiDrawerTab.ALL_EMOJIS,
+    containerColor: Color = HomescreenOrange
 ) {
-    var selectedTab by remember { mutableStateOf(EmojiDrawerTab.ALL_EMOJIS) }
+    var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .height(340.dp)
-            .background(HomescreenOrange)
+            .background(containerColor)
             .accessiblePane("Emoji and GIF picker")
             .navigationBarsPadding()
     ) {

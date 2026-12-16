@@ -33,6 +33,9 @@ data class FeedPost(
     val authorAvatarUrl: String?,
     val body: String,
     val imageUrl: String?,
+    val gifUrl: String? = null,
+    val audioUrl: String? = null,
+    val audioDurationSec: Int? = null,
     val musicTag: String? = null,
     val audience: FeedAudience = FeedAudience.EVERYONE,
     val quotedPostId: String? = null,
@@ -55,6 +58,9 @@ data class FeedReply(
     val authorAvatarUrl: String?,
     val body: String,
     val imageUrl: String? = null,
+    val gifUrl: String? = null,
+    val audioUrl: String? = null,
+    val audioDurationSec: Int? = null,
     val createdAtEpochMs: Long = 0L
 )
 
@@ -79,6 +85,9 @@ internal data class CampusFeedPostRow(
     val author_avatar_url: String? = null,
     val body: String = "",
     val image_url: String? = null,
+    val gif_url: String? = null,
+    val audio_url: String? = null,
+    val audio_duration_sec: Int? = null,
     val music_tag: String? = null,
     val audience: String = "EVERYONE",
     val quoted_post_id: String? = null,
@@ -106,6 +115,9 @@ internal data class CampusFeedReplyRow(
     val author_avatar_url: String? = null,
     val body: String = "",
     val image_url: String? = null,
+    val gif_url: String? = null,
+    val audio_url: String? = null,
+    val audio_duration_sec: Int? = null,
     val created_at_epoch_ms: Long = 0L
 )
 
@@ -141,7 +153,10 @@ internal data class AddFeedReplyParams(
     val p_author_name: String,
     val p_author_avatar_url: String? = null,
     val p_body: String,
-    val p_image_url: String? = null
+    val p_image_url: String? = null,
+    val p_gif_url: String? = null,
+    val p_audio_url: String? = null,
+    val p_audio_duration_sec: Int? = null
 )
 
 @Serializable
@@ -184,6 +199,31 @@ fun sanitizeFeedHandle(rawName: String, fallbackId: String = ""): String {
         .replace(Regex("[^a-z0-9_.]"), "")
         .take(24)
     return slug.ifBlank { "student" }
+}
+
+/**
+ * Formats audio clip duration in seconds cleanly as `m:ss` (e.g. `0:14`, `1:05`).
+ */
+fun formatFeedAudioDuration(durationSec: Int?): String {
+    val clean = (durationSec ?: 0).coerceAtLeast(0)
+    val mins = clean / 60
+    val secs = clean % 60
+    return "$mins:${secs.toString().padStart(2, '0')}"
+}
+
+/**
+ * Returns true if the feed composer has publishable text or a supported attachment (photo, GIF, audio).
+ */
+fun hasFeedComposerContent(
+    body: String,
+    hasImage: Boolean = false,
+    gifUrl: String? = null,
+    hasAudio: Boolean = false
+): Boolean {
+    return body.trim().isNotEmpty() ||
+        hasImage ||
+        !gifUrl.isNullOrBlank() ||
+        hasAudio
 }
 
 /**
@@ -306,6 +346,9 @@ class SocialFeedRepository(
                         authorAvatarUrl = exact?.avatarUrl ?: row.author_avatar_url?.takeIf { it.isNotBlank() },
                         body = row.body,
                         imageUrl = row.image_url?.takeIf { it.isNotBlank() },
+                        gifUrl = row.gif_url?.takeIf { it.isNotBlank() },
+                        audioUrl = row.audio_url?.takeIf { it.isNotBlank() },
+                        audioDurationSec = row.audio_duration_sec?.takeIf { it >= 0 },
                         musicTag = row.music_tag?.takeIf { it.isNotBlank() },
                         audience = runCatching { FeedAudience.valueOf(row.audience.uppercase()) }
                             .getOrDefault(FeedAudience.EVERYONE),
@@ -332,6 +375,9 @@ class SocialFeedRepository(
         authorAvatarUrl: String?,
         body: String,
         imageUrl: String? = null,
+        gifUrl: String? = null,
+        audioUrl: String? = null,
+        audioDurationSec: Int? = null,
         musicTag: String? = null,
         audience: FeedAudience = FeedAudience.EVERYONE,
         quotedPost: FeedPost? = null
@@ -344,6 +390,9 @@ class SocialFeedRepository(
                 sanitizeFeedHandle(cleanName, cleanAuthorId)
             }
             val nowMs = System.currentTimeMillis()
+            val cleanGif = gifUrl?.trim()?.takeIf { it.isNotBlank() }
+            val cleanAudio = audioUrl?.trim()?.takeIf { it.isNotBlank() }
+            val cleanDuration = if (cleanAudio != null) audioDurationSec?.coerceAtLeast(0) else null
             val row = CampusFeedPostRow(
                 id = postId,
                 author_id = cleanAuthorId,
@@ -352,6 +401,9 @@ class SocialFeedRepository(
                 author_avatar_url = authorAvatarUrl?.takeIf { it.isNotBlank() },
                 body = body.trim(),
                 image_url = imageUrl?.takeIf { it.isNotBlank() },
+                gif_url = cleanGif,
+                audio_url = cleanAudio,
+                audio_duration_sec = cleanDuration,
                 music_tag = musicTag?.takeIf { it.isNotBlank() },
                 audience = audience.name,
                 quoted_post_id = quotedPost?.id,
@@ -372,6 +424,9 @@ class SocialFeedRepository(
                 authorAvatarUrl = row.author_avatar_url,
                 body = row.body,
                 imageUrl = row.image_url,
+                gifUrl = row.gif_url,
+                audioUrl = row.audio_url,
+                audioDurationSec = row.audio_duration_sec,
                 musicTag = row.music_tag,
                 audience = audience,
                 quotedPostId = quotedPost?.id,
@@ -450,6 +505,9 @@ class SocialFeedRepository(
                     authorAvatarUrl = exact?.avatarUrl ?: row.author_avatar_url?.takeIf { it.isNotBlank() },
                     body = row.body,
                     imageUrl = row.image_url?.takeIf { it.isNotBlank() },
+                    gifUrl = row.gif_url?.takeIf { it.isNotBlank() },
+                    audioUrl = row.audio_url?.takeIf { it.isNotBlank() },
+                    audioDurationSec = row.audio_duration_sec?.takeIf { it >= 0 },
                     createdAtEpochMs = row.created_at_epoch_ms
                 )
             }
@@ -463,10 +521,16 @@ class SocialFeedRepository(
         authorName: String,
         authorAvatarUrl: String?,
         body: String,
-        imageUrl: String? = null
+        imageUrl: String? = null,
+        gifUrl: String? = null,
+        audioUrl: String? = null,
+        audioDurationSec: Int? = null
     ): Result<Int> = withContext(ioDispatcher) {
         ensureAuthSessionIfDefaultClient()
         runCatching {
+            val cleanGif = gifUrl?.trim()?.takeIf { it.isNotBlank() }
+            val cleanAudio = audioUrl?.trim()?.takeIf { it.isNotBlank() }
+            val cleanDuration = if (cleanAudio != null) audioDurationSec?.coerceAtLeast(0) else null
             supabase.postgrest.rpc(
                 "add_feed_post_reply",
                 AddFeedReplyParams(
@@ -476,7 +540,10 @@ class SocialFeedRepository(
                     p_author_name = sanitizeUserFacingName(authorName),
                     p_author_avatar_url = authorAvatarUrl?.takeIf { it.isNotBlank() },
                     p_body = body.trim(),
-                    p_image_url = imageUrl?.takeIf { it.isNotBlank() }
+                    p_image_url = imageUrl?.takeIf { it.isNotBlank() },
+                    p_gif_url = cleanGif,
+                    p_audio_url = cleanAudio,
+                    p_audio_duration_sec = cleanDuration
                 )
             ).decodeAs<Int>()
         }
