@@ -47,7 +47,7 @@ data class ServerMemberItem(
     val serverTag: String? = null, // e.g. "DEV", "TDS", "CAMP", "LEAD"
     val serverTagColorHex: Long = 0xFF5865F2,
     val role: ServerMemberRole,
-    val isOnline: Boolean = true,
+    val isOnline: Boolean = false,
     val statusText: String? = null,
     val joinedDate: String = "Joined Oct 2026",
     val bio: String = "Campus developer & active community peer.",

@@ -184,11 +184,13 @@ fun MessageThreadsScreen(
         }
     }
 
+    val networkState = rememberCampusNetworkState()
+
     val activeFriends = remember(uiState.threads) {
         uiState.threads
             .filter { !isLeakedChannelThread(it) }
-            .filter { it.isOnline }
-            .ifEmpty { uiState.threads.filter { !isLeakedChannelThread(it) }.take(5) }
+            .sortedByDescending { it.isOnline }
+            .take(8)
     }
 
     Box(
@@ -206,6 +208,7 @@ fun MessageThreadsScreen(
                 currentUserNote = uiState.currentUserNote,
                 fullName = uiState.studentProfile?.fullName.orEmpty(),
                 avatarUrl = uiState.studentProfile?.avatarUrl,
+                isSelfOnline = networkState.isOnline && (uiState.studentProfile?.isOnlineStatusVisible != false),
                 activeFriends = activeFriends,
                 onNavigateToServers = {
                     onNavigateToServer?.invoke("")
@@ -493,7 +496,6 @@ fun MessageThreadsScreen(
 
                         Spacer(modifier = Modifier.height(4.dp))
 
-                        val networkState = rememberCampusNetworkState()
                         var isThreadsSyncing by remember { mutableStateOf(true) }
                         var retryCount by remember { mutableIntStateOf(0) }
 
@@ -768,6 +770,7 @@ private fun MessagePeopleRail(
     currentUserNote: String,
     fullName: String = "",
     avatarUrl: String? = null,
+    isSelfOnline: Boolean = false,
     activeFriends: List<ConversationThread>,
     onNavigateToServers: () -> Unit,
     onAddNoteClick: () -> Unit,
@@ -923,8 +926,8 @@ private fun MessagePeopleRail(
                             fontSize = 14.sp
                         )
 
-                        // Green online dot (suppressed for deleted/unavailable accounts)
-                        if (!friend.isPeerAccountUnavailable) {
+                        // Green online dot strictly reflects real server online status
+                        if (friend.isOnline && !friend.isPeerAccountUnavailable) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
@@ -986,14 +989,16 @@ private fun MessagePeopleRail(
                 fullName = fullName,
                 modifier = Modifier.fillMaxSize()
             )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .size(12.dp)
-                    .clip(CircleShape)
-                    .border(2.dp, Color(0xFFE3E5E8), CircleShape)
-                    .background(Color(0xFF23A55A))
-            )
+            if (isSelfOnline) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(12.dp)
+                        .clip(CircleShape)
+                        .border(2.dp, Color(0xFFE3E5E8), CircleShape)
+                        .background(Color(0xFF23A55A))
+                )
+            }
         }
     }
 }

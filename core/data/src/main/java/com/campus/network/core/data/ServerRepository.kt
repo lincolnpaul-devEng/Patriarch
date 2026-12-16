@@ -1010,7 +1010,11 @@ class ServerRepository(
         var newWatermark = sinceMs
         result.onSuccess { list ->
             runCatching {
-                val profileNames = profileNameResolver.resolve(list.map { it.user_id })
+                val memberIds = list.map { it.user_id }.filter { it.isNotBlank() }.distinct()
+                val profileNames = profileNameResolver.resolve(memberIds)
+                val presenceByUser = runCatching {
+                    UserPresenceRepository(supabase).fetchPresence(memberIds).getOrDefault(emptyMap())
+                }.getOrDefault(emptyMap())
                 val members = mutableListOf<ServerMemberEntity>()
                 for (obj in list) {
                     val updatedAt = runCatching {
@@ -1030,7 +1034,7 @@ class ServerRepository(
                             roleColorHex = obj.role_color_hex,
                             avatarUrl = obj.avatar_url?.takeIf { it.isNotBlank() },
                             avatarResName = obj.avatar_res_name,
-                            isOnline = obj.is_online,
+                            isOnline = presenceByUser[uId.lowercase()]?.isOnline ?: false,
                             customStatus = obj.custom_status?.takeIf { it.isNotBlank() },
                             joinedAtEpochMs = if (obj.joined_at_epoch_ms > 0L) obj.joined_at_epoch_ms else System.currentTimeMillis(),
                             badge = obj.badge?.takeIf { it.isNotBlank() }

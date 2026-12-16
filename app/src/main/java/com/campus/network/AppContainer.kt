@@ -17,6 +17,7 @@ import com.campus.network.core.data.ServerChannelChatRepository
 import com.campus.network.core.data.ServerRepository
 import com.campus.network.core.data.RendezvousRepository
 import com.campus.network.core.data.StudentProfileRepository
+import com.campus.network.core.data.UserPresenceRepository
 import com.campus.network.core.database.CampusDatabase
 import com.campus.network.core.network.SupabaseSdkClientProvider
 import io.github.jan.supabase.SupabaseClient
@@ -42,6 +43,7 @@ interface AppContainer {
     val liveStreamRepository: LiveStreamRepository
     val liveStreamRealtimeCoordinator: LiveStreamRealtimeCoordinator
     val moodCheckInRepository: MoodCheckInRepository
+    val userPresenceRepository: UserPresenceRepository
     val deltaSyncManager: DeltaSyncManager
 }
 
@@ -145,6 +147,10 @@ class DefaultAppContainer(private val context: Context) : AppContainer {
 
     override val moodCheckInRepository: MoodCheckInRepository by lazy {
         MoodCheckInRepository(supabase = supabaseClient)
+    }
+
+    override val userPresenceRepository: UserPresenceRepository by lazy {
+        UserPresenceRepository(supabase = supabaseClient)
     }
 
     override val deltaSyncManager: DeltaSyncManager by lazy {

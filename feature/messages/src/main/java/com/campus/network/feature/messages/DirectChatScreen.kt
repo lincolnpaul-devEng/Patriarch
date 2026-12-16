@@ -133,6 +133,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.campus.network.core.data.formatPresenceSubtitle
 import com.campus.network.core.model.sanitizeUserFacingName
 import com.campus.network.core.ui.accessibility.accessibleHeading
 import com.campus.network.core.ui.accessibility.accessibleLiveRegion
@@ -493,7 +494,17 @@ fun DirectChatScreen(
                                     .accessibleLiveRegion(assertive = false)
                             )
                         }
-                    } else {
+                    } else if (!thread.isPeerAccountUnavailable) {
+                        val isPeerOnline = thread.isOnline
+                        val presenceColor = if (isPeerOnline) Color(0xFF047857) else Color(0xFF64748B)
+                        val presenceLabel = if (isPeerOnline) {
+                            "Online"
+                        } else {
+                            formatPresenceSubtitle(
+                                isOnline = false,
+                                lastSeenEpochMs = thread.lastSeenEpochMs
+                            )
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(top = 2.dp)
@@ -502,14 +513,16 @@ fun DirectChatScreen(
                                 modifier = Modifier
                                     .size(6.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xFF047857))
+                                    .background(presenceColor)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "Online",
+                                text = presenceLabel,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = Color(0xFF047857)
+                                color = presenceColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -1107,7 +1120,7 @@ private fun MessageReceiptTick(
             tint = tint.copy(alpha = 0.75f),
             modifier = Modifier.size(12.dp)
         )
-    } else if (!isDelivered && !isRead) {
+    } else if (!isRead) {
         Icon(
             imageVector = Icons.Default.Check,
             contentDescription = "Sent",
@@ -1115,7 +1128,7 @@ private fun MessageReceiptTick(
             modifier = Modifier.size(13.dp)
         )
     } else {
-        val tickTint = if (isRead) Color(0xFF60A5FA) else tint
+        val tickTint = Color(0xFF60A5FA)
         Box(
             modifier = Modifier.width(18.dp),
             contentAlignment = Alignment.CenterStart
@@ -1128,7 +1141,7 @@ private fun MessageReceiptTick(
             )
             Icon(
                 imageVector = Icons.Default.Check,
-                contentDescription = if (isRead) "Read" else "Delivered",
+                contentDescription = "Read",
                 tint = tickTint,
                 modifier = Modifier
                     .padding(start = 5.dp)
@@ -1797,23 +1810,35 @@ private fun PeerProfileBottomSheet(
                 )
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(top = 4.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF047857))
+            if (!thread.isPeerAccountUnavailable) {
+                val peerPresenceText = formatPresenceSubtitle(
+                    isOnline = thread.isOnline,
+                    lastSeenEpochMs = thread.lastSeenEpochMs
                 )
-                Spacer(modifier = Modifier.width(5.dp))
-                Text(
-                    text = "Online • Campus Verified Student",
-                    fontSize = 12.sp,
-                    color = Color(0xFF047857),
-                    fontWeight = FontWeight.Medium
-                )
+                val sheetPresenceText = if (thread.isVerified) {
+                    "$peerPresenceText • Campus Verified Student"
+                } else {
+                    peerPresenceText
+                }
+                val sheetPresenceColor = if (thread.isOnline) Color(0xFF047857) else Color(0xFF64748B)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(sheetPresenceColor)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = sheetPresenceText,
+                        fontSize = 12.sp,
+                        color = sheetPresenceColor,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
 
             if (thread.serverBadgeText != null) {

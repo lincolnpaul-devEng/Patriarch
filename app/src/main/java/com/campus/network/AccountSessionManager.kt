@@ -3,6 +3,7 @@ package com.campus.network
 import android.content.Context
 import coil.Coil
 import com.campus.network.core.data.SyncWatermarkStore
+import com.campus.network.core.model.stableUserId
 import com.campus.network.core.network.StreamChatEngine
 import com.campus.network.core.network.SupabaseGoogleAuthClient
 import com.campus.network.core.network.SupabaseSessionStore
@@ -35,6 +36,12 @@ object AccountSessionManager {
         profileViewModel: ProfileViewModel?
     ) {
         val appContext = context.applicationContext
+
+        // 0. Publish offline presence while the outgoing account JWT is still valid
+        val outgoingUserId = container?.studentProfileRepository?.studentProfile?.value?.stableUserId().orEmpty()
+        if (outgoingUserId.isNotBlank()) {
+            runCatching { container?.userPresenceRepository?.publishPresence(outgoingUserId, isOnline = false) }
+        }
 
         // 1. Stop user-scoped ViewModels and realtime coordinators FIRST
         messagesViewModel?.clearSession()
