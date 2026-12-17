@@ -6,16 +6,31 @@ import com.campus.network.core.database.entity.ServerChannelEntity
 import com.campus.network.core.database.entity.ServerEntity
 import com.campus.network.core.database.entity.ServerInviteEntity
 import com.campus.network.core.database.entity.ServerMemberEntity
+import com.campus.network.core.database.entity.ServerMemberSettingsEntity
 import com.campus.network.core.database.entity.ServerRuleEntity
 import com.campus.network.core.model.FriendRelationship
 import com.campus.network.core.model.FriendStatus
 import com.campus.network.core.model.Server
+import com.campus.network.core.model.ServerBan
 import com.campus.network.core.model.ServerChannel
 import com.campus.network.core.model.ServerChannelType
 import com.campus.network.core.model.ServerInvite
 import com.campus.network.core.model.ServerMember
 import com.campus.network.core.model.ServerMemberRole
+import com.campus.network.core.model.ServerMemberSettings
 import com.campus.network.core.model.ServerRule
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import org.json.JSONArray
+import org.json.JSONObject
 import com.campus.network.core.model.isRealProfileDisplayName
 import com.campus.network.core.network.SupabaseSdkClientProvider
 import io.github.jan.supabase.SupabaseClient
@@ -45,6 +60,11 @@ data class ServerRow(
     val is_verified: Boolean = false,
     val member_count: Int = 1,
     val invite_code: String = "",
+    val is_public: Boolean = true,
+    val boost_count: Int = 0,
+    val guide_welcome_message: String = "",
+    val guide_checklist_json: JsonElement? = null,
+    val role_tags_json: JsonElement? = null,
     val created_at_epoch_ms: Long = 0L,
     val updated_at: String? = null
 )
@@ -55,7 +75,137 @@ internal data class ServerSettingsUpdateRow(
     val description: String,
     val category: String,
     val avatar_res_name: String,
-    val banner_res_name: String?
+    val banner_res_name: String?,
+    val is_public: Boolean = true
+)
+
+@Serializable
+internal data class ServerGuideUpdateRow(
+    val guide_welcome_message: String,
+    val guide_checklist_json: JsonElement
+)
+
+@Serializable
+internal data class ServerRoleTagsUpdateRow(
+    val role_tags_json: JsonElement
+)
+
+@Serializable
+internal data class ServerChannelUpdateRow(
+    val name: String,
+    val topic: String,
+    val category_name: String,
+    val min_write_role: String,
+    val updated_at: Long
+)
+
+@Serializable
+internal data class ServerInviteRow(
+    val code: String = "",
+    val server_id: String = "",
+    val server_name: String = "",
+    val inviter_id: String = "",
+    val inviter_name: String = "",
+    val expires_at_epoch_ms: Long = Long.MAX_VALUE,
+    val max_uses: Int = 0,
+    val uses_count: Int = 0,
+    val is_revoked: Boolean = false
+)
+
+@Serializable
+internal data class ServerBanRow(
+    val id: String = "",
+    val server_id: String = "",
+    val user_id: String = "",
+    val banned_by: String = "",
+    val reason: String = "",
+    val expires_at_epoch_ms: Long? = null,
+    val created_at_epoch_ms: Long = 0L
+)
+
+@Serializable
+internal data class ServerReportInsertRow(
+    val id: String,
+    val server_id: String,
+    val reporter_id: String,
+    val reason: String,
+    val details: String,
+    val status: String = "OPEN",
+    val created_at_epoch_ms: Long
+)
+
+@Serializable
+internal data class ServerMemberSettingsRow(
+    val id: String = "",
+    val server_id: String = "",
+    val user_id: String = "",
+    val notification_level: String = "All Messages",
+    val show_all_channels: Boolean = true,
+    val hide_muted_channels: Boolean = false,
+    val muted_channel_ids: JsonElement? = null,
+    val allow_direct_messages: Boolean = true,
+    val allow_message_requests: Boolean = true,
+    val completed_guide_steps: JsonElement? = null,
+    val selected_tags: JsonElement? = null,
+    val updated_at_epoch_ms: Long = 0L
+)
+
+@Serializable
+internal data class CreateInviteRpcParams(
+    val p_server_id: String,
+    val p_max_uses: Int = 0,
+    val p_expires_in_hours: Int = 168
+)
+
+@Serializable
+internal data class RevokeInviteRpcParams(val p_code: String)
+
+@Serializable
+internal data class RedeemInviteRpcParams(val p_code: String)
+
+@Serializable
+internal data class UpdateMemberRoleRpcParams(
+    val p_server_id: String,
+    val p_target_user_id: String,
+    val p_new_role: String,
+    val p_role_title: String,
+    val p_role_color_hex: Long
+)
+
+@Serializable
+internal data class KickOrBanRpcParams(
+    val p_server_id: String,
+    val p_target_user_id: String,
+    val p_ban: Boolean = false,
+    val p_reason: String = "",
+    val p_duration_hours: Int? = null
+)
+
+@Serializable
+internal data class UnbanMemberRpcParams(val p_server_id: String, val p_target_user_id: String)
+
+@Serializable
+internal data class MuteMemberRpcParams(
+    val p_server_id: String,
+    val p_target_user_id: String,
+    val p_duration_minutes: Int
+)
+
+@Serializable
+internal data class TransferOwnershipRpcParams(val p_server_id: String, val p_new_owner_id: String)
+
+@Serializable
+internal data class ToggleBoostRpcParams(val p_server_id: String)
+
+@Serializable
+internal data class MarkChannelsReadRpcParams(val p_server_id: String, val p_channel_id: String? = null)
+
+@Serializable
+internal data class SearchServerMembersRpcParams(
+    val p_server_id: String,
+    val p_query: String = "",
+    val p_limit: Int = 50,
+    val p_cursor_joined_ms: Long? = null
 )
 
 @Serializable
@@ -94,6 +244,7 @@ data class ServerChannelRow(
     val topic: String = "",
     val is_unread: Boolean = false,
     val order_index: Int = 0,
+    val min_write_role: String = "MEMBER",
     val created_at_epoch_ms: Long = 0L,
     val updated_at: Long = 0L
 )
@@ -124,6 +275,7 @@ data class ServerMemberRow(
     val custom_status: String? = null,
     val joined_at_epoch_ms: Long = 0L,
     val badge: String? = null,
+    val muted_until_epoch_ms: Long? = null,
     val created_at: String? = null,
     val updated_at: String? = null
 )
@@ -171,7 +323,9 @@ data class CreateServerAtomicParams(
     val p_owner_avatar_url: String? = null,
     val p_avatar_res_name: String,
     val p_banner_res_name: String? = null,
-    val p_invite_code: String
+    val p_invite_code: String,
+    val p_is_public: Boolean = true,
+    val p_starter_channels: JsonElement? = null
 )
 
 /**
@@ -189,6 +343,7 @@ class ServerRepository(
     private val memberDao = database.serverMemberDao()
     private val friendDao = database.friendDao()
     private val inviteDao = database.serverInviteDao()
+    private val settingsDao = database.serverMemberSettingsDao()
     private val profileNameResolver = SupabaseProfileNameResolver(supabase)
 
     // ==========================================
@@ -220,6 +375,7 @@ class ServerRepository(
         runCatching {
             memberDao.clearAllMembers()
             serverDao.clearAllServers()
+            settingsDao.clearAllSettings()
         }
     }
 
@@ -237,7 +393,9 @@ class ServerRepository(
         ownerAvatarUrl: String? = null,
         avatarResName: String = "server_codesistency",
         bannerResName: String? = null,
-        customServerId: String? = null
+        customServerId: String? = null,
+        isPublic: Boolean = true,
+        starterChannels: List<Triple<String, String, String>>? = null
     ): Result<Server> = withContext(ioDispatcher) {
         runCatching {
             require(ownerId.isNotBlank()) { "ownerId is required to create a server" }
@@ -263,8 +421,25 @@ class ServerRepository(
                 isVerified = false,
                 memberCount = 1,
                 inviteCode = inviteCode,
+                isPublic = isPublic,
                 createdAtEpochMs = now
             )
+
+            val starterJsonElement: JsonElement? = starterChannels
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { channels ->
+                    val arr = JSONArray()
+                    channels.forEach { (chName, chCat, chType) ->
+                        arr.put(
+                            JSONObject().apply {
+                                put("name", chName)
+                                put("category", chCat)
+                                put("type", chType)
+                            }
+                        )
+                    }
+                    Json.parseToJsonElement(arr.toString())
+                }
 
             // 1. Execute atomic server creation in ONE remote Supabase RPC call
             supabase.postgrest.rpc(
@@ -280,7 +455,9 @@ class ServerRepository(
                     p_owner_avatar_url = ownerAvatarUrl,
                     p_avatar_res_name = avatarResName,
                     p_banner_res_name = bannerResName,
-                    p_invite_code = inviteCode
+                    p_invite_code = inviteCode,
+                    p_is_public = isPublic,
+                    p_starter_channels = starterJsonElement
                 )
             )
 
@@ -339,6 +516,9 @@ class ServerRepository(
                 )
             )
             channelDao.insertChannels(defaultChannels.map { ServerChannelEntity.fromDomain(it) })
+            if (!starterChannels.isNullOrEmpty()) {
+                syncRemoteChannels(serverId, sinceMs = 0L)
+            }
 
             val defaultRules = listOf(
                 ServerRule(
@@ -388,7 +568,8 @@ class ServerRepository(
         description: String,
         category: String,
         avatarResName: String,
-        bannerResName: String? = null
+        bannerResName: String? = null,
+        isPublic: Boolean? = null
     ): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
             val existing = serverDao.getServerByIdSync(serverId)
@@ -398,7 +579,8 @@ class ServerRepository(
                 description = description.trim(),
                 category = category.trim().ifEmpty { existing.category },
                 avatarResName = avatarResName.ifEmpty { existing.avatarResName },
-                bannerResName = bannerResName ?: existing.bannerResName
+                bannerResName = bannerResName ?: existing.bannerResName,
+                isPublic = isPublic ?: existing.isPublic
             )
 
             supabase.from("servers").update(
@@ -407,7 +589,8 @@ class ServerRepository(
                     description = updated.description,
                     category = updated.category,
                     avatar_res_name = updated.avatarResName,
-                    banner_res_name = updated.bannerResName
+                    banner_res_name = updated.bannerResName,
+                    is_public = updated.isPublic
                 )
             ) {
                 filter { eq("id", serverId) }
@@ -447,13 +630,19 @@ class ServerRepository(
         name: String,
         categoryName: String = "TEXT CHANNELS",
         channelType: ServerChannelType = ServerChannelType.TEXT,
-        topic: String = ""
+        topic: String = "",
+        minWriteRole: String = if (channelType == ServerChannelType.RULES || channelType == ServerChannelType.ANNOUNCEMENT) "MODERATOR" else "MEMBER"
     ): Result<ServerChannel> = withContext(ioDispatcher) {
         runCatching {
             val cleanName = name.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "-")
             val channelId = "ch_${serverId}_${cleanName.take(16)}_${UUID.randomUUID().toString().take(4)}"
             val existingChannels = channelDao.getChannelsForServer(serverId).firstOrNull().orEmpty()
             val nextOrder = (existingChannels.maxOfOrNull { it.orderIndex } ?: 0) + 1
+            val nowMs = System.currentTimeMillis()
+            val remoteType = when (channelType) {
+                ServerChannelType.ANNOUNCEMENT -> "announcements"
+                else -> channelType.name.lowercase()
+            }
 
             val channel = ServerChannel(
                 id = channelId,
@@ -464,7 +653,8 @@ class ServerRepository(
                 topic = topic.trim(),
                 unreadCount = 0,
                 isPinned = false,
-                orderIndex = nextOrder
+                orderIndex = nextOrder,
+                minWriteRole = minWriteRole
             )
 
             supabase.from("server_channels").upsert(
@@ -473,16 +663,47 @@ class ServerRepository(
                     server_id = serverId,
                     name = cleanName,
                     category_name = channel.categoryName,
-                    channel_type = channelType.name.lowercase(),
+                    channel_type = remoteType,
                     topic = topic.trim(),
                     is_unread = false,
                     order_index = nextOrder,
-                    created_at_epoch_ms = System.currentTimeMillis()
+                    min_write_role = minWriteRole,
+                    created_at_epoch_ms = nowMs,
+                    updated_at = nowMs
                 )
             )
 
             channelDao.insertChannel(ServerChannelEntity.fromDomain(channel))
             channel
+        }
+    }
+
+    suspend fun updateChannel(
+        channelId: String,
+        serverId: String,
+        name: String,
+        topic: String,
+        categoryName: String,
+        minWriteRole: String
+    ): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            val cleanName = name.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "-").trim('-').ifBlank { "channel" }
+            val cleanCat = categoryName.trim().ifBlank { "TEXT CHANNELS" }
+            val cleanTopic = topic.trim()
+            val cleanRole = minWriteRole.trim().uppercase().ifBlank { "MEMBER" }
+            val nowMs = System.currentTimeMillis()
+            supabase.from("server_channels").update(
+                ServerChannelUpdateRow(
+                    name = cleanName,
+                    topic = cleanTopic,
+                    category_name = cleanCat,
+                    min_write_role = cleanRole,
+                    updated_at = nowMs
+                )
+            ) {
+                filter { eq("id", channelId) }
+            }
+            channelDao.updateChannelDetails(channelId, cleanName, cleanTopic, cleanCat, cleanRole)
         }
     }
 
@@ -495,8 +716,27 @@ class ServerRepository(
         }
     }
 
-    suspend fun markChannelRead(channelId: String) = withContext(ioDispatcher) {
+    suspend fun markChannelRead(channelId: String, serverId: String? = null) = withContext(ioDispatcher) {
         channelDao.markChannelRead(channelId)
+        if (!serverId.isNullOrBlank()) {
+            runCatching {
+                supabase.postgrest.rpc(
+                    "mark_server_channels_read",
+                    MarkChannelsReadRpcParams(p_server_id = serverId, p_channel_id = channelId)
+                )
+            }
+        }
+    }
+
+    suspend fun markAllChannelsRead(serverId: String): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            channelDao.markAllChannelsReadForServer(serverId)
+            supabase.postgrest.rpc(
+                "mark_server_channels_read",
+                MarkChannelsReadRpcParams(p_server_id = serverId, p_channel_id = null)
+            )
+            Unit
+        }
     }
 
     // ==========================================
@@ -575,17 +815,17 @@ class ServerRepository(
         roleColorHex: Long
     ): Result<Unit> = withContext(ioDispatcher) {
         val cleanMemberId = userId.trim().removePrefix("mem_").removeSuffix("_$serverId")
-        val remoteId = "${serverId}:${cleanMemberId}"
         val remoteResult = runCatching {
-            supabase.from("server_members").update(
-                ServerMemberRoleUpdateRow(
-                    role = role.name,
-                    role_title = roleTitle,
-                    role_color_hex = roleColorHex
+            supabase.postgrest.rpc(
+                "update_server_member_role",
+                UpdateMemberRoleRpcParams(
+                    p_server_id = serverId,
+                    p_target_user_id = cleanMemberId,
+                    p_new_role = role.name,
+                    p_role_title = roleTitle,
+                    p_role_color_hex = roleColorHex
                 )
-            ) {
-                filter { eq("id", remoteId) }
-            }
+            )
         }
         if (remoteResult.isSuccess) {
             memberDao.updateMemberRole(serverId, cleanMemberId, role.name, roleTitle, roleColorHex)
@@ -594,6 +834,238 @@ class ServerRepository(
             Result.failure(
                 remoteResult.exceptionOrNull() ?: IllegalStateException("Could not update member role on the remote database.")
             )
+        }
+    }
+
+    suspend fun kickOrBanMember(
+        serverId: String,
+        targetUserId: String,
+        ban: Boolean,
+        reason: String = "",
+        durationHours: Int? = null
+    ): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            supabase.postgrest.rpc(
+                "kick_or_ban_server_member",
+                KickOrBanRpcParams(
+                    p_server_id = serverId,
+                    p_target_user_id = targetUserId.trim(),
+                    p_ban = ban,
+                    p_reason = reason.trim(),
+                    p_duration_hours = durationHours
+                )
+            )
+            memberDao.removeMember(serverId, targetUserId.trim())
+        }
+    }
+
+    suspend fun unbanMember(serverId: String, targetUserId: String): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            supabase.postgrest.rpc(
+                "unban_server_member",
+                UnbanMemberRpcParams(p_server_id = serverId, p_target_user_id = targetUserId.trim())
+            )
+            Unit
+        }
+    }
+
+    suspend fun fetchServerBans(serverId: String): Result<List<ServerBan>> = withContext(ioDispatcher) {
+        runCatching {
+            supabase.from("server_bans").select {
+                filter { eq("server_id", serverId) }
+                order("created_at_epoch_ms", order = Order.DESCENDING)
+            }.decodeList<ServerBanRow>().map { row ->
+                ServerBan(
+                    id = row.id,
+                    serverId = row.server_id,
+                    userId = row.user_id,
+                    bannedBy = row.banned_by,
+                    reason = row.reason,
+                    expiresAtEpochMs = row.expires_at_epoch_ms,
+                    createdAtEpochMs = row.created_at_epoch_ms
+                )
+            }
+        }
+    }
+
+    suspend fun muteMember(
+        serverId: String,
+        targetUserId: String,
+        durationMinutes: Int
+    ): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            supabase.postgrest.rpc(
+                "mute_server_member",
+                MuteMemberRpcParams(
+                    p_server_id = serverId,
+                    p_target_user_id = targetUserId.trim(),
+                    p_duration_minutes = durationMinutes
+                )
+            )
+            syncRemoteMembers(serverId, sinceMs = 0L)
+            Unit
+        }
+    }
+
+    suspend fun transferOwnership(serverId: String, newOwnerUserId: String): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            supabase.postgrest.rpc(
+                "transfer_server_ownership",
+                TransferOwnershipRpcParams(p_server_id = serverId, p_new_owner_id = newOwnerUserId.trim())
+            )
+            syncRemoteServers(sinceMs = 0L)
+            syncRemoteMembers(serverId, sinceMs = 0L)
+            Unit
+        }
+    }
+
+    suspend fun toggleServerBoost(serverId: String): Result<Pair<Boolean, Int>> = withContext(ioDispatcher) {
+        runCatching {
+            val response = supabase.postgrest.rpc(
+                "toggle_server_boost",
+                ToggleBoostRpcParams(p_server_id = serverId)
+            )
+            val json = Json.parseToJsonElement(response.data).jsonObject
+            val boosted = json["boosted"]?.jsonPrimitive?.booleanOrNull ?: false
+            val boostCount = json["boost_count"]?.jsonPrimitive?.intOrNull ?: 0
+            serverDao.getServerByIdSync(serverId)?.let { existing ->
+                serverDao.insertServer(existing.copy(boostCount = boostCount))
+            }
+            boosted to boostCount
+        }
+    }
+
+    suspend fun submitServerReport(
+        serverId: String,
+        reporterId: String,
+        reason: String,
+        details: String
+    ): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            require(reporterId.isNotBlank()) { "Sign in to report a server" }
+            supabase.from("server_reports").insert(
+                ServerReportInsertRow(
+                    id = "rep_${UUID.randomUUID()}",
+                    server_id = serverId,
+                    reporter_id = reporterId.trim(),
+                    reason = reason.trim().ifBlank { "Safety concern" },
+                    details = details.trim(),
+                    status = "OPEN",
+                    created_at_epoch_ms = System.currentTimeMillis()
+                )
+            )
+            Unit
+        }
+    }
+
+    suspend fun updateServerGuide(
+        serverId: String,
+        welcomeMessage: String,
+        checklistJson: String
+    ): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            val cleanChecklist = checklistJson.ifBlank { "[]" }
+            supabase.from("servers").update(
+                ServerGuideUpdateRow(
+                    guide_welcome_message = welcomeMessage.trim(),
+                    guide_checklist_json = Json.parseToJsonElement(cleanChecklist)
+                )
+            ) {
+                filter { eq("id", serverId) }
+            }
+            serverDao.getServerByIdSync(serverId)?.let { existing ->
+                serverDao.insertServer(
+                    existing.copy(
+                        guideWelcomeMessage = welcomeMessage.trim(),
+                        guideChecklistJson = cleanChecklist
+                    )
+                )
+            }
+            Unit
+        }
+    }
+
+    suspend fun updateServerRoleTags(
+        serverId: String,
+        roleTagsJson: String
+    ): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            val cleanTags = roleTagsJson.ifBlank { "[]" }
+            supabase.from("servers").update(
+                ServerRoleTagsUpdateRow(role_tags_json = Json.parseToJsonElement(cleanTags))
+            ) {
+                filter { eq("id", serverId) }
+            }
+            serverDao.getServerByIdSync(serverId)?.let { existing ->
+                serverDao.insertServer(existing.copy(roleTagsJson = cleanTags))
+            }
+            Unit
+        }
+    }
+
+    fun observeMemberSettings(serverId: String): Flow<ServerMemberSettings?> {
+        return settingsDao.observeSettings(serverId)
+            .map { it?.toDomain() }
+            .flowOn(ioDispatcher)
+    }
+
+    suspend fun syncMemberSettings(serverId: String, userId: String): Result<ServerMemberSettings> = withContext(ioDispatcher) {
+        runCatching {
+            val rows = supabase.from("server_member_settings").select {
+                filter {
+                    eq("server_id", serverId)
+                    eq("user_id", userId.trim())
+                }
+                limit(1)
+            }.decodeList<ServerMemberSettingsRow>()
+            val row = rows.firstOrNull()
+            val settings = if (row != null) {
+                ServerMemberSettings(
+                    serverId = serverId,
+                    userId = row.user_id,
+                    notificationLevel = row.notification_level,
+                    showAllChannels = row.show_all_channels,
+                    hideMutedChannels = row.hide_muted_channels,
+                    mutedChannelIds = jsonArrayToSet(row.muted_channel_ids),
+                    allowDirectMessages = row.allow_direct_messages,
+                    allowMessageRequests = row.allow_message_requests,
+                    completedGuideSteps = jsonArrayToSet(row.completed_guide_steps),
+                    selectedTags = jsonArrayToSet(row.selected_tags),
+                    updatedAtEpochMs = row.updated_at_epoch_ms
+                )
+            } else {
+                settingsDao.getSettingsSync(serverId)?.toDomain() ?: ServerMemberSettings(serverId = serverId, userId = userId.trim())
+            }
+            settingsDao.upsertSettings(ServerMemberSettingsEntity.fromDomain(settings))
+            settings
+        }
+    }
+
+    suspend fun saveMemberSettings(settings: ServerMemberSettings, userId: String): Result<Unit> = withContext(ioDispatcher) {
+        val cleanUserId = userId.trim().ifBlank { settings.userId.trim() }
+        val nowMs = System.currentTimeMillis()
+        val updated = settings.copy(userId = cleanUserId, updatedAtEpochMs = nowMs)
+        settingsDao.upsertSettings(ServerMemberSettingsEntity.fromDomain(updated))
+        if (cleanUserId.isBlank()) return@withContext Result.success(Unit)
+        runCatching {
+            supabase.from("server_member_settings").upsert(
+                ServerMemberSettingsRow(
+                    id = "${updated.serverId}:$cleanUserId",
+                    server_id = updated.serverId,
+                    user_id = cleanUserId,
+                    notification_level = updated.notificationLevel,
+                    show_all_channels = updated.showAllChannels,
+                    hide_muted_channels = updated.hideMutedChannels,
+                    muted_channel_ids = JsonArray(updated.mutedChannelIds.map { Json.parseToJsonElement("\"${it.replace("\"", "")}\"") }),
+                    allow_direct_messages = updated.allowDirectMessages,
+                    allow_message_requests = updated.allowMessageRequests,
+                    completed_guide_steps = JsonArray(updated.completedGuideSteps.map { Json.parseToJsonElement("\"${it.replace("\"", "")}\"") }),
+                    selected_tags = JsonArray(updated.selectedTags.map { Json.parseToJsonElement("\"${it.replace("\"", "")}\"") }),
+                    updated_at_epoch_ms = nowMs
+                ),
+                onConflict = "id"
+            )
+            Unit
         }
     }
 
@@ -616,30 +1088,69 @@ class ServerRepository(
     suspend fun createInvite(
         serverId: String,
         inviterId: String = "",
-        maxUses: Int = 0
+        maxUses: Int = 0,
+        expiresInHours: Int = 168
     ): ServerInvite = withContext(ioDispatcher) {
-        require(inviterId.isNotBlank()) { "inviterId is required to create an invite" }
-        val inviterName = profileNameResolver.resolve(listOf(inviterId))[inviterId.lowercase()]
-            ?.takeIf(String::isRealProfileDisplayName)
-            ?: throw IllegalStateException("A Supabase profile name is required to create an invite")
-        val server = serverDao.getServerByIdSync(serverId) ?: throw IllegalArgumentException("Server not found")
-        val slug = server.name.uppercase().replace(Regex("[^A-Z0-9]"), "-").take(10)
-        val code = "$slug-${UUID.randomUUID().toString().take(6).uppercase()}"
-
-        val invite = ServerInvite(
-            code = code,
-            serverId = serverId,
-            serverName = server.name,
-            inviterId = inviterId,
-            inviterName = inviterName,
-            expiresAtEpochMs = Long.MAX_VALUE,
-            maxUses = maxUses,
-            usesCount = 0,
-            isRevoked = false
+        val response = supabase.postgrest.rpc(
+            "create_server_invite",
+            CreateInviteRpcParams(
+                p_server_id = serverId,
+                p_max_uses = maxUses,
+                p_expires_in_hours = expiresInHours
+            )
         )
-
+        val obj = Json.parseToJsonElement(response.data).jsonObject
+        val invite = ServerInvite(
+            code = obj["code"]?.jsonPrimitive?.content.orEmpty(),
+            serverId = obj["server_id"]?.jsonPrimitive?.content.orEmpty().ifBlank { serverId },
+            serverName = obj["server_name"]?.jsonPrimitive?.content.orEmpty(),
+            inviterId = obj["inviter_id"]?.jsonPrimitive?.content.orEmpty().ifBlank { inviterId },
+            inviterName = obj["inviter_name"]?.jsonPrimitive?.content.orEmpty(),
+            expiresAtEpochMs = obj["expires_at_epoch_ms"]?.jsonPrimitive?.longOrNull ?: Long.MAX_VALUE,
+            maxUses = obj["max_uses"]?.jsonPrimitive?.intOrNull ?: maxUses,
+            usesCount = obj["uses_count"]?.jsonPrimitive?.intOrNull ?: 0,
+            isRevoked = obj["is_revoked"]?.jsonPrimitive?.booleanOrNull ?: false
+        )
         inviteDao.insertInvite(ServerInviteEntity.fromDomain(invite))
+        serverDao.updateInviteCode(serverId, invite.code)
         invite
+    }
+
+    suspend fun fetchServerInvites(serverId: String): Result<List<ServerInvite>> = withContext(ioDispatcher) {
+        runCatching {
+            val rows = supabase.from("server_invites").select {
+                filter {
+                    eq("server_id", serverId)
+                    eq("is_revoked", false)
+                }
+            }.decodeList<ServerInviteRow>()
+            val invites = rows.map { row ->
+                ServerInvite(
+                    code = row.code,
+                    serverId = row.server_id,
+                    serverName = row.server_name,
+                    inviterId = row.inviter_id,
+                    inviterName = row.inviter_name,
+                    expiresAtEpochMs = row.expires_at_epoch_ms,
+                    maxUses = row.max_uses,
+                    usesCount = row.uses_count,
+                    isRevoked = row.is_revoked
+                )
+            }
+            invites.forEach { inviteDao.insertInvite(ServerInviteEntity.fromDomain(it)) }
+            invites
+        }
+    }
+
+    suspend fun revokeInvite(code: String): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            val cleanCode = extractInviteCode(code)
+            supabase.postgrest.rpc(
+                "revoke_server_invite",
+                RevokeInviteRpcParams(p_code = cleanCode)
+            )
+            inviteDao.revokeInvite(cleanCode)
+        }
     }
 
     suspend fun joinServerByInvite(
@@ -651,81 +1162,34 @@ class ServerRepository(
         if (userId.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("userId is required to join a server"))
         }
-        val displayName = try {
-            profileNameResolver.resolve(listOf(userId))[userId.trim().lowercase()]
-                ?.takeIf(String::isRealProfileDisplayName)
-        } catch (error: Exception) {
-            return@withContext Result.failure(error)
-        } ?: return@withContext Result.failure(
-            IllegalStateException("A Supabase profile name is required to join a server")
-        )
-        val handle = "@" + displayName.lowercase().replace(" ", "").filter { it.isLetterOrDigit() || it == '_' }
-        val code = inviteCode.trim().uppercase()
-        val inviteEntity = inviteDao.getInviteByCodeSync(code)
-            ?: return@withContext Result.failure(IllegalArgumentException("Invite code not found"))
-
-        if (inviteEntity.isRevoked) {
-            return@withContext Result.failure(IllegalStateException("This invite link has been revoked"))
+        val cleanCode = extractInviteCode(inviteCode)
+        if (cleanCode.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Enter a valid invite link or code"))
         }
-
-        if (inviteEntity.expiresAtEpochMs < System.currentTimeMillis()) {
-            return@withContext Result.failure(IllegalStateException("This invite link has expired"))
-        }
-
-        if (inviteEntity.maxUses > 0 && inviteEntity.usesCount >= inviteEntity.maxUses) {
-            return@withContext Result.failure(IllegalStateException("This invite link has reached its maximum uses"))
-        }
-
-        val server = serverDao.getServerByIdSync(inviteEntity.serverId)?.toDomain()
-            ?: return@withContext Result.failure(IllegalArgumentException("Target server no longer exists"))
-
-        // Check if member already in server
-        val existingMember = if (userId.isNotBlank()) memberDao.getMemberSync(server.id, userId) else null
-        if (userId.isNotBlank()) {
-            val memberRow = ServerMemberWriteRow(
-                id = "${server.id}:${userId}",
-                server_id = server.id,
-                user_id = userId,
-                display_name = displayName,
-                handle = handle,
-                role = "MEMBER",
-                role_title = "Member",
-                role_color_hex = 0xFF5C6470,
-                avatar_url = avatarUrl,
-                avatar_res_name = avatarResName,
-                is_online = true,
-                joined_at_epoch_ms = System.currentTimeMillis()
+        val rpcResult = runCatching {
+            val response = supabase.postgrest.rpc(
+                "redeem_server_invite",
+                RedeemInviteRpcParams(p_code = cleanCode)
             )
-            val res = runCatching {
-                supabase.from("server_members").upsert(memberRow, onConflict = "id")
-            }
-            if (res.isFailure) {
-                return@withContext Result.failure(res.exceptionOrNull() ?: IllegalStateException("Failed to join server on cloud"))
-            }
-
-            val newMember = ServerMember(
-                userId = userId,
-                serverId = server.id,
-                displayName = displayName,
-                handle = handle,
-                role = ServerMemberRole.MEMBER,
-                roleTitle = "Member",
-                roleColorHex = 0xFF5C6470,
-                avatarUrl = avatarUrl,
-                avatarResName = avatarResName,
-                isOnline = true,
-                customStatus = null,
-                joinedAtEpochMs = System.currentTimeMillis(),
-                badge = null
-            )
-            memberDao.insertMember(ServerMemberEntity.fromDomain(newMember))
-            if (existingMember == null) {
-                serverDao.incrementMemberCount(server.id)
-                inviteDao.incrementInviteUsage(code)
-            }
+            Json.parseToJsonElement(response.data).jsonObject
         }
-
-        Result.success(server)
+        if (rpcResult.isFailure) {
+            return@withContext Result.failure(
+                rpcResult.exceptionOrNull() ?: IllegalStateException("Could not redeem invite link")
+            )
+        }
+        val serverId = rpcResult.getOrNull()?.get("server_id")?.jsonPrimitive?.content.orEmpty()
+        if (serverId.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Invite did not resolve to a server"))
+        }
+        syncRemoteServers(sinceMs = 0L)
+        syncRemoteMemberships(userId = userId, email = userId, sinceMs = 0L)
+        syncRemoteChannels(serverId = serverId, sinceMs = 0L)
+        syncRemoteRules(serverId = serverId, sinceMs = 0L)
+        syncRemoteMembers(serverId = serverId, sinceMs = 0L)
+        val joinedServer = serverDao.getServerByIdSync(serverId)?.toDomain()
+            ?: return@withContext Result.failure(IllegalStateException("Joined server could not be loaded locally"))
+        Result.success(joinedServer)
     }
 
     suspend fun joinServerDirectly(
@@ -829,7 +1293,12 @@ class ServerRepository(
                         isVerified = obj.is_verified,
                         memberCount = obj.member_count,
                         inviteCode = obj.invite_code,
-                        createdAtEpochMs = if (obj.created_at_epoch_ms > 0L) obj.created_at_epoch_ms else System.currentTimeMillis()
+                        createdAtEpochMs = if (obj.created_at_epoch_ms > 0L) obj.created_at_epoch_ms else System.currentTimeMillis(),
+                        isPublic = obj.is_public,
+                        boostCount = obj.boost_count,
+                        guideWelcomeMessage = obj.guide_welcome_message,
+                        guideChecklistJson = obj.guide_checklist_json?.toString() ?: "[]",
+                        roleTagsJson = obj.role_tags_json?.toString() ?: "[]"
                     )
                 )
             }
@@ -878,11 +1347,15 @@ class ServerRepository(
                     topic = obj.topic,
                     unreadCount = if (obj.is_unread) 1 else 0,
                     isPinned = false,
-                    orderIndex = obj.order_index
+                    orderIndex = obj.order_index,
+                    minWriteRole = obj.min_write_role.ifBlank { "MEMBER" }
                 )
             }
             if (channels.isNotEmpty()) {
                 channelDao.insertChannels(channels)
+                if (sinceMs == 0L) {
+                    channelDao.deleteChannelsNotIn(serverId, channels.map { it.id })
+                }
             }
         }
         Result.success(if (newWatermark > sinceMs) newWatermark else System.currentTimeMillis())
@@ -1037,7 +1510,8 @@ class ServerRepository(
                             isOnline = presenceByUser[uId.lowercase()]?.isOnline ?: false,
                             customStatus = obj.custom_status?.takeIf { it.isNotBlank() },
                             joinedAtEpochMs = if (obj.joined_at_epoch_ms > 0L) obj.joined_at_epoch_ms else System.currentTimeMillis(),
-                            badge = obj.badge?.takeIf { it.isNotBlank() }
+                            badge = obj.badge?.takeIf { it.isNotBlank() },
+                            mutedUntilEpochMs = obj.muted_until_epoch_ms
                         )
                         members.add(ServerMemberEntity.fromDomain(member))
                     }
@@ -1049,6 +1523,54 @@ class ServerRepository(
             }
         }
         Result.success(if (newWatermark > sinceMs) newWatermark else System.currentTimeMillis())
+    }
+
+    suspend fun searchRemoteMembers(
+        serverId: String,
+        query: String = "",
+        limit: Int = 50,
+        cursorJoinedMs: Long? = null
+    ): Result<List<ServerMember>> = withContext(ioDispatcher) {
+        runCatching {
+            val response = supabase.postgrest.rpc(
+                "search_server_members",
+                SearchServerMembersRpcParams(
+                    p_server_id = serverId,
+                    p_query = query.trim(),
+                    p_limit = limit,
+                    p_cursor_joined_ms = cursorJoinedMs
+                )
+            )
+            val array = Json.parseToJsonElement(response.data).jsonArray
+            val mapped = array.mapNotNull { elem ->
+                val obj = elem.jsonObject
+                val uId = obj["user_id"]?.jsonPrimitive?.content.orEmpty()
+                val srvId = obj["server_id"]?.jsonPrimitive?.content.orEmpty()
+                if (uId.isBlank() || srvId.isBlank()) return@mapNotNull null
+                ServerMember(
+                    userId = uId,
+                    serverId = srvId,
+                    displayName = obj["display_name"]?.jsonPrimitive?.content.orEmpty(),
+                    handle = obj["handle"]?.jsonPrimitive?.content.orEmpty(),
+                    role = runCatching {
+                        ServerMemberRole.valueOf(obj["role"]?.jsonPrimitive?.content.orEmpty())
+                    }.getOrDefault(ServerMemberRole.MEMBER),
+                    roleTitle = obj["role_title"]?.jsonPrimitive?.content.orEmpty(),
+                    roleColorHex = obj["role_color_hex"]?.jsonPrimitive?.longOrNull ?: 0xFF5C6470,
+                    avatarUrl = obj["avatar_url"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() },
+                    avatarResName = obj["avatar_res_name"]?.jsonPrimitive?.content.orEmpty(),
+                    isOnline = obj["is_online"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    customStatus = obj["custom_status"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() },
+                    joinedAtEpochMs = obj["joined_at_epoch_ms"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    badge = obj["badge"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() },
+                    mutedUntilEpochMs = obj["muted_until_epoch_ms"]?.jsonPrimitive?.longOrNull
+                )
+            }
+            if (mapped.isNotEmpty()) {
+                memberDao.insertMembers(mapped.map(ServerMemberEntity::fromDomain))
+            }
+            mapped
+        }
     }
 
     suspend fun syncRemoteMemberships(userId: String, email: String = "", sinceMs: Long = 0L): Result<Long> = withContext(ioDispatcher) {
@@ -1073,7 +1595,11 @@ class ServerRepository(
         var newWatermark = sinceMs
         result.onSuccess { list ->
             runCatching {
-                val profileNames = profileNameResolver.resolve(list.map { it.user_id })
+                val memberIds = list.map { it.user_id }.filter { it.isNotBlank() }.distinct()
+                val profileNames = profileNameResolver.resolve(memberIds)
+                val presenceByUser = runCatching {
+                    UserPresenceRepository(supabase).fetchPresence(memberIds).getOrDefault(emptyMap())
+                }.getOrDefault(emptyMap())
                 for (obj in list) {
                     val updatedAt = runCatching {
                         obj.updated_at?.let { java.time.OffsetDateTime.parse(it).toInstant().toEpochMilli() } ?: 0L
@@ -1092,10 +1618,11 @@ class ServerRepository(
                             roleColorHex = obj.role_color_hex,
                             avatarUrl = obj.avatar_url?.takeIf { it.isNotBlank() },
                             avatarResName = obj.avatar_res_name,
-                            isOnline = obj.is_online,
+                            isOnline = presenceByUser[uId.lowercase()]?.isOnline ?: false,
                             customStatus = obj.custom_status?.takeIf { it.isNotBlank() },
                             joinedAtEpochMs = if (obj.joined_at_epoch_ms > 0L) obj.joined_at_epoch_ms else System.currentTimeMillis(),
-                            badge = obj.badge?.takeIf { it.isNotBlank() }
+                            badge = obj.badge?.takeIf { it.isNotBlank() },
+                            mutedUntilEpochMs = obj.muted_until_epoch_ms
                         )
                         memberDao.insertMember(ServerMemberEntity.fromDomain(member))
                     }
@@ -1433,5 +1960,38 @@ class ServerRepository(
             friendDao.updateDmChannelId(id, newDmId)
         }
         newDmId
+    }
+
+    private fun jsonArrayToSet(element: JsonElement?): Set<String> = runCatching {
+        if (element == null) return@runCatching emptySet()
+        element.jsonArray.mapNotNull { it.jsonPrimitive.content.takeIf(String::isNotBlank) }.toSet()
+    }.getOrDefault(emptySet())
+
+    companion object {
+        fun extractInviteCode(rawInput: String): String {
+            val trimmed = rawInput.trim()
+            if (trimmed.isBlank()) return ""
+            val cleanNoQuery = trimmed.substringBefore('?').substringBefore('#').trimEnd('/')
+            val codeSegment = if (cleanNoQuery.contains('/')) {
+                cleanNoQuery.substringAfterLast('/')
+            } else {
+                cleanNoQuery
+            }
+            return codeSegment.trim().uppercase()
+        }
+
+        fun boostLevelForCount(boostCount: Int): Int = when {
+            boostCount >= 14 -> 3
+            boostCount >= 7 -> 2
+            boostCount >= 2 -> 1
+            else -> 0
+        }
+
+        fun nextBoostTargetForCount(boostCount: Int): Int = when {
+            boostCount >= 14 -> 14
+            boostCount >= 7 -> 14
+            boostCount >= 2 -> 7
+            else -> 2
+        }
     }
 }

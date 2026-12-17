@@ -20,10 +20,12 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -70,6 +72,8 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -78,17 +82,23 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Poll
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SentimentSatisfiedAlt
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -109,11 +119,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import android.content.Context
 import android.view.inputmethod.InputMethodManager
+import androidx.compose.ui.text.AnnotatedString
+import org.json.JSONObject
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -281,9 +295,108 @@ fun ChannelChatScreen(
             },
             onChannelProfileClick = onChannelProfileClick,
             onSearchClick = {
-                // Focus channel search
+                viewModel.onEvent(ChannelsEvent.SetChannelSearchActive(!uiState.isChannelSearchActive))
             }
         )
+
+        val clipboardManager = LocalClipboardManager.current
+        var actionMenuMessage by remember { mutableStateOf<ChannelMessage?>(null) }
+        val activeChannelId = activeChannel?.id.orEmpty()
+
+        val currentUserId = uiState.studentProfile?.studentId?.ifBlank { uiState.studentProfile?.universityEmail } ?: ""
+        val currentServer = uiState.activeChatServer
+        val callerRole = uiState.currentUserRoleInSelectedServer
+        fun rankOf(r: ServerRoleType) = when (r) {
+            ServerRoleType.OWNER -> 4
+            ServerRoleType.ADMIN -> 3
+            ServerRoleType.MODERATOR -> 2
+            ServerRoleType.CONTRIBUTOR -> 1
+            ServerRoleType.MEMBER -> 0
+        }
+        val requiredWriteRole = when ((activeChannel?.minWriteRole ?: "MEMBER").uppercase()) {
+            "OWNER" -> ServerRoleType.OWNER
+            "ADMIN" -> ServerRoleType.ADMIN
+            "MODERATOR" -> ServerRoleType.MODERATOR
+            "CONTRIBUTOR" -> ServerRoleType.CONTRIBUTOR
+            else -> ServerRoleType.MEMBER
+        }
+        val canModerateMessages = rankOf(callerRole) >= 2
+        val isBroadcastReadOnly = (activeChannel?.channelType?.lowercase() in listOf("announcements", "announcement", "rules") && !canModerateMessages) ||
+            (rankOf(callerRole) < rankOf(requiredWriteRole))
+        val isSelfTimedOut = uiState.isCurrentUserMutedInSelectedServer
+
+        // INLINE CHANNEL SEARCH BAR & RESULTS
+        AnimatedVisibility(visible = uiState.isChannelSearchActive) {
+            Surface(
+                color = Color.White,
+                modifier = Modifier.fillMaxWidth(),
+                shadowElevation = 2.dp
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = uiState.channelSearchQuery,
+                            onValueChange = { q ->
+                                viewModel.onEvent(ChannelsEvent.SearchChannelMessages(activeChannelId, q))
+                            },
+                            placeholder = { Text("Search messages in #$channelName...") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { viewModel.onEvent(ChannelsEvent.SetChannelSearchActive(false)) }) {
+                            Icon(Icons.Default.Close, contentDescription = "Close search")
+                        }
+                    }
+                    if (uiState.channelSearchQuery.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        if (uiState.isSearchingChannel) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        } else if (uiState.channelSearchResults.isEmpty()) {
+                            Text("No messages matching \"${uiState.channelSearchQuery}\"", fontSize = 12.5.sp, color = Color(0xFF64748B))
+                        } else {
+                            LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp)) {
+                                items(uiState.channelSearchResults, key = { "srch_${it.id}" }) { hit ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                val idx = messages.indexOfFirst { it.id == hit.id }
+                                                if (idx >= 0) {
+                                                    coroutineScope.launch { listState.animateScrollToItem(idx) }
+                                                }
+                                                viewModel.onEvent(ChannelsEvent.SetChannelSearchActive(false))
+                                            }
+                                            .padding(vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "${hit.authorName}: ",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp,
+                                            color = Color(0xFF1E1F22)
+                                        )
+                                        Text(
+                                            text = hit.text,
+                                            fontSize = 12.5.sp,
+                                            color = Color(0xFF475569),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val replyCountByParent = remember(messages) {
+            messages.mapNotNull { it.threadParentId }.groupingBy { it }.eachCount()
+        }
+        val timelineMessages = remember(messages) {
+            messages.filter { it.threadParentId == null }
+        }
 
         // CHAT MESSAGE STREAM
         Box(
@@ -296,14 +409,26 @@ fun ChannelChatScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
             ) {
-                items(messages, key = { it.id }) { message ->
+                items(timelineMessages, key = { it.id }) { message ->
                     if (message.isDateDivider) {
                         DateDividerItem(text = message.dateDividerText ?: "Today")
                     } else {
                         ChannelMessageItem(
                             message = message,
-                            onToggleReaction = {
-                                viewModel.onEvent(ChannelsEvent.ToggleReaction(message.id))
+                            replyCount = replyCountByParent[message.id] ?: 0,
+                            currentUserAuthId = uiState.activeServerMemberSettings.userId
+                                .ifBlank { uiState.studentProfile?.studentId.orEmpty() },
+                            onToggleReaction = { emoji ->
+                                viewModel.onEvent(ChannelsEvent.ToggleReaction(message.id, emoji))
+                            },
+                            onVotePoll = { optionIdx ->
+                                viewModel.onEvent(ChannelsEvent.VoteChannelPoll(message.id, optionIdx))
+                            },
+                            onOpenThread = {
+                                viewModel.onEvent(ChannelsEvent.OpenThread(message))
+                            },
+                            onLongPress = {
+                                actionMenuMessage = message
                             }
                         )
                     }
@@ -330,8 +455,8 @@ fun ChannelChatScreen(
                     .semantics(mergeDescendants = true) { role = Role.Button }
                     .clickable {
                         coroutineScope.launch {
-                            if (messages.isNotEmpty()) {
-                                listState.animateScrollToItem(messages.size - 1)
+                            if (timelineMessages.isNotEmpty()) {
+                                listState.animateScrollToItem(timelineMessages.size - 1)
                             }
                         }
                     },
@@ -351,16 +476,8 @@ fun ChannelChatScreen(
             }
         }
 
-        val currentUserId = uiState.studentProfile?.studentId?.ifBlank { uiState.studentProfile?.universityEmail } ?: ""
-        val currentServer = uiState.activeChatServer
-        val currentMembers = currentServer?.id?.let { uiState.serverMembers[it] }.orEmpty()
-        val currentMember = currentMembers.find { it.isSelf }
-        val isCurrentOwner = currentUserId.isNotBlank() && currentServer?.ownerId == currentUserId
-        val isCurrentAdmin = isCurrentOwner || currentMember?.role?.roleType in listOf(ServerRoleType.OWNER, ServerRoleType.ADMIN)
-        val isBroadcastReadOnly = (activeChannel?.channelType?.lowercase() in listOf("announcements", "announcement", "rules")) && !isCurrentAdmin
-
         val isPreviewMode = currentServer?.isPreview == true &&
-                (currentUserId.isBlank() || currentServer.ownerId != currentUserId) &&
+                (currentUserId.isBlank() || !currentServer.ownerId.equals(currentUserId, ignoreCase = true)) &&
                 !uiState.joinedServerIds.contains(currentServer.id)
 
         if (isPreviewMode) {
@@ -418,8 +535,8 @@ fun ChannelChatScreen(
                     }
                 }
             }
-        } else if (isBroadcastReadOnly) {
-            // Discord Read-Only Notice Dock for Announcement & Rules Channels
+        } else if (isSelfTimedOut || isBroadcastReadOnly) {
+            // Read-Only / Timed-out Notice Dock
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -450,14 +567,22 @@ fun ChannelChatScreen(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "#$channelName is a read-only channel",
+                            text = if (isSelfTimedOut) {
+                                "You are temporarily timed out in this server"
+                            } else {
+                                "#$channelName is restricted to ${requiredWriteRole.name.lowercase()}+ posters"
+                            },
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFF1E1F22)
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Only server owners and admins can send messages here.",
+                            text = if (isSelfTimedOut) {
+                                "Messaging is paused until a moderator lifts your timeout."
+                            } else {
+                                "You can read messages, react, and vote in polls."
+                            },
                             fontSize = 12.sp,
                             color = Color(0xFF5C6470)
                         )
@@ -612,6 +737,8 @@ fun ChannelChatScreen(
             MediaAttachmentDrawer(
                 activeTab = uiState.activeMediaTab,
                 selectedUris = selectedMediaUris,
+                inviteCode = uiState.currentServerInviteCode,
+                serverName = currentServer?.name.orEmpty(),
                 onSelectTab = { tab ->
                     viewModel.onEvent(ChannelsEvent.SelectMediaTab(tab))
                 },
@@ -621,6 +748,96 @@ fun ChannelChatScreen(
                     } else {
                         selectedMediaUris.add(uri)
                     }
+                },
+                onCaptureBitmap = { bmp ->
+                    viewModel.onEvent(ChannelsEvent.SendCapturedCameraBitmap(context, bmp))
+                },
+                onCreatePoll = { q, opts ->
+                    viewModel.onEvent(ChannelsEvent.CreateChannelPoll(q, opts))
+                },
+                onStartThread = { title, body ->
+                    val combined = if (body.isBlank()) title else "$title\n$body"
+                    viewModel.onEvent(ChannelsEvent.SendChannelMessage(text = combined))
+                    viewModel.onEvent(ChannelsEvent.ToggleMediaDrawer)
+                },
+                onPickFile = { uri ->
+                    viewModel.onEvent(ChannelsEvent.SendChannelFile(context, uri))
+                },
+                onQuickToolMessage = { text ->
+                    viewModel.onEvent(ChannelsEvent.SendChannelMessage(text = text))
+                    viewModel.onEvent(ChannelsEvent.ToggleMediaDrawer)
+                }
+            )
+        }
+
+        actionMenuMessage?.let { targetMsg ->
+            val canDeleteMsg = targetMsg.isMine || canModerateMessages
+            AlertDialog(
+                onDismissRequest = { actionMenuMessage = null },
+                title = { Text("Message Actions", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly
+                        ) {
+                            listOf("👍", "🔥", "❤️", "🎉", "💯").forEach { emoji ->
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color(0xFFF1F5F9),
+                                    modifier = Modifier.clickable {
+                                        viewModel.onEvent(ChannelsEvent.ToggleReaction(targetMsg.id, emoji))
+                                        actionMenuMessage = null
+                                    }
+                                ) {
+                                    Text(emoji, fontSize = 20.sp, modifier = Modifier.padding(10.dp))
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        TextButton(onClick = {
+                            actionMenuMessage = null
+                            viewModel.onEvent(ChannelsEvent.OpenThread(targetMsg))
+                        }, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Default.Forum, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Reply in Thread", modifier = Modifier.weight(1f))
+                        }
+                        if (canModerateMessages) {
+                            TextButton(onClick = {
+                                actionMenuMessage = null
+                                viewModel.onEvent(ChannelsEvent.TogglePinMessage(targetMsg.id))
+                            }, modifier = Modifier.fillMaxWidth()) {
+                                Icon(Icons.Default.PushPin, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(if (targetMsg.isPinned) "Unpin Message" else "Pin Message", modifier = Modifier.weight(1f))
+                            }
+                        }
+                        if (targetMsg.text.isNotBlank()) {
+                            TextButton(onClick = {
+                                clipboardManager.setText(AnnotatedString(targetMsg.text))
+                                actionMenuMessage = null
+                                viewModel.onEvent(ChannelsEvent.ShowFeedback("Message copied"))
+                            }, modifier = Modifier.fillMaxWidth()) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Copy Text", modifier = Modifier.weight(1f))
+                            }
+                        }
+                        if (canDeleteMsg) {
+                            TextButton(onClick = {
+                                actionMenuMessage = null
+                                viewModel.onEvent(ChannelsEvent.DeleteChannelMessage(targetMsg.id))
+                            }, modifier = Modifier.fillMaxWidth()) {
+                                Icon(Icons.Default.Delete, contentDescription = null, tint = Color(0xFFDC2626), modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Delete Message", color = Color(0xFFDC2626), modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { actionMenuMessage = null }) { Text("Close") }
                 }
             )
         }
@@ -854,13 +1071,27 @@ private fun DateDividerItem(
 /**
  * patriarch Channel Message row with reply support, rich embeds, and reaction chips
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChannelMessageItem(
     message: ChannelMessage,
-    onToggleReaction: () -> Unit,
+    replyCount: Int = 0,
+    currentUserAuthId: String = "",
+    onToggleReaction: (emoji: String) -> Unit,
+    onVotePoll: (optionIndex: Int) -> Unit = {},
+    onOpenThread: () -> Unit = {},
+    onLongPress: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    Column(modifier = modifier.fillMaxWidth()) {
+    val uriHandler = LocalUriHandler.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = { if (replyCount > 0) onOpenThread() },
+                onLongClick = onLongPress
+            )
+    ) {
         // Reply Header (if replying to another message)
         if (message.replyTo != null) {
             Row(
@@ -945,6 +1176,14 @@ private fun ChannelMessageItem(
                         fontWeight = FontWeight.Normal,
                         color = Color(0xFF80848E)
                     )
+                    if (message.isPinned) {
+                        Icon(
+                            imageVector = Icons.Default.PushPin,
+                            contentDescription = "Pinned",
+                            tint = Color(0xFF4F46E5),
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(2.dp))
@@ -1012,44 +1251,186 @@ private fun ChannelMessageItem(
                     }
                 }
 
-                // Rich Embed Card (e.g. GitHub Civ VII Music Pack)
+                // Poll Message Card
+                if (message.messageType == "poll") {
+                    val pollObj = remember(message.metadataJson) {
+                        runCatching { JSONObject(message.metadataJson.ifBlank { "{}" }) }.getOrNull()
+                    }
+                    if (pollObj != null) {
+                        val question = pollObj.optString("question").ifBlank { message.text }
+                        val optsArr = pollObj.optJSONArray("options")
+                        val votesObj = pollObj.optJSONObject("votes")
+                        val voteCounts = mutableMapOf<Int, Int>()
+                        var totalVotes = 0
+                        var myVoteIdx = -1
+                        if (votesObj != null) {
+                            val keys = votesObj.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                val choice = votesObj.optInt(k, -1)
+                                if (choice >= 0) {
+                                    voteCounts[choice] = (voteCounts[choice] ?: 0) + 1
+                                    totalVotes++
+                                    if (currentUserAuthId.isNotBlank() && k == currentUserAuthId) {
+                                        myVoteIdx = choice
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFFF8FAFC),
+                            border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Poll, contentDescription = null, tint = Color(0xFF4F46E5), modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(question, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color(0xFF1E1F22))
+                                }
+                                if (optsArr != null) {
+                                    for (idx in 0 until optsArr.length()) {
+                                        val label = optsArr.optString(idx)
+                                        val cnt = voteCounts[idx] ?: 0
+                                        val pct = if (totalVotes > 0) (cnt * 100) / totalVotes else 0
+                                        val isMyVote = myVoteIdx == idx
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = if (isMyVote) Color(0xFFEEF2FF) else Color.White,
+                                            border = BorderStroke(1.dp, if (isMyVote) Color(0xFF4F46E5) else Color(0xFFE2E8F0)),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { onVotePoll(idx) }
+                                        ) {
+                                            Column(modifier = Modifier.padding(10.dp)) {
+                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                    Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF1E1F22))
+                                                    Text("$cnt ($pct%)", fontSize = 12.sp, color = Color(0xFF475569))
+                                                }
+                                                Spacer(Modifier.height(4.dp))
+                                                LinearProgressIndicator(
+                                                    progress = { if (totalVotes > 0) cnt.toFloat() / totalVotes.toFloat() else 0f },
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Text("$totalVotes total votes • Tap an option to vote", fontSize = 11.5.sp, color = Color(0xFF64748B))
+                            }
+                        }
+                    }
+                }
+
+                // File Attachment Card
+                if (message.messageType == "file") {
+                    val fileObj = remember(message.metadataJson) {
+                        runCatching { JSONObject(message.metadataJson.ifBlank { "{}" }) }.getOrNull()
+                    }
+                    val fileUrl = fileObj?.optString("fileUrl").orEmpty()
+                    val fileName = fileObj?.optString("fileName").orEmpty().ifBlank { message.text.ifBlank { "Attachment" } }
+                    val bytes = fileObj?.optLong("sizeBytes", 0L) ?: 0L
+                    if (fileUrl.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFFF8FAFC),
+                            border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { runCatching { uriHandler.openUri(fileUrl) } }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Default.Description, contentDescription = null, tint = Color(0xFF4F46E5))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(fileName, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, color = Color(0xFF1E1F22))
+                                    Text(
+                                        text = "${(bytes / 1024L).coerceAtLeast(1L)} KB • Tap to open",
+                                        fontSize = 11.5.sp,
+                                        color = Color(0xFF64748B)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Thread Replies Pill
+                if (replyCount > 0) {
+                    Spacer(Modifier.height(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFFEEF2FF),
+                        modifier = Modifier.clickable(onClick = onOpenThread)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(Icons.Default.Forum, contentDescription = null, tint = Color(0xFF4F46E5), modifier = Modifier.size(14.dp))
+                            Text(
+                                text = "$replyCount ${if (replyCount == 1) "reply" else "replies"}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF4F46E5)
+                            )
+                        }
+                    }
+                }
+
+                // Rich Embed Card
                 if (message.embed != null) {
                     Spacer(modifier = Modifier.height(6.dp))
                     MessageEmbedCard(embed = message.embed)
                 }
 
-                // Reaction Pill (ZERO EMOJI POLICY - Vector ThumbUp)
-                if (message.reactionCount > 0) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Box(
-                        modifier = Modifier
-                            .accessibleTouchTarget(minHeight = 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFFF2F3F5))
-                            .border(1.dp, Color(0xFFE3E5E8), RoundedCornerShape(12.dp))
-                            .semantics(mergeDescendants = true) {
-                                role = Role.Button
-                                contentDescription = "${message.reactionCount} reactions, toggle thumbs up"
+                // Persisted Reaction Pills
+                val reactionEntries = remember(message.reactionsJson, message.reactionCount) {
+                    val parsed = runCatching {
+                        val obj = JSONObject(message.reactionsJson.ifBlank { "{}" })
+                        buildList {
+                            val keys = obj.keys()
+                            while (keys.hasNext()) {
+                                val emoji = keys.next()
+                                val cnt = obj.optJSONArray(emoji)?.length() ?: 0
+                                if (cnt > 0) add(emoji to cnt)
                             }
-                            .clickable(onClick = onToggleReaction)
-                            .padding(horizontal = 10.dp, vertical = 10.dp)
+                        }
+                    }.getOrDefault(emptyList())
+                    if (parsed.isNotEmpty()) parsed
+                    else if (message.reactionCount > 0) listOf("🔥" to message.reactionCount)
+                    else emptyList()
+                }
+                if (reactionEntries.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.ThumbUp,
-                                contentDescription = "Reaction",
-                                tint = Color(0xFF1E1F22),
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = "${message.reactionCount}",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF1E1F22)
-                            )
+                        reactionEntries.forEach { (emoji, count) ->
+                            Box(
+                                modifier = Modifier
+                                    .accessibleTouchTarget(minHeight = 38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFFF2F3F5))
+                                    .border(1.dp, Color(0xFFE3E5E8), RoundedCornerShape(12.dp))
+                                    .clickable { onToggleReaction(emoji) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "$emoji $count",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF1E1F22)
+                                )
+                            }
                         }
                     }
                 }
@@ -1585,12 +1966,25 @@ private fun WhatsAppRealtimeWaveform(
 private fun MediaAttachmentDrawer(
     activeTab: String,
     selectedUris: List<Uri>,
+    inviteCode: String,
+    serverName: String,
     onSelectTab: (String) -> Unit,
     onToggleUriSelection: (Uri) -> Unit,
+    onCaptureBitmap: (android.graphics.Bitmap) -> Unit,
+    onCreatePoll: (question: String, options: List<String>) -> Unit,
+    onStartThread: (title: String, openingMessage: String) -> Unit,
+    onPickFile: (Uri) -> Unit,
+    onQuickToolMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val deviceImages = remember { mutableStateListOf<Uri>() }
+    var pollQuestion by remember { mutableStateOf("") }
+    var pollOption1 by remember { mutableStateOf("") }
+    var pollOption2 by remember { mutableStateOf("") }
+    var pollOption3 by remember { mutableStateOf("") }
+    var threadTitle by remember { mutableStateOf("") }
+    var threadBody by remember { mutableStateOf("") }
 
     val requiredPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         Manifest.permission.READ_MEDIA_IMAGES
@@ -1610,77 +2004,52 @@ private fun MediaAttachmentDrawer(
         hasStoragePermission = granted
     }
 
-    // Auto-request storage permission on drawer open if not yet granted
-    LaunchedEffect(Unit) {
-        if (!hasStoragePermission) {
-            permissionLauncher.launch(requiredPermission)
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicturePreview()
+    ) { bitmap ->
+        if (bitmap != null) {
+            onCaptureBitmap(bitmap)
         }
     }
 
-    // Launcher for camera preview capture
-    val cameraLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicturePreview()
-    ) { _ ->
-        // Query latest camera picture
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onPickFile(uri)
+        }
     }
 
-    // Load media directly into the media section
     LaunchedEffect(hasStoragePermission) {
+        if (!hasStoragePermission) return@LaunchedEffect
         withContext(Dispatchers.IO) {
             val queriedList = mutableListOf<Uri>()
-
-            // 1. Query device MediaStore if permission is granted
-            if (hasStoragePermission) {
-                val projection = arrayOf(
-                    MediaStore.Images.Media._ID,
-                    MediaStore.Images.Media.DATE_ADDED
-                )
-                val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
-                try {
-                    context.contentResolver.query(
-                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                        projection,
-                        null,
-                        null,
-                        sortOrder
-                    )?.use { cursor ->
-                        val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                        var count = 0
-                        while (cursor.moveToNext() && count < 60) {
-                            val id = cursor.getLong(idColumn)
-                            val contentUri = ContentUris.withAppendedId(
-                                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                                id
-                            )
-                            queriedList.add(contentUri)
-                            count++
-                        }
-                    }
-                } catch (e: Exception) {
-                    Log.w("MediaAttachmentDrawer", "MediaStore query note: ${e.message}")
-                }
-            }
-
-            // 2. Always bundle campus media photos so media is immediately visible directly in the section
-            val campusDrawables = listOf(
-                com.campus.network.core.ui.R.drawable.place_photo_1,
-                com.campus.network.core.ui.R.drawable.place_photo_3,
-                com.campus.network.core.ui.R.drawable.course_thumb_1,
-                com.campus.network.core.ui.R.drawable.course_thumb_3,
-                com.campus.network.core.ui.R.drawable.course_thumb_6,
-                com.campus.network.core.ui.R.drawable.onboarding_bridge_scenic,
-                com.campus.network.core.ui.R.drawable.event_thumb_paws,
-                com.campus.network.core.ui.R.drawable.student_rk,
-                com.campus.network.core.ui.R.drawable.student_andrew,
-                com.campus.network.core.ui.R.drawable.student_june
+            val projection = arrayOf(
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.DATE_ADDED
             )
-            for (resId in campusDrawables) {
-                val uri = Uri.parse("android.resource://${context.packageName}/$resId")
-                if (!queriedList.contains(uri)) {
-                    queriedList.add(uri)
+            val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
+            try {
+                context.contentResolver.query(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    projection,
+                    null,
+                    null,
+                    sortOrder
+                )?.use { cursor ->
+                    val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                    var count = 0
+                    while (cursor.moveToNext() && count < 60) {
+                        val id = cursor.getLong(idColumn)
+                        queriedList.add(
+                            ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                        )
+                        count++
+                    }
                 }
+            } catch (e: Exception) {
+                Log.w("MediaAttachmentDrawer", "MediaStore query note: ${e.message}")
             }
-
             withContext(Dispatchers.Main) {
                 deviceImages.clear()
                 deviceImages.addAll(queriedList)
@@ -1696,73 +2065,202 @@ private fun MediaAttachmentDrawer(
     ) {
         HorizontalDivider(thickness = 0.8.dp, color = Color(0xFFE3E5E8))
 
-        // HORIZONTAL PHOTO / CAMERA ROW (LOADED DIRECTLY IN SECTION)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Camera Tile (Dark square tile with Camera icon)
-            Box(
-                modifier = Modifier
-                    .size(76.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF2B2D31))
-                    .clickable {
-                        cameraLauncher.launch(null)
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.CameraAlt,
-                    contentDescription = "Take Photo",
-                    tint = Color.White,
-                    modifier = Modifier.size(28.dp)
-                )
-            }
-
-            // Real Media Loaded directly in the section (No transition to other screens)
-            deviceImages.forEach { uri ->
-                val isSelected = selectedUris.contains(uri)
-                val selectionNumber = if (isSelected) selectedUris.indexOf(uri) + 1 else null
-
-                Box(
-                    modifier = Modifier
-                        .size(76.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { onToggleUriSelection(uri) }
+        when (activeTab) {
+            "Poll" -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current)
-                            .data(uri)
-                            .crossfade(true)
-                            .build(),
-                        contentDescription = "Media item",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                    Text("Create a Poll", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Color(0xFF1E1F22))
+                    OutlinedTextField(
+                        value = pollQuestion,
+                        onValueChange = { pollQuestion = it },
+                        label = { Text("Question") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
-
-                    // Selection Circle Badge at top right
+                    OutlinedTextField(
+                        value = pollOption1,
+                        onValueChange = { pollOption1 = it },
+                        label = { Text("Option 1") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = pollOption2,
+                        onValueChange = { pollOption2 = it },
+                        label = { Text("Option 2") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = pollOption3,
+                        onValueChange = { pollOption3 = it },
+                        label = { Text("Option 3 (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            onCreatePoll(pollQuestion, listOf(pollOption1, pollOption2, pollOption3))
+                            pollQuestion = ""; pollOption1 = ""; pollOption2 = ""; pollOption3 = ""
+                        },
+                        enabled = pollQuestion.isNotBlank() && pollOption1.isNotBlank() && pollOption2.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Post Poll", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            "Thread" -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Start a Discussion Thread", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Color(0xFF1E1F22))
+                    OutlinedTextField(
+                        value = threadTitle,
+                        onValueChange = { threadTitle = it },
+                        label = { Text("Topic Title") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = threadBody,
+                        onValueChange = { threadBody = it },
+                        label = { Text("Opening message") },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            onStartThread(threadTitle.trim(), threadBody.trim())
+                            threadTitle = ""; threadBody = ""
+                        },
+                        enabled = threadTitle.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Start Thread", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            "Apps" -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Campus Quick Tools", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Color(0xFF1E1F22))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                val codeLabel = inviteCode.ifBlank { serverName }
+                                onQuickToolMessage("Join ${serverName.ifBlank { "our server" }}: https://campus.app/invite/$codeLabel")
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Share Invite", fontSize = 12.5.sp) }
+                        OutlinedButton(
+                            onClick = { onCreatePoll("Quick check-in: Ready for tonight's study session?", listOf("Yes, joining!", "Running 15m late", "Can't make it")) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Study Check-in", fontSize = 12.5.sp) }
+                    }
+                }
+            }
+            "Files" -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Upload PDF, Document, ZIP, or Code File (max 15 MB)", fontSize = 13.sp, color = Color(0xFF475569))
+                    Button(
+                        onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5))
+                    ) {
+                        Icon(Icons.Default.Description, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Choose File from Device", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            else -> {
+                // Photos + Camera Row (Real Device MediaStore only)
+                if (!hasStoragePermission) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Allow photo access to attach device photos", fontSize = 12.5.sp, color = Color(0xFF475569), modifier = Modifier.weight(1f))
+                        TextButton(onClick = { permissionLauncher.launch(requiredPermission) }) {
+                            Text("Grant", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Box(
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(5.dp)
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(if (isSelected) Color(0xFF007AFF) else Color(0x66000000))
-                            .border(1.5.dp, Color.White, CircleShape),
+                            .size(76.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF2B2D31))
+                            .clickable { cameraLauncher.launch(null) },
                         contentAlignment = Alignment.Center
                     ) {
-                        if (selectionNumber != null) {
-                            Text(
-                                text = "$selectionNumber",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
+                        Icon(
+                            imageVector = Icons.Default.CameraAlt,
+                            contentDescription = "Take Photo",
+                            tint = Color.White,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+
+                    deviceImages.forEach { uri ->
+                        val isSelected = selectedUris.contains(uri)
+                        val selectionNumber = if (isSelected) selectedUris.indexOf(uri) + 1 else null
+
+                        Box(
+                            modifier = Modifier
+                                .size(76.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onToggleUriSelection(uri) }
+                        ) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(LocalContext.current)
+                                    .data(uri)
+                                    .crossfade(true)
+                                    .build(),
+                                contentDescription = "Media item",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
                             )
+
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(5.dp)
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isSelected) Color(0xFF007AFF) else Color(0x66000000))
+                                    .border(1.5.dp, Color.White, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (selectionNumber != null) {
+                                    Text(
+                                        text = "$selectionNumber",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1796,10 +2294,7 @@ private fun MediaAttachmentDrawer(
                         .selectable(
                             selected = isActive,
                             role = Role.Tab,
-                            onClick = {
-                                // Switches tab in-place without transitioning to another screen
-                                onSelectTab(tabId)
-                            }
+                            onClick = { onSelectTab(tabId) }
                         )
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,

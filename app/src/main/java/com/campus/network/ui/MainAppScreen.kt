@@ -65,6 +65,7 @@ import com.campus.network.feature.messages.MessagesEvent
 import com.campus.network.ui.navigation.CampusNavHost
 import com.campus.network.ui.navigation.Screen
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun MainAppScreen(
@@ -79,7 +80,6 @@ fun MainAppScreen(
     val currentRoute = navBackStackEntry?.destination?.route
     val currentBaseRoute = currentRoute?.substringBefore("?")?.substringBefore("/")
     val networkState = rememberCampusNetworkState()
-    val shouldShowGlobalNetworkError = !networkState.isOnline && currentBaseRoute != Screen.Splash.route
     var wasOffline by remember { mutableStateOf(!networkState.isOnline) }
 
     val studentProfileRepository = container.studentProfileRepository
@@ -103,6 +103,10 @@ fun MainAppScreen(
             }
         }
     )
+    val messagesUiState by messagesViewModel.uiState.collectAsStateWithLifecycle()
+    val shouldShowGlobalNetworkError = !networkState.isOnline &&
+        currentBaseRoute != Screen.Splash.route &&
+        messagesUiState.callState == null
 
     LaunchedEffect(networkState.isOnline) {
         if (!networkState.isOnline) {
@@ -186,6 +190,19 @@ fun MainAppScreen(
                 activeEmail
             )
             com.campus.network.notifications.CampusNotificationPollManager.triggerNextPolledNotification(context)
+            com.google.firebase.messaging.FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+                val cleanToken = token?.trim().orEmpty()
+                if (cleanToken.isNotBlank()) {
+                    com.campus.network.core.ui.notifications.CampusSystemNotificationCenter.saveFcmToken(context, cleanToken)
+                    coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching {
+                            com.campus.network.core.network.SupabaseSdkClientProvider.ensureSessionLoaded()
+                            com.campus.network.core.data.CallSignalingRepository(container.supabaseClient)
+                                .registerPushToken(activeUserId, cleanToken)
+                        }
+                    }
+                }
+            }
             container.liveStreamRealtimeCoordinator.start(
                 currentUserIdProvider = { activeUserId },
                 onOtherUserWentLive = { stream ->
@@ -274,6 +291,12 @@ fun MainAppScreen(
                     navigateDeepLinkToTab(resolveNotificationDeepLinkRoute(deepLink))
                 }
                 is com.campus.network.core.ui.notifications.CampusNotificationDeepLink.OpenIncomingCall -> {
+                    com.campus.network.call.IncomingCallService.stopRinging(context, deepLink.callSessionId)
+                    com.campus.network.core.ui.notifications.CampusSystemNotificationCenter.cancelIncomingCallNotification(
+                        context = context,
+                        peerId = deepLink.peerId,
+                        callSessionId = deepLink.callSessionId
+                    )
                     // Answer path must present INCOMING UI + ringtone accept — never Start*Call (outgoing).
                     messagesViewModel.onEvent(
                         com.campus.network.feature.messages.MessagesEvent.OpenOrCreateDirectChat(
@@ -287,7 +310,9 @@ fun MainAppScreen(
                                 ?: deepLink.peerId,
                             peerId = deepLink.peerId,
                             peerName = deepLink.peerName,
-                            isVideo = deepLink.isVideo
+                            isVideo = deepLink.isVideo,
+                            peerAvatarUrl = deepLink.peerAvatarUrl,
+                            autoAccept = deepLink.autoAccept
                         )
                     )
                     navigateDeepLinkToTab(resolveNotificationDeepLinkRoute(deepLink))
@@ -316,6 +341,12 @@ fun MainAppScreen(
                     navigateDeepLinkToOverlay(resolveNotificationDeepLinkRoute(deepLink))
                 }
                 is com.campus.network.core.ui.notifications.CampusNotificationDeepLink.OpenGuildChannels -> {
+                    navigateDeepLinkToTab(resolveNotificationDeepLinkRoute(deepLink))
+                }
+                is com.campus.network.core.ui.notifications.CampusNotificationDeepLink.OpenServerInvite -> {
+                    channelsViewModel.onEvent(
+                        com.campus.network.feature.channels.ChannelsEvent.JoinServerByInvite(deepLink.code)
+                    )
                     navigateDeepLinkToTab(resolveNotificationDeepLinkRoute(deepLink))
                 }
                 is com.campus.network.core.ui.notifications.CampusNotificationDeepLink.OpenFriendRequest -> {
@@ -493,6 +524,8 @@ internal fun resolveNotificationDeepLinkRoute(
         Screen.LiveFeed.createRoute(streamId)
     }
     is com.campus.network.core.ui.notifications.CampusNotificationDeepLink.OpenGuildChannels ->
+        Screen.Channels.route
+    is com.campus.network.core.ui.notifications.CampusNotificationDeepLink.OpenServerInvite ->
         Screen.Channels.route
     is com.campus.network.core.ui.notifications.CampusNotificationDeepLink.OpenFriendRequest ->
         Screen.Notifications.route

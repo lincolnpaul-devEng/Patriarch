@@ -21,10 +21,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
+import android.os.Build
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.ui.platform.LocalContext
+import com.campus.network.core.ui.notifications.CampusSystemNotificationCenter
 import com.campus.network.core.ui.accessibility.accessibleHeading
 import com.campus.network.core.ui.accessibility.accessiblePane
 import com.campus.network.core.ui.accessibility.accessibleTouchTarget
@@ -286,6 +289,41 @@ fun NotificationSettingsScreen(
                 ) {
                     // Top Section: Enable push notifications
                     item {
+                        val context = LocalContext.current
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                            !CampusSystemNotificationCenter.canUseFullScreenIntent(context)
+                        ) {
+                            Surface(
+                                color = Color(0xFFFFFBEB),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                                    .clickable {
+                                        context.startActivity(
+                                            CampusSystemNotificationCenter.createManageFullScreenIntentSettingsIntent(
+                                                context
+                                            )
+                                        )
+                                    }
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    Text(
+                                        text = "Enable full-screen incoming calls",
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF92400E)
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "Tap to allow lock-screen audio and video call ringing in Android settings.",
+                                        fontSize = 12.5.sp,
+                                        color = Color(0xFF78350F)
+                                    )
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

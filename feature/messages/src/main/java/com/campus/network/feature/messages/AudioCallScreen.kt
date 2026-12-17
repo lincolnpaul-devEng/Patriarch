@@ -58,6 +58,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -126,6 +127,12 @@ fun AudioCallScreen(
         } else {
             pendingPermissionEvent = targetEvent
             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    LaunchedEffect(callState.callSessionId, callState.pendingAutoAccept, callState.status) {
+        if (callState.status == CallStatus.INCOMING && callState.pendingAutoAccept) {
+            launchWithMicPermission(MessagesEvent.AcceptCall)
         }
     }
 

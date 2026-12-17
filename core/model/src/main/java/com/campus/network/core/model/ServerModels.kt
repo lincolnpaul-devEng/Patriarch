@@ -18,6 +18,7 @@ enum class ServerMemberRole {
     OWNER,
     ADMIN,
     MODERATOR,
+    CONTRIBUTOR,
     MEMBER,
     GUEST
 }
@@ -47,6 +48,11 @@ data class Server(
     val isVerified: Boolean = false,
     val memberCount: Int = 1,
     val inviteCode: String = "",
+    val isPublic: Boolean = true,
+    val boostCount: Int = 0,
+    val guideWelcomeMessage: String = "",
+    val guideChecklistJson: String = "[]",
+    val roleTagsJson: String = "[]",
     val createdAtEpochMs: Long = System.currentTimeMillis(),
     val syncStatus: String = SyncStatus.SYNCED.name,
     val syncId: String? = null
@@ -65,6 +71,7 @@ data class ServerChannel(
     val unreadCount: Int = 0,
     val isPinned: Boolean = false,
     val orderIndex: Int = 0,
+    val minWriteRole: String = "MEMBER",
     val syncStatus: String = SyncStatus.SYNCED.name,
     val syncId: String? = null
 )
@@ -99,8 +106,53 @@ data class ServerMember(
     val customStatus: String? = null,
     val joinedAtEpochMs: Long = System.currentTimeMillis(),
     val badge: String? = null,
+    val mutedUntilEpochMs: Long? = null,
     val syncStatus: String = SyncStatus.SYNCED.name,
     val syncId: String? = null
+)
+
+data class ServerMemberSettings(
+    val serverId: String,
+    val userId: String = "",
+    val notificationLevel: String = "All Messages",
+    val showAllChannels: Boolean = true,
+    val hideMutedChannels: Boolean = false,
+    val mutedChannelIds: Set<String> = emptySet(),
+    val allowDirectMessages: Boolean = true,
+    val allowMessageRequests: Boolean = true,
+    val completedGuideSteps: Set<String> = emptySet(),
+    val selectedTags: Set<String> = emptySet(),
+    val updatedAtEpochMs: Long = 0L
+)
+
+data class ServerBan(
+    val id: String,
+    val serverId: String,
+    val userId: String,
+    val bannedBy: String,
+    val reason: String = "",
+    val expiresAtEpochMs: Long? = null,
+    val createdAtEpochMs: Long = 0L
+)
+
+data class ServerGuideStep(
+    val id: String,
+    val title: String,
+    val description: String = "",
+    val targetChannelName: String = "general"
+)
+
+data class ChannelPollMetadata(
+    val question: String,
+    val options: List<String>,
+    val votesByUser: Map<String, Int> = emptyMap()
+)
+
+data class ChannelFileMetadata(
+    val fileName: String,
+    val fileUrl: String,
+    val mimeType: String = "application/octet-stream",
+    val sizeBytes: Long = 0L
 )
 
 /**

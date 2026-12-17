@@ -1,3 +1,7 @@
+- Separated Social Feed creator profiles into distinct Owner, Follower, and Non-Follower views and prevented self-follow or self-DM across all account aliases.
+- Purged leftover integration-test profiles, servers, and orphaned test records from production database.
+- Added WhatsApp-style background, killed-state, and lock-screen incoming audio & video call ringing (`IncomingCallService`, `IncomingCallActivity`, Android 14/15 `FullScreenIntent` guard, remote Decline/Cancel sync, and crash-safe cold-start call answering).
+- Completed full Server, Channel, and Membership management: RBAC role hierarchy & moderation (kick, ban, unban, 1h mute, ownership transfer), multi-invite & deep link support (`patriarch://invite`), Stream voice channels, Server Guide, Channels & Roles, Boost progression, message threads/pins/polls/files, and live realtime sync.
 - Added real GIPHY GIF, Unicode emoji picker, and voice recording / audio upload & inline playback across Social Feed comments, quotes, and posts.
 - Added full-screen Social Feeds screen (For You / Following, live Supabase posts, likes, reposts, quotes, replies, search, and creator profiles) synced with the app's global light and dark theme.
 - Hid the global bottom tab bar inside Feeds for an immersive timeline—tap the floating Home button (or Back) to return to Home.

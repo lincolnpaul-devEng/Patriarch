@@ -281,7 +281,9 @@ class StudentProfileRepository(
             .takeIf { it.universityEmail.isNotBlank() }
     }
 
-    private val _isAuthenticatedSession = MutableStateFlow(false)
+    private val _isAuthenticatedSession = MutableStateFlow(
+        runCatching { SupabaseSessionStore.accessToken() != null }.getOrDefault(false)
+    )
     val isAuthenticatedSession = _isAuthenticatedSession.asStateFlow()
 
     private val _isGuestSession = MutableStateFlow(false)

@@ -2,6 +2,8 @@ package com.campus.network
 
 import android.content.Context
 import coil.Coil
+import com.campus.network.call.IncomingCallService
+import com.campus.network.core.data.CallSignalingRepository
 import com.campus.network.core.data.SyncWatermarkStore
 import com.campus.network.core.model.stableUserId
 import com.campus.network.core.network.StreamChatEngine
@@ -53,7 +55,14 @@ object AccountSessionManager {
         container?.mapRealtimeCoordinator?.stop()
         profileViewModel?.resetDeletionState()
 
-        // 2. Stop & clear notifications and system notification shade
+        // 2. Stop & clear notifications, incoming call ringing, and unregister this device's FCM token
+        val activeToken = CampusSystemNotificationCenter.getFcmToken(appContext)
+        if (outgoingUserId.isNotBlank() && !activeToken.isNullOrBlank()) {
+            withContext(Dispatchers.IO) {
+                runCatching { CallSignalingRepository().unregisterPushToken(outgoingUserId, activeToken) }
+            }
+        }
+        IncomingCallService.stopRinging(appContext, null)
         CampusNotificationPollManager.pauseForegroundPolling()
         CampusNotificationPollManager.setRecipientUserId(appContext, null, null)
         CampusSystemNotificationCenter.setActiveUserId(appContext, null)

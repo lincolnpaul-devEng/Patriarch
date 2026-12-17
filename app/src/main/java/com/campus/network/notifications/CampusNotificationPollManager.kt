@@ -11,6 +11,11 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.campus.network.BuildConfig
+import com.campus.network.call.IncomingCallCoordinator
+import com.campus.network.call.IncomingCallService
+import com.campus.network.core.data.CallSignalingRepository
+import com.campus.network.core.data.SupabaseProfileNameResolver
+import com.campus.network.core.network.SupabaseSdkClientProvider
 import com.campus.network.core.ui.notifications.CampusSystemNotificationCenter
 import com.campus.network.core.model.isRealProfileDisplayName
 import com.google.firebase.messaging.FirebaseMessaging
@@ -76,6 +81,15 @@ object CampusNotificationPollManager {
             FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
                 if (!token.isNullOrBlank()) {
                     CampusSystemNotificationCenter.saveFcmToken(appContext, token)
+                    val activeUserId = CampusSystemNotificationCenter.getActiveUserId(appContext)
+                    if (!activeUserId.isNullOrBlank()) {
+                        scope.launch {
+                            runCatching {
+                                SupabaseSdkClientProvider.ensureSessionLoaded()
+                                CallSignalingRepository().registerPushToken(activeUserId, token)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -400,8 +414,86 @@ object CampusNotificationPollManager {
                 }
                 postedAny
             }
-        }.getOrDefault(false)
+        }.getOrDefault(false).also { postedNotif ->
+            if (!CampusSystemNotificationCenter.isAppInForeground) {
+                pollActiveIncomingCalls(context, supabaseUrl, supabaseKey, jwt)
+            }
+        }
     }
+
+    private suspend fun pollActiveIncomingCalls(
+        context: Context,
+        supabaseUrl: String,
+        supabaseKey: String,
+        jwt: String
+    ) {
+        if (CampusSystemNotificationCenter.isAppInForeground) return
+        val prefs = context.getSharedPreferences(PREFS_POLL, Context.MODE_PRIVATE)
+        val recipientId = CampusSystemNotificationCenter.getActiveUserId(context)
+            ?: prefs.getString(KEY_RECIPIENT_USER_ID, null)?.takeIf { it.isNotBlank() }
+        val recipientEmail = prefs.getString(KEY_RECIPIENT_USER_EMAIL, null)?.takeIf { it.isNotBlank() }
+        val authUserId = com.campus.network.core.network.SupabaseSessionStore.currentAuthUserId()
+        val candidateIds = listOfNotNull(
+            recipientId?.trim()?.takeIf { it.isNotBlank() },
+            recipientEmail?.trim()?.lowercase()?.takeIf { it.isNotBlank() },
+            authUserId
+        ).distinctBy { it.lowercase() }
+        if (candidateIds.isEmpty()) return
+
+        val calleeFilter = if (candidateIds.size == 1) {
+            "&callee_id=eq.${URLEncoder.encode(candidateIds.first(), "UTF-8")}"
+        } else {
+            val joined = candidateIds.joinToString(",") { URLEncoder.encode(it, "UTF-8") }
+            "&callee_id=in.($joined)"
+        }
+        val req = Request.Builder()
+            .url(
+                "$supabaseUrl/rest/v1/campus_call_sessions?select=id,caller_id,caller_name,media_kind,created_at_epoch_ms" +
+                    "&status=eq.RINGING$calleeFilter&order=created_at_epoch_ms.desc&limit=1"
+            )
+            .addHeader("apikey", supabaseKey)
+            .addHeader("Authorization", "Bearer $jwt")
+            .get()
+            .build()
+
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use
+                val arr = JSONArray(resp.body?.string() ?: return@use)
+                if (arr.length() == 0) return@use
+                val row = arr.getJSONObject(0)
+                val sessionId = row.optString("id", "").trim()
+                val callerId = row.optString("caller_id", "").trim()
+                val createdAt = row.optLong("created_at_epoch_ms", 0L)
+                if (sessionId.isBlank() || callerId.isBlank()) return@use
+                if (IncomingCallCoordinator.isAlreadyRingingOrTerminated(sessionId)) return@use
+                if (!IncomingCallCoordinator.isIncomingPushFresh(createdAt)) return@use
+
+                val profile = runCatching {
+                    SupabaseProfileNameResolver(SupabaseSdkClientProvider.defaultClient)
+                        .resolveByExactUserIds(listOf(callerId))[callerId.lowercase()]
+                }.getOrNull()
+                val callerName = profile?.name?.takeIf { it.isRealProfileDisplayName() }
+                    ?: row.optString("caller_name", "").takeIf { it.isRealProfileDisplayName() }
+                    ?: "Campus Call"
+                val isVideo = row.optString("media_kind", "AUDIO").equals("VIDEO", ignoreCase = true)
+
+                IncomingCallService.startRingingSafely(
+                    context = context,
+                    sessionId = sessionId,
+                    peerId = callerId,
+                    callerName = callerName,
+                    callerAvatarUrl = profile?.avatarUrl,
+                    isVideo = isVideo
+                )
+            }
+        }
+    }
+
+    fun getSavedRecipientEmail(context: Context): String? =
+        context.applicationContext.getSharedPreferences(PREFS_POLL, Context.MODE_PRIVATE)
+            .getString(KEY_RECIPIENT_USER_EMAIL, null)
+            ?.takeIf { it.isNotBlank() }
 
     /** Bind poll filter to the signed-in student so we only surface their inbox rows. */
     fun setRecipientUserId(context: Context, userId: String?, email: String? = null) {

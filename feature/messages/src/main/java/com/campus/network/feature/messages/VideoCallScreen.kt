@@ -149,6 +149,12 @@ fun VideoCallScreen(
         }
     }
 
+    LaunchedEffect(callState.callSessionId, callState.pendingAutoAccept, callState.status) {
+        if (callState.status == CallStatus.INCOMING && callState.pendingAutoAccept) {
+            launchAfterPermissions(MessagesEvent.AcceptCall)
+        }
+    }
+
     // Keep white status-bar icons crisp on dark Video Call canvas.
     DisposableEffect(view) {
         var ctx: Context = view.context

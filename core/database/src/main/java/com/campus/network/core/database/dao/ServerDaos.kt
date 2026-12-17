@@ -10,6 +10,7 @@ import com.campus.network.core.database.entity.ServerChannelMessageEntity
 import com.campus.network.core.database.entity.ServerEntity
 import com.campus.network.core.database.entity.ServerInviteEntity
 import com.campus.network.core.database.entity.ServerMemberEntity
+import com.campus.network.core.database.entity.ServerMemberSettingsEntity
 import com.campus.network.core.database.entity.ServerRuleEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -95,8 +96,17 @@ interface ServerChannelDao {
     @Query("DELETE FROM server_channels WHERE id = :channelId")
     suspend fun deleteChannel(channelId: String)
 
+    @Query("DELETE FROM server_channels WHERE serverId = :serverId AND id NOT IN (:validIds) AND syncStatus != 'PENDING'")
+    suspend fun deleteChannelsNotIn(serverId: String, validIds: List<String>)
+
+    @Query("UPDATE server_channels SET name = :name, topic = :topic, categoryName = :categoryName, minWriteRole = :minWriteRole WHERE id = :channelId")
+    suspend fun updateChannelDetails(channelId: String, name: String, topic: String, categoryName: String, minWriteRole: String)
+
     @Query("UPDATE server_channels SET unreadCount = 0 WHERE id = :channelId")
     suspend fun markChannelRead(channelId: String)
+
+    @Query("UPDATE server_channels SET unreadCount = 0 WHERE serverId = :serverId")
+    suspend fun markAllChannelsReadForServer(serverId: String)
 }
 
 @Dao
@@ -302,4 +312,34 @@ interface ServerChannelMessageDao {
     @Query("DELETE FROM server_channel_messages WHERE channelId = :channelId")
     suspend fun clearChannelMessages(channelId: String)
 
+    @Query("DELETE FROM server_channel_messages WHERE id = :messageId")
+    suspend fun deleteMessage(messageId: String)
+
+    @Query("UPDATE server_channel_messages SET isPinned = :isPinned WHERE id = :messageId")
+    suspend fun updatePin(messageId: String, isPinned: Boolean)
+
+    @Query("UPDATE server_channel_messages SET reactionsJson = :reactionsJson, reactionCount = :reactionCount WHERE id = :messageId")
+    suspend fun updateReactions(messageId: String, reactionsJson: String, reactionCount: Int)
+
+    @Query("UPDATE server_channel_messages SET metadataJson = :metadataJson WHERE id = :messageId")
+    suspend fun updateMetadata(messageId: String, metadataJson: String)
+
+    @Query("SELECT * FROM server_channel_messages WHERE channelId = :channelId AND text LIKE '%' || :query || '%' ORDER BY timestampEpochMs DESC LIMIT :limit")
+    suspend fun searchMessages(channelId: String, query: String, limit: Int = 40): List<ServerChannelMessageEntity>
+
+}
+
+@Dao
+interface ServerMemberSettingsDao {
+    @Query("SELECT * FROM server_member_settings WHERE serverId = :serverId LIMIT 1")
+    fun observeSettings(serverId: String): Flow<ServerMemberSettingsEntity?>
+
+    @Query("SELECT * FROM server_member_settings WHERE serverId = :serverId LIMIT 1")
+    suspend fun getSettingsSync(serverId: String): ServerMemberSettingsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSettings(settings: ServerMemberSettingsEntity)
+
+    @Query("DELETE FROM server_member_settings")
+    suspend fun clearAllSettings()
 }

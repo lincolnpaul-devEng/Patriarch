@@ -13,8 +13,10 @@ import androidx.compose.runtime.getValue
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import com.campus.network.call.IncomingCallService
 import com.campus.network.core.data.UserPresenceRepository
 import com.campus.network.core.model.stableUserId
+import com.campus.network.core.ui.notifications.CampusPushType
 import com.campus.network.core.ui.notifications.CampusSystemNotificationCenter
 import com.campus.network.core.ui.theme.CampusNetworkTheme
 import com.campus.network.core.ui.theme.CampusThemeController
@@ -37,6 +39,7 @@ import kotlinx.coroutines.launch
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     private val requiredAppUpdate = MutableStateFlow<RemoteAppVersion?>(null)
+    private val isOpeningIncomingCall = MutableStateFlow(false)
     private var lastUpdateCheckAtMs: Long = 0L
     private var presenceHeartbeatJob: Job? = null
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -52,6 +55,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        handleIncomingCallIntentCleanup(intent)
         CampusSystemNotificationCenter.emitDeepLinkFromIntent(intent)
         checkForCloudAppUpdate(force = true)
 
@@ -60,9 +64,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             val isDarkMode by CampusThemeController.isDarkMode.collectAsState()
             val pendingUpdate by requiredAppUpdate.collectAsState()
+            val openingCall by isOpeningIncomingCall.collectAsState()
             CampusNetworkTheme(darkTheme = isDarkMode) {
                 val update = pendingUpdate
-                if (update != null) {
+                if (update != null && !openingCall) {
                     UpdateRequiredScreen(remoteVersion = update)
                 } else {
                     MainAppScreen(
@@ -76,6 +81,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        CampusSystemNotificationCenter.isAppInForeground = true
         checkForCloudAppUpdate(force = false)
         CampusNotificationPollManager.resumeForegroundPolling(this)
         val container = (application as CampusApplication).container
@@ -100,6 +106,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        CampusSystemNotificationCenter.isAppInForeground = false
         presenceHeartbeatJob?.cancel()
         presenceHeartbeatJob = null
         CampusNotificationPollManager.pauseForegroundPolling()
@@ -117,7 +124,20 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleIncomingCallIntentCleanup(intent)
         CampusSystemNotificationCenter.emitDeepLinkFromIntent(intent)
+    }
+
+    private fun handleIncomingCallIntentCleanup(targetIntent: Intent?) {
+        val isIncomingCall = targetIntent?.getStringExtra(CampusSystemNotificationCenter.EXTRA_PUSH_TYPE) ==
+            CampusPushType.INCOMING_CALL.name
+        isOpeningIncomingCall.value = isIncomingCall
+        if (isIncomingCall) {
+            val sessionId = targetIntent?.getStringExtra(CampusSystemNotificationCenter.EXTRA_CALL_SESSION_ID)
+            val peerId = targetIntent?.getStringExtra(CampusSystemNotificationCenter.EXTRA_THREAD_ID).orEmpty()
+            IncomingCallService.stopRinging(this, sessionId)
+            CampusSystemNotificationCenter.cancelIncomingCallNotification(this, peerId, sessionId)
+        }
     }
 
     override fun onRequestPermissionsResult(

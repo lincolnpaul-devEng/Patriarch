@@ -150,6 +150,7 @@ data class CallUiState(
     val connectionState: String = "Connecting…",
     val callSessionId: String? = null,
     val isIncoming: Boolean = false,
+    val pendingAutoAccept: Boolean = false,
     val mediaProviderReady: Boolean = false,
     val activeVoiceFilter: com.campus.network.feature.messages.audio.VoiceFilterPreset = com.campus.network.feature.messages.audio.VoiceFilterPreset.NATURAL,
     val customPitchShift: Float = 0f,
@@ -229,7 +230,9 @@ sealed interface MessagesEvent {
         val sessionId: String,
         val peerId: String,
         val peerName: String,
-        val isVideo: Boolean
+        val isVideo: Boolean,
+        val peerAvatarUrl: String? = null,
+        val autoAccept: Boolean = false
     ) : MessagesEvent
     object EndCall : MessagesEvent
     object RetryCall : MessagesEvent

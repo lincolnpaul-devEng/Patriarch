@@ -13,10 +13,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,6 +64,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Signpost
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -84,6 +87,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -101,17 +105,25 @@ import com.campus.network.core.ui.accessibility.accessibleHeading
 import com.campus.network.core.ui.accessibility.accessibleLiveRegion
 import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import com.campus.network.core.ui.accessibility.rememberReducedMotionEnabled
+import com.campus.network.feature.channels.audio.VoiceChannelState
+import com.campus.network.feature.channels.audio.VoiceConnectionState
 import com.campus.network.feature.channels.components.ChannelChatScreen
 import com.campus.network.feature.channels.components.ChannelProfileScreen
+import com.campus.network.feature.channels.components.ChannelSettingsSheet
+import com.campus.network.feature.channels.components.ChannelThreadSheet
+import com.campus.network.feature.channels.components.ChannelsAndRolesSheet
 import com.campus.network.feature.channels.components.CreateChannelModalSheet
 import com.campus.network.feature.channels.components.DiscoverServersPanel
 import com.campus.network.feature.channels.components.EditServerProfileSheet
 import com.campus.network.feature.channels.components.EditServerSettingsSheet
+import com.campus.network.feature.channels.components.ServerBoostDialog
+import com.campus.network.feature.channels.components.ServerGuideSheet
 import com.campus.network.feature.channels.components.ServerInviteSheet
 import com.campus.network.feature.channels.components.ServerMemberProfileSheet
 import com.campus.network.feature.channels.components.ServerMembersSheet
 import com.campus.network.feature.channels.components.ServerProfileDrawer
 import com.campus.network.feature.channels.components.ServerRulesSheet
+import com.campus.network.feature.channels.components.VoiceChannelSheet
 import com.campus.network.feature.channels.model.ChannelViewMode
 import com.campus.network.feature.channels.model.ServerRoleType
 import com.campus.network.core.ui.components.CampusInlineNetworkAlertCard
@@ -155,9 +167,11 @@ fun ChannelsScreen(
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val reducedMotion = rememberReducedMotionEnabled()
+    var showBoostDialog by remember { mutableStateOf(false) }
 
     // Android back navigation per view mode
     BackHandler(
@@ -209,7 +223,8 @@ fun ChannelsScreen(
                         onNavigateToChannelChat = onNavigateToChannelChat,
                         onNavigateToMessages = onNavigateToMessages,
                         onProfileClick = onNavigateToProfile,
-                        onNotificationClick = onNavigateToNotifications
+                        onNotificationClick = onNavigateToNotifications,
+                        onOpenBoostDialog = { showBoostDialog = true }
                     )
                 }
 
@@ -241,17 +256,33 @@ fun ChannelsScreen(
         }
 
         // SERVER MEMBER PROFILE SHEET (Accessible globally across channels hub & channel profile)
-        if (uiState.selectedMemberForProfile != null) {
-            val targetServer = uiState.selectedServer ?: uiState.previewServer
-            val currentStudentId = uiState.studentProfile?.studentId?.ifBlank { uiState.studentProfile?.universityEmail }
-            val isCurrentOwner = targetServer != null && currentStudentId != null && currentStudentId.isNotBlank() && targetServer.ownerId == currentStudentId
+        val modalServer = uiState.selectedServer ?: uiState.activeChatServer ?: uiState.previewServer
+        val callerRole = uiState.currentUserRoleInSelectedServer
+        val isCurrentOwner = callerRole == ServerRoleType.OWNER
 
+        if (uiState.selectedMemberForProfile != null) {
             ServerMemberProfileSheet(
                 member = uiState.selectedMemberForProfile,
                 isOwner = isCurrentOwner,
+                callerRole = callerRole,
                 onUpdateMemberRole = { memberId, newRole ->
-                    if (targetServer != null) {
-                        viewModel.onEvent(ChannelsEvent.UpdateMemberRole(targetServer.id, memberId, newRole))
+                    if (modalServer != null) {
+                        viewModel.onEvent(ChannelsEvent.UpdateMemberRole(modalServer.id, memberId, newRole))
+                    }
+                },
+                onMuteMember = { userId, durationMinutes ->
+                    if (modalServer != null) {
+                        viewModel.onEvent(ChannelsEvent.MuteMember(modalServer.id, userId, durationMinutes))
+                    }
+                },
+                onKickMember = { userId, reason ->
+                    if (modalServer != null) {
+                        viewModel.onEvent(ChannelsEvent.KickMember(modalServer.id, userId, reason))
+                    }
+                },
+                onBanMember = { userId, reason ->
+                    if (modalServer != null) {
+                        viewModel.onEvent(ChannelsEvent.BanMember(modalServer.id, userId, reason))
                     }
                 },
                 onDismiss = {
@@ -294,6 +325,154 @@ fun ChannelsScreen(
             )
         }
 
+        // CHANNEL SETTINGS SHEET (Accessible from Hub long-press & Channel Profile top bar)
+        val channelToEdit = uiState.channelToEdit
+        if (channelToEdit != null && modalServer != null) {
+            val canManageChannel = callerRole in listOf(
+                ServerRoleType.OWNER,
+                ServerRoleType.ADMIN,
+                ServerRoleType.MODERATOR
+            )
+            ChannelSettingsSheet(
+                channel = channelToEdit,
+                canManageChannel = canManageChannel,
+                isMuted = uiState.activeServerMemberSettings.mutedChannelIds.contains(channelToEdit.id),
+                onDismiss = { viewModel.onEvent(ChannelsEvent.CloseChannelSettings) },
+                onSaveChannel = { name, topic, categoryName, minWriteRole ->
+                    viewModel.onEvent(
+                        ChannelsEvent.UpdateChannelSettings(
+                            serverId = modalServer.id,
+                            channelId = channelToEdit.id,
+                            name = name,
+                            topic = topic,
+                            categoryName = categoryName,
+                            minWriteRole = minWriteRole
+                        )
+                    )
+                },
+                onDeleteChannel = {
+                    viewModel.onEvent(
+                        ChannelsEvent.DeleteChannel(
+                            serverId = modalServer.id,
+                            channelId = channelToEdit.id
+                        )
+                    )
+                },
+                onToggleMute = {
+                    viewModel.onEvent(
+                        ChannelsEvent.ToggleChannelMuted(
+                            serverId = modalServer.id,
+                            channelId = channelToEdit.id
+                        )
+                    )
+                }
+            )
+        }
+
+        // SERVER GUIDE SHEET
+        if (uiState.isServerGuideOpen && modalServer != null) {
+            val canManageGuide = callerRole == ServerRoleType.OWNER || callerRole == ServerRoleType.ADMIN
+            ServerGuideSheet(
+                server = modalServer,
+                settings = uiState.activeServerMemberSettings,
+                canManageGuide = canManageGuide,
+                onDismiss = { viewModel.onEvent(ChannelsEvent.CloseServerGuide) },
+                onToggleStep = { stepId ->
+                    viewModel.onEvent(ChannelsEvent.ToggleGuideStep(modalServer.id, stepId))
+                },
+                onOpenChannelByName = { channelName ->
+                    val matched = modalServer.channels.firstOrNull {
+                        it.name.equals(channelName, ignoreCase = true)
+                    } ?: modalServer.channels.firstOrNull()
+                    viewModel.onEvent(ChannelsEvent.CloseServerGuide)
+                    if (matched != null) {
+                        if (matched.channelType == "voice") {
+                            viewModel.onEvent(ChannelsEvent.JoinVoiceChannel(context, matched))
+                        } else {
+                            viewModel.onEvent(ChannelsEvent.OpenChannelChat(matched))
+                        }
+                    }
+                },
+                onSaveGuide = { welcomeMessage, checklistJson ->
+                    viewModel.onEvent(
+                        ChannelsEvent.SaveServerGuide(
+                            serverId = modalServer.id,
+                            welcomeMessage = welcomeMessage,
+                            checklistJson = checklistJson
+                        )
+                    )
+                }
+            )
+        }
+
+        // CHANNELS & ROLES SHEET
+        if (uiState.isChannelsAndRolesOpen && modalServer != null) {
+            val canManageRoles = callerRole == ServerRoleType.OWNER || callerRole == ServerRoleType.ADMIN
+            ChannelsAndRolesSheet(
+                server = modalServer,
+                settings = uiState.activeServerMemberSettings,
+                initialTab = uiState.channelsAndRolesInitialTab,
+                canManageRoles = canManageRoles,
+                onDismiss = { viewModel.onEvent(ChannelsEvent.CloseChannelsAndRoles) },
+                onToggleRoleTag = { tag ->
+                    viewModel.onEvent(ChannelsEvent.ToggleSelfRoleTag(modalServer.id, tag))
+                },
+                onSaveRoleTags = { roleTagsJson ->
+                    viewModel.onEvent(ChannelsEvent.SaveServerRoleTags(modalServer.id, roleTagsJson))
+                },
+                onToggleChannelMuted = { channelId ->
+                    viewModel.onEvent(ChannelsEvent.ToggleChannelMuted(modalServer.id, channelId))
+                },
+                onSelectAndOpenChannel = { channel ->
+                    viewModel.onEvent(ChannelsEvent.CloseChannelsAndRoles)
+                    if (channel.channelType == "voice") {
+                        viewModel.onEvent(ChannelsEvent.JoinVoiceChannel(context, channel))
+                    } else {
+                        viewModel.onEvent(ChannelsEvent.OpenChannelChat(channel))
+                    }
+                }
+            )
+        }
+
+        // CHANNEL THREAD SHEET
+        val threadParent = uiState.activeThreadParent
+        if (threadParent != null) {
+            val threadReplies = remember(uiState.chatMessages, threadParent.id) {
+                uiState.chatMessages.filter { it.threadParentId == threadParent.id }
+            }
+            ChannelThreadSheet(
+                parentMessage = threadParent,
+                replies = threadReplies,
+                canReply = !uiState.isCurrentUserMutedInSelectedServer,
+                onDismiss = { viewModel.onEvent(ChannelsEvent.CloseThread) },
+                onSendReply = { text ->
+                    viewModel.onEvent(ChannelsEvent.SendThreadReply(threadParent.id, text))
+                }
+            )
+        }
+
+        // VOICE CHANNEL AUDIO SHEET
+        if (uiState.isVoiceSheetOpen) {
+            VoiceChannelSheet(
+                voiceState = uiState.voiceChannelState,
+                onDismiss = { viewModel.onEvent(ChannelsEvent.CloseVoiceSheet) },
+                onToggleMic = { viewModel.onEvent(ChannelsEvent.ToggleVoiceMic(context)) },
+                onToggleSpeaker = { viewModel.onEvent(ChannelsEvent.ToggleVoiceSpeaker) },
+                onLeaveVoice = { viewModel.onEvent(ChannelsEvent.LeaveVoiceChannel) }
+            )
+        }
+
+        // SERVER BOOST DIALOG
+        if (showBoostDialog && modalServer != null) {
+            ServerBoostDialog(
+                serverName = modalServer.name,
+                boostCount = modalServer.boostCount,
+                hasUserBoosted = uiState.hasUserBoostedActiveServer,
+                onDismiss = { showBoostDialog = false },
+                onToggleBoost = { viewModel.onEvent(ChannelsEvent.ToggleServerBoost(modalServer.id)) }
+            )
+        }
+
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
@@ -325,9 +504,11 @@ private fun patriarchServersHubContent(
     onNavigateToMessages: () -> Unit = {},
     onProfileClick: () -> Unit = {},
     onNotificationClick: () -> Unit = {},
+    onOpenBoostDialog: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val currentServer = uiState.selectedServer ?: uiState.joinedServers.firstOrNull()
+    val context = LocalContext.current
 
     Box(
         modifier = modifier
@@ -380,7 +561,30 @@ private fun patriarchServersHubContent(
                             viewModel.onEvent(ChannelsEvent.CreateServer(name, category))
                         },
                         onCreateServerFullSubmit = { name, category, description, avatarResName, bannerResName, onResult ->
-                            viewModel.onEvent(ChannelsEvent.CreateServer(name, category, description, avatarResName, bannerResName, onResult))
+                            viewModel.onEvent(
+                                ChannelsEvent.CreateServer(
+                                    name = name,
+                                    category = category,
+                                    description = description,
+                                    avatarResName = avatarResName,
+                                    bannerResName = bannerResName,
+                                    onResult = onResult
+                                )
+                            )
+                        },
+                        onCreateServerTemplateSubmit = { name, category, description, avatarResName, bannerResName, isPublic, starterChannels, onResult ->
+                            viewModel.onEvent(
+                                ChannelsEvent.CreateServer(
+                                    name = name,
+                                    category = category,
+                                    description = description,
+                                    avatarResName = avatarResName,
+                                    bannerResName = bannerResName,
+                                    isPublic = isPublic,
+                                    starterChannels = starterChannels,
+                                    onResult = onResult
+                                )
+                            )
                         },
                         onJoinInviteSubmit = { inviteCode ->
                             viewModel.onEvent(ChannelsEvent.JoinServerByInvite(inviteCode))
@@ -391,11 +595,8 @@ private fun patriarchServersHubContent(
                         loadingPreviewServerName = uiState.loadingPreviewServerName
                     )
                 } else {
-                    val currentMembers = uiState.serverMembers[currentServer.id].orEmpty()
-                    val currentMember = currentMembers.find { it.isSelf }
-                    val isOwner = (currentUserId.isNotBlank() && currentServer.ownerId.equals(currentUserId, ignoreCase = true)) ||
-                            (currentUserEmail.isNotBlank() && currentServer.ownerId.equals(currentUserEmail, ignoreCase = true))
-                    val isAdmin = isOwner || currentMember?.role?.roleType in listOf(ServerRoleType.OWNER, ServerRoleType.ADMIN)
+                    val isOwner = uiState.currentUserRoleInSelectedServer == ServerRoleType.OWNER
+                    val isAdmin = isOwner || uiState.currentUserRoleInSelectedServer == ServerRoleType.ADMIN
                     val isMember = uiState.joinedServerIds.contains(currentServer.id) || isOwner
                     ServerDetailsPanel(
                         server = currentServer,
@@ -404,9 +605,24 @@ private fun patriarchServersHubContent(
                         isAdmin = isAdmin,
                         isMember = isMember,
                         isJoining = uiState.isJoiningServer,
+                        voiceState = uiState.voiceChannelState,
                         onChannelClick = { channel ->
-                            viewModel.onEvent(ChannelsEvent.OpenChannelChat(channel))
+                            if (channel.channelType == "voice") {
+                                viewModel.onEvent(ChannelsEvent.JoinVoiceChannel(context, channel))
+                            } else {
+                                viewModel.onEvent(ChannelsEvent.OpenChannelChat(channel))
+                            }
                         },
+                        onChannelLongClick = { channel ->
+                            viewModel.onEvent(ChannelsEvent.OpenChannelSettings(channel))
+                        },
+                        onServerGuideClick = {
+                            viewModel.onEvent(ChannelsEvent.OpenServerGuide)
+                        },
+                        onChannelsAndRolesClick = {
+                            viewModel.onEvent(ChannelsEvent.OpenChannelsAndRoles(initialTab = 0))
+                        },
+                        onBoostGoalClick = onOpenBoostDialog,
                         onSearchQueryChange = { query ->
                             viewModel.onEvent(ChannelsEvent.SearchChannels(query))
                         },
@@ -433,16 +649,21 @@ private fun patriarchServersHubContent(
         // SERVER PROFILE BOTTOM SHEET DRAWER
         if (currentServer != null) {
             val currentMembers = uiState.serverMembers[currentServer.id].orEmpty()
-            val currentMember = currentMembers.find { it.isSelf }
-            val currentStudentId = uiState.studentProfile?.studentId?.ifBlank { uiState.studentProfile?.universityEmail }
-            val isCurrentOwner = currentStudentId != null && currentStudentId.isNotBlank() && currentServer.ownerId == currentStudentId
-            val isCurrentAdmin = isCurrentOwner || currentMember?.role?.roleType in listOf(ServerRoleType.OWNER, ServerRoleType.ADMIN)
+            val isCurrentOwner = uiState.currentUserRoleInSelectedServer == ServerRoleType.OWNER
+            val canModerate = isCurrentOwner || uiState.currentUserRoleInSelectedServer in listOf(
+                ServerRoleType.ADMIN,
+                ServerRoleType.MODERATOR
+            )
             ServerProfileDrawer(
                 isOpen = uiState.isServerProfileDrawerOpen,
                 server = currentServer,
                 userProfile = uiState.perServerProfiles[currentServer.id],
                 members = currentMembers,
                 isOwner = isCurrentOwner,
+                canModerate = canModerate,
+                memberSettings = uiState.activeServerMemberSettings,
+                hasUserBoosted = uiState.hasUserBoostedActiveServer,
+                serverBans = uiState.activeServerBans,
                 onDismiss = {
                     viewModel.onEvent(ChannelsEvent.CloseServerProfileDrawer)
                 },
@@ -459,10 +680,10 @@ private fun patriarchServersHubContent(
                     viewModel.onEvent(ChannelsEvent.OpenEditServerSettings)
                 },
                 onMarkAsReadClick = {
-                    viewModel.onEvent(ChannelsEvent.ClearFeedback("All channels marked as read"))
+                    viewModel.onEvent(ChannelsEvent.MarkAllChannelsRead(currentServer.id))
                 },
                 onBrowseChannelsClick = {
-                    viewModel.onEvent(ChannelsEvent.CloseServerProfileDrawer)
+                    viewModel.onEvent(ChannelsEvent.OpenChannelsAndRoles(initialTab = 1))
                 },
                 onEditProfileClick = {
                     viewModel.onEvent(ChannelsEvent.OpenEditServerProfile)
@@ -478,6 +699,24 @@ private fun patriarchServersHubContent(
                 },
                 onNotificationSettingChange = { setting ->
                     viewModel.onEvent(ChannelsEvent.UpdateServerNotificationSetting(currentServer.id, setting))
+                },
+                onMemberSettingsChange = { updated ->
+                    viewModel.onEvent(ChannelsEvent.UpdateMemberSettings(updated))
+                },
+                onToggleBoost = {
+                    viewModel.onEvent(ChannelsEvent.ToggleServerBoost(currentServer.id))
+                },
+                onSubmitReport = { reason, details ->
+                    viewModel.onEvent(ChannelsEvent.SubmitServerReport(currentServer.id, reason, details))
+                },
+                onLoadBans = {
+                    viewModel.onEvent(ChannelsEvent.LoadServerBans(currentServer.id))
+                },
+                onUnbanMember = { userId ->
+                    viewModel.onEvent(ChannelsEvent.UnbanMember(currentServer.id, userId))
+                },
+                onTransferOwnership = { newOwnerUserId ->
+                    viewModel.onEvent(ChannelsEvent.TransferOwnership(currentServer.id, newOwnerUserId))
                 }
             )
         }
@@ -512,11 +751,8 @@ private fun patriarchServersHubContent(
 
         // SERVER RULES MANAGEMENT SHEET
         if (uiState.isRulesSheetOpen && currentServer != null) {
-            val currentMembers = uiState.serverMembers[currentServer.id].orEmpty()
-            val currentMember = currentMembers.find { it.isSelf }
-            val currentStudentId = uiState.studentProfile?.studentId?.ifBlank { uiState.studentProfile?.universityEmail }
-            val isCurrentOwner = currentStudentId != null && currentStudentId.isNotBlank() && currentServer.ownerId == currentStudentId
-            val isCurrentAdmin = isCurrentOwner || currentMember?.role?.roleType in listOf(ServerRoleType.OWNER, ServerRoleType.ADMIN)
+            val isCurrentOwner = uiState.currentUserRoleInSelectedServer == ServerRoleType.OWNER
+            val isCurrentAdmin = isCurrentOwner || uiState.currentUserRoleInSelectedServer == ServerRoleType.ADMIN
 
             ServerRulesSheet(
                 serverName = currentServer.name,
@@ -549,14 +785,22 @@ private fun patriarchServersHubContent(
         if (uiState.isServerInviteSheetOpen && currentServer != null) {
             ServerInviteSheet(
                 serverName = currentServer.name,
-                inviteCode = uiState.currentServerInviteCode.ifEmpty { "${currentServer.name.uppercase().replace(Regex("[^A-Z0-9]"), "-").take(8)}-2026" },
+                inviteCode = uiState.currentServerInviteCode.ifBlank { currentServer.inviteCode },
                 memberCountText = currentServer.memberCountText,
                 avatarResId = getServerDrawableRes(currentServer.iconResName),
+                avatarUrl = currentServer.iconResName.takeIf { it.startsWith("http") },
+                invites = uiState.activeServerInvites,
                 onDismiss = {
                     viewModel.onEvent(ChannelsEvent.CloseServerInviteSheet)
                 },
                 onCopiedFeedback = {
-                    viewModel.onEvent(ChannelsEvent.ClearFeedback("Invite link copied to clipboard!"))
+                    viewModel.onEvent(ChannelsEvent.ShowFeedback("Invite link copied to clipboard!"))
+                },
+                onGenerateNewInvite = {
+                    viewModel.onEvent(ChannelsEvent.CreateNewServerInvite(currentServer.id))
+                },
+                onRevokeInvite = { code ->
+                    viewModel.onEvent(ChannelsEvent.RevokeServerInvite(currentServer.id, code))
                 }
             )
         }
@@ -586,7 +830,7 @@ private fun patriarchServersHubContent(
             )
         }
 
-        // EDIT SERVER SETTINGS SHEET (Owner Only)
+        // EDIT SERVER SETTINGS SHEET (Owner / Admin)
         if (uiState.isEditServerSettingsOpen && currentServer != null) {
             EditServerSettingsSheet(
                 isOpen = uiState.isEditServerSettingsOpen,
@@ -594,7 +838,7 @@ private fun patriarchServersHubContent(
                 onDismiss = {
                     viewModel.onEvent(ChannelsEvent.CloseEditServerSettings)
                 },
-                onSaveSettings = { name, description, category, avatarResName, bannerResName ->
+                onSaveSettings = { name, description, category, avatarResName, bannerResName, isPublic ->
                     viewModel.onEvent(
                         ChannelsEvent.UpdateServerSettings(
                             serverId = currentServer.id,
@@ -602,7 +846,8 @@ private fun patriarchServersHubContent(
                             category = category,
                             description = description,
                             avatarResName = avatarResName,
-                            bannerResName = bannerResName
+                            bannerResName = bannerResName,
+                            isPublic = isPublic
                         )
                     )
                 }
@@ -612,17 +857,31 @@ private fun patriarchServersHubContent(
         // SERVER / CHANNEL MEMBERS SHEET
         if (uiState.isServerMembersSheetOpen && currentServer != null) {
             val serverMembers = uiState.serverMembers[currentServer.id].orEmpty()
-            val filteredByChannel = if (uiState.currentMemberFilterChannelId != null) {
-                serverMembers.filter { it.channels.contains(uiState.currentMemberFilterChannelId) }
+            val filterChannelId = uiState.currentMemberFilterChannelId
+            val channelName = currentServer.channels.firstOrNull { it.id == filterChannelId }?.name
+            val filteredByChannel = if (filterChannelId != null) {
+                serverMembers.filter { member ->
+                    member.channels.isEmpty() ||
+                        member.channels.contains(filterChannelId) ||
+                        (channelName != null && member.channels.any { it.equals(channelName, ignoreCase = true) })
+                }
             } else {
                 serverMembers
             }
-            val channelName = currentServer.channels.firstOrNull { it.id == uiState.currentMemberFilterChannelId }?.name
             ServerMembersSheet(
                 isOpen = uiState.isServerMembersSheetOpen,
                 serverName = currentServer.name,
                 channelName = channelName,
+                channelId = filterChannelId,
                 members = filteredByChannel,
+                remoteSearchResults = uiState.memberSearchResults,
+                isSearchingRemote = uiState.isSearchingMembers,
+                onSearchQueryChange = { query ->
+                    viewModel.onEvent(ChannelsEvent.SearchMembersRemote(currentServer.id, query))
+                },
+                onLoadMore = {
+                    viewModel.onEvent(ChannelsEvent.LoadMoreMembers(currentServer.id))
+                },
                 onDismiss = {
                     viewModel.onEvent(ChannelsEvent.CloseServerMembersSheet)
                 },
@@ -919,6 +1178,7 @@ private fun ServerRail(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ServerDetailsPanel(
     server: ServerItem,
@@ -927,7 +1187,12 @@ private fun ServerDetailsPanel(
     isAdmin: Boolean = false,
     isMember: Boolean = false,
     isJoining: Boolean = false,
+    voiceState: VoiceChannelState = VoiceChannelState(),
     onChannelClick: (ServerChannelItem) -> Unit,
+    onChannelLongClick: (ServerChannelItem) -> Unit = {},
+    onServerGuideClick: () -> Unit = {},
+    onChannelsAndRolesClick: () -> Unit = {},
+    onBoostGoalClick: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
     onInviteClick: () -> Unit,
     onServerProfileClick: () -> Unit,
@@ -1204,13 +1469,18 @@ private fun ServerDetailsPanel(
                         )
                     }
                 }
-            } else if (server.boostGoalText != null) {
-                // Joined Server with Banner: "Boost Goal" Card (Matching Image 2 BASI)
+            } else if (!server.isPreview && (server.bannerResName != null || server.boostCount > 0 || server.boostGoalText != null)) {
+                val boostTarget = com.campus.network.core.data.ServerRepository.nextBoostTargetForCount(server.boostCount)
+                val boostDisplayText = "${server.boostCount}/$boostTarget Boosts"
                 Spacer(modifier = Modifier.height(12.dp))
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = Color(0xFFF7EEFF),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .semantics(mergeDescendants = true) { role = Role.Button }
+                        .clickable(onClick = onBoostGoalClick)
                 ) {
                     Row(
                         modifier = Modifier
@@ -1237,7 +1507,7 @@ private fun ServerDetailsPanel(
                             )
                         }
                         Text(
-                            text = "${server.boostGoalText} >",
+                            text = "$boostDisplayText >",
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFF9333EA)
@@ -1249,14 +1519,14 @@ private fun ServerDetailsPanel(
 
         HorizontalDivider(thickness = 0.8.dp, color = Color(0xFFF2F3F5))
 
-        // 3. SERVER GUIDE & CHANNELS & ROLES (Matching Image 1 & 2)
+        // 3. SERVER GUIDE & CHANNELS & ROLES
         if (server.hasServerGuide) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .accessibleTouchTarget(minHeight = 48.dp)
                     .semantics(mergeDescendants = true) { role = Role.Button }
-                    .clickable { /* Server Guide */ }
+                    .clickable(onClick = onServerGuideClick)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1281,7 +1551,7 @@ private fun ServerDetailsPanel(
                 .fillMaxWidth()
                 .accessibleTouchTarget(minHeight = 48.dp)
                 .semantics(mergeDescendants = true) { role = Role.Button }
-                .clickable { /* Channels & Roles */ }
+                .clickable(onClick = onChannelsAndRolesClick)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1303,15 +1573,16 @@ private fun ServerDetailsPanel(
         HorizontalDivider(thickness = 0.8.dp, color = Color(0xFFF2F3F5))
 
         val networkState = rememberCampusNetworkState()
-        var isChannelsSyncing by remember(server.id) { mutableStateOf(true) }
+        var isChannelsSyncing by remember(server.id) {
+            mutableStateOf(server.channels.isEmpty() && networkState.isOnline)
+        }
 
-        LaunchedEffect(server.id, networkState.isOnline) {
-            if (networkState.isOnline) {
-                isChannelsSyncing = true
-                delay(if (networkState.isSlowNetwork) 680L else 380L)
-                isChannelsSyncing = false
+        LaunchedEffect(server.id, server.channels.size, networkState.isOnline) {
+            isChannelsSyncing = if (server.channels.isNotEmpty() || !networkState.isOnline) {
+                false
             } else {
-                isChannelsSyncing = false
+                delay(450L)
+                false
             }
         }
 
@@ -1418,15 +1689,19 @@ private fun ServerDetailsPanel(
                                         role = Role.Button
                                         selected = isCurrentSelected
                                     }
-                                    .clickable {
-                                        onChannelClick(channel)
-                                    }
+                                    .combinedClickable(
+                                        onClick = { onChannelClick(channel) },
+                                        onLongClick = { onChannelLongClick(channel) }
+                                    )
                                     .padding(horizontal = 10.dp, vertical = 10.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
+                                    val isVoiceActive = channel.channelType == "voice" &&
+                                        voiceState.channelId == channel.id &&
+                                        voiceState.connectionState != VoiceConnectionState.IDLE
                                     when (channel.channelType) {
                                         "rules" -> {
                                             Icon(
@@ -1441,6 +1716,14 @@ private fun ServerDetailsPanel(
                                                 imageVector = Icons.Default.Campaign,
                                                 contentDescription = "Announcements",
                                                 tint = if (isProminent) Color(0xFF1E1F22) else Color(0xFF80848E),
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                        "voice" -> {
+                                            Icon(
+                                                imageVector = Icons.Default.VolumeUp,
+                                                contentDescription = "Voice Channel",
+                                                tint = if (isVoiceActive) Color(0xFF16A34A) else if (isProminent) Color(0xFF1E1F22) else Color(0xFF80848E),
                                                 modifier = Modifier.size(19.dp)
                                             )
                                         }
@@ -1465,7 +1748,21 @@ private fun ServerDetailsPanel(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        if (!channel.typingLabel.isNullOrBlank()) {
+                                        if (isVoiceActive) {
+                                            val liveText = if (voiceState.connectionState == VoiceConnectionState.CONNECTING) {
+                                                "Connecting to voice..."
+                                            } else {
+                                                "Voice live (${voiceState.participants.size} connected)"
+                                            }
+                                            Text(
+                                                text = liveText,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFF16A34A),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        } else if (!channel.typingLabel.isNullOrBlank()) {
                                             Text(
                                                 text = channel.typingLabel,
                                                 fontSize = 12.sp,

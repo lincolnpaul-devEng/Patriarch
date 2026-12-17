@@ -2583,6 +2583,35 @@ class MessagesViewModel(
 
             is MessagesEvent.PresentIncomingCall -> {
                 viewModelScope.launch {
+                    runCatching { SupabaseSdkClientProvider.ensureSessionLoaded() }
+                    if (resolveCurrentUserId().isBlank()) {
+                        runCatching { studentProfileRepository.getProfileSync() }.getOrNull()?.let { profile ->
+                            _currentProfile.value = profile
+                        }
+                    }
+                    val cleanSessionId = event.sessionId.trim()
+                    val remoteStatus = if (cleanSessionId.isNotBlank() && !cleanSessionId.startsWith("fcm_")) {
+                        runCatching { callSignalingRepository.getSessionStatus(cleanSessionId) }.getOrNull()
+                    } else {
+                        null
+                    }
+                    if (remoteStatus in setOf(
+                            CallSessionStatus.ENDED,
+                            CallSessionStatus.MISSED,
+                            CallSessionStatus.DECLINED,
+                            CallSessionStatus.FAILED
+                        )
+                    ) {
+                        appContext?.let { ctx ->
+                            CampusSystemNotificationCenter.cancelIncomingCallNotification(
+                                ctx,
+                                event.peerId,
+                                cleanSessionId
+                            )
+                        }
+                        return@launch
+                    }
+
                     val cleanPeerId = event.peerId.trim()
                     val exactCaller = if (cleanPeerId.isNotBlank()) {
                         runCatching {
@@ -2593,14 +2622,32 @@ class MessagesViewModel(
                     }
                     val peerName = exactCaller?.name
                         ?: resolveProfileNames(listOf(event.peerId))[event.peerId.lowercase()]
-                    if (peerName != null) {
-                        presentIncomingCall(
-                            sessionId = event.sessionId,
-                            peerId = event.peerId,
-                            peerName = peerName,
-                            isVideo = event.isVideo,
-                            peerAvatarUrl = exactCaller?.avatarUrl
-                        )
+                        ?: event.peerName.trim().takeIf(String::isRealProfileDisplayName)
+                        ?: return@launch
+                    val peerAvatar = exactCaller?.avatarUrl ?: event.peerAvatarUrl
+                    val hasAudio = appContext?.let { ctx ->
+                        androidx.core.content.ContextCompat.checkSelfPermission(
+                            ctx,
+                            android.Manifest.permission.RECORD_AUDIO
+                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    } == true
+                    val hasCamera = !event.isVideo || appContext?.let { ctx ->
+                        androidx.core.content.ContextCompat.checkSelfPermission(
+                            ctx,
+                            android.Manifest.permission.CAMERA
+                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    } == true
+                    val deferAutoAcceptPermission = event.autoAccept && !(hasAudio && hasCamera)
+                    presentIncomingCall(
+                        sessionId = event.sessionId,
+                        peerId = event.peerId,
+                        peerName = peerName,
+                        isVideo = event.isVideo,
+                        peerAvatarUrl = peerAvatar,
+                        pendingAutoAccept = deferAutoAcceptPermission
+                    )
+                    if (event.autoAccept && !deferAutoAcceptPermission) {
+                        acceptIncomingCall()
                     }
                 }
             }
@@ -3259,6 +3306,10 @@ class MessagesViewModel(
                 )
             }
             startOutgoingSignalPoll(session.id)
+            launch {
+                callSignalingRepository.notifyCallPush(session.id, "RINGING")
+                    .onFailure { err -> Log.w(TAG, "notify-call RINGING skipped: ${err.message}") }
+            }
         }
     }
 
@@ -3285,7 +3336,8 @@ class MessagesViewModel(
         peerId: String,
         peerName: String,
         isVideo: Boolean,
-        peerAvatarUrl: String? = null
+        peerAvatarUrl: String? = null,
+        pendingAutoAccept: Boolean = false
     ) {
         if (_uiState.value.callState != null &&
             _uiState.value.callState?.callSessionId == sessionId &&
@@ -3327,6 +3379,7 @@ class MessagesViewModel(
             callType = if (isVideo) CallType.VIDEO else CallType.AUDIO,
             status = CallStatus.INCOMING,
             isIncoming = true,
+            pendingAutoAccept = pendingAutoAccept,
             callSessionId = sessionId,
             isVideoEnabled = isVideo,
             connectionQuality = if (mediaReady) callMediaProvider.displayName else "Signaling only",
@@ -3356,16 +3409,18 @@ class MessagesViewModel(
         }
         hydrateCallPeerAvatarIfMissing(peerId, resolvedPeerAvatar)
         ringtoneManager?.startIncomingRingtone()
-        appContext?.let { ctx ->
-            CampusSystemNotificationCenter.showIncomingCallNotification(
-                context = ctx,
-                peerId = peerId,
-                callerName = peerName,
-                callerRoleOrHandle = "Campus call",
-                isVideoCall = isVideo,
-                callSessionId = sessionId,
-                callerAvatarUrl = resolvedPeerAvatar
-            )
+        if (!CampusSystemNotificationCenter.isAppInForeground) {
+            appContext?.let { ctx ->
+                CampusSystemNotificationCenter.showIncomingCallNotification(
+                    context = ctx,
+                    peerId = peerId,
+                    callerName = peerName,
+                    callerRoleOrHandle = "Campus call",
+                    isVideoCall = isVideo,
+                    callSessionId = sessionId,
+                    callerAvatarUrl = resolvedPeerAvatar
+                )
+            }
         }
     }
 
@@ -3380,7 +3435,7 @@ class MessagesViewModel(
         ringtoneManager?.stop(restoreAudioMode = false)
         activeCallContext?.callerId?.takeIf { it.isNotBlank() }?.let { peerId ->
             appContext?.let { ctx ->
-                CampusSystemNotificationCenter.cancelIncomingCallNotification(ctx, peerId)
+                CampusSystemNotificationCenter.cancelIncomingCallNotification(ctx, peerId, sessionId)
             }
         }
         if (!callMediaProvider.isConfigured) {
@@ -3462,7 +3517,7 @@ class MessagesViewModel(
         ringtoneManager?.stop(restoreAudioMode = true)
         ctxSnapshot?.callerId?.takeIf { it.isNotBlank() }?.let { peerId ->
             appContext?.let { ctx ->
-                CampusSystemNotificationCenter.cancelIncomingCallNotification(ctx, peerId)
+                CampusSystemNotificationCenter.cancelIncomingCallNotification(ctx, peerId, sessionId)
             }
         }
         viewModelScope.launch {
@@ -3563,7 +3618,7 @@ class MessagesViewModel(
         }
         if (ctxSnapshot?.isIncoming == true) {
             appContext?.let { ctx ->
-                CampusSystemNotificationCenter.cancelIncomingCallNotification(ctx, ctxSnapshot.callerId)
+                CampusSystemNotificationCenter.cancelIncomingCallNotification(ctx, ctxSnapshot.callerId, sessionId)
             }
         }
         if (ctxSnapshot != null) {
@@ -3599,6 +3654,9 @@ class MessagesViewModel(
                     val ctxSnapshot = activeCallContext?.takeIf { it.sessionId == sessionId }
                     ringtoneManager?.stop(restoreAudioMode = true)
                     callSignalingRepository.updateStatus(sessionId, CallSessionStatus.MISSED)
+                    launch {
+                        callSignalingRepository.notifyCallPush(sessionId, "CANCELLED", "MISSED")
+                    }
                     if (ctxSnapshot != null) {
                         recordTerminalCallLog(ctxSnapshot, CallSessionStatus.MISSED, 0)
                     }
@@ -3910,7 +3968,7 @@ class MessagesViewModel(
         }
         if (ctxSnapshot?.isIncoming == true) {
             appContext?.let { ctx ->
-                CampusSystemNotificationCenter.cancelIncomingCallNotification(ctx, ctxSnapshot.callerId)
+                CampusSystemNotificationCenter.cancelIncomingCallNotification(ctx, ctxSnapshot.callerId, sessionId)
             }
         }
         ringtoneManager?.stop(restoreAudioMode = true)
@@ -3929,6 +3987,12 @@ class MessagesViewModel(
         viewModelScope.launch {
             if (remoteNotify && !sessionId.isNullOrBlank()) {
                 callSignalingRepository.updateStatus(sessionId, terminalStatus)
+                if (currentCall != null &&
+                    !currentCall.isIncoming &&
+                    (currentCall.status == CallStatus.CALLING || currentCall.status == CallStatus.RINGING)
+                ) {
+                    callSignalingRepository.notifyCallPush(sessionId, "CANCELLED", terminalStatus.name)
+                }
             }
             if (!sessionId.isNullOrBlank() && callMediaProvider.isConfigured) {
                 callMediaProvider.leaveCall(sessionId)

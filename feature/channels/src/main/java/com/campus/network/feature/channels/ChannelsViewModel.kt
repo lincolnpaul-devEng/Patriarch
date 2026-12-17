@@ -8,14 +8,20 @@ import com.campus.network.core.data.ServerChannelChatRepository
 import com.campus.network.core.data.ServerRepository
 import com.campus.network.core.data.StudentProfileRepository
 import com.campus.network.core.model.AcademicChannel
+import com.campus.network.core.model.ServerBan
+import com.campus.network.core.model.ServerInvite
+import com.campus.network.core.model.ServerMemberSettings
 import com.campus.network.core.model.StudentProfile
 import com.campus.network.core.model.firstName
 import com.campus.network.core.model.ServerChannelType
 import com.campus.network.core.model.ServerRule
 import com.campus.network.core.model.stableUserId
 import com.campus.network.core.model.isRealProfileDisplayName
+import com.campus.network.core.network.CloudinaryUploader
 import com.campus.network.core.network.RealtimeEventType
 import com.campus.network.core.network.SupabaseRealtimeClient
+import com.campus.network.feature.channels.audio.VoiceChannelManager
+import com.campus.network.feature.channels.audio.VoiceChannelState
 import com.campus.network.feature.channels.model.ChannelViewMode
 import com.campus.network.feature.channels.model.FriendRequestStatus
 import com.campus.network.feature.channels.model.PerServerProfile
@@ -30,8 +36,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 
 data class ServerChannelItem(
     val id: String,
@@ -40,8 +49,10 @@ data class ServerChannelItem(
     val badgeText: String? = null,
     val hasBoltIcon: Boolean = false,
     val isSelected: Boolean = false,
-    val channelType: String = "text", // "text", "rules", "announcements"
+    val channelType: String = "text", // "text", "rules", "announcements", "voice"
     val categoryName: String = "Text Channels",
+    val topic: String = "",
+    val minWriteRole: String = "MEMBER",
     val unreadBadgeCount: Int = 0,
     /** Green subtitle when a peer is typing in this channel thread. */
     val typingLabel: String? = null
@@ -77,7 +88,12 @@ data class ChannelMessage(
     val isDateDivider: Boolean = false,
     val dateDividerText: String? = null,
     val timestampEpochMs: Long = System.currentTimeMillis(),
-    val isMine: Boolean = false
+    val isMine: Boolean = false,
+    val isPinned: Boolean = false,
+    val threadParentId: String? = null,
+    val messageType: String = "text",
+    val metadataJson: String = "{}",
+    val reactionsJson: String = "{}"
 )
 
 data class ChannelTypingUser(
@@ -89,6 +105,7 @@ data class ChannelTypingUser(
 data class ServerItem(
     val id: String,
     val name: String,
+    val description: String = "",
     val memberCountText: String = "",
     val memberCount: Int = 1,
     val categoryText: String = "Community",
@@ -99,8 +116,14 @@ data class ServerItem(
     val hasUnread: Boolean = false,
     val bannerResName: String? = null,
     val isPreview: Boolean = false,
+    val isPublic: Boolean = true,
+    val boostCount: Int = 0,
     val boostGoalText: String? = null,
-    val hasServerGuide: Boolean = false,
+    val hasServerGuide: Boolean = true,
+    val guideWelcomeMessage: String = "",
+    val guideChecklistJson: String = "[]",
+    val roleTagsJson: String = "[]",
+    val inviteCode: String = "",
     val ownerId: String = "",
     val channels: List<ServerChannelItem> = emptyList()
 )
@@ -155,7 +178,27 @@ data class ChannelsUiState(
     val isEditServerProfileOpen: Boolean = false,
     val isEditServerSettingsOpen: Boolean = false,
     val isServerMembersSheetOpen: Boolean = false,
-    val currentMemberFilterChannelId: String? = null
+    val currentMemberFilterChannelId: String? = null,
+    val currentUserRoleInSelectedServer: ServerRoleType = ServerRoleType.MEMBER,
+    val isCurrentUserMutedInSelectedServer: Boolean = false,
+    val activeServerMemberSettings: ServerMemberSettings = ServerMemberSettings(serverId = ""),
+    val activeServerInvites: List<ServerInvite> = emptyList(),
+    val activeServerBans: List<ServerBan> = emptyList(),
+    val channelToEdit: ServerChannelItem? = null,
+    val isServerGuideOpen: Boolean = false,
+    val isChannelsAndRolesOpen: Boolean = false,
+    val channelsAndRolesInitialTab: Int = 0,
+    val activeThreadParent: ChannelMessage? = null,
+    val isChannelSearchActive: Boolean = false,
+    val channelSearchQuery: String = "",
+    val channelSearchResults: List<ChannelMessage> = emptyList(),
+    val isSearchingChannel: Boolean = false,
+    val hasUserBoostedActiveServer: Boolean = false,
+    val memberSearchQuery: String = "",
+    val memberSearchResults: List<ServerMemberItem>? = null,
+    val isSearchingMembers: Boolean = false,
+    val voiceChannelState: VoiceChannelState = VoiceChannelState(),
+    val isVoiceSheetOpen: Boolean = false
 )
 
 sealed interface ChannelsEvent {
@@ -170,6 +213,8 @@ sealed interface ChannelsEvent {
         val description: String = "",
         val avatarResName: String = "server_gradient",
         val bannerResName: String? = null,
+        val isPublic: Boolean = true,
+        val starterChannels: List<Triple<String, String, String>>? = null,
         val onResult: ((Result<Unit>) -> Unit)? = null
     ) : ChannelsEvent
     data class JoinServerByInvite(val inviteCode: String) : ChannelsEvent
@@ -195,7 +240,7 @@ sealed interface ChannelsEvent {
     data class SetChannelTyping(val isTyping: Boolean) : ChannelsEvent
     /** Flush offline-queued channel messages to Supabase (mandatory remote sync). */
     data object FlushPendingChannelMessages : ChannelsEvent
-    data class ToggleReaction(val messageId: String) : ChannelsEvent
+    data class ToggleReaction(val messageId: String, val emoji: String = "🔥") : ChannelsEvent
     data object BackToPreviousMode : ChannelsEvent
     data class ShowFeedback(val message: String) : ChannelsEvent
     data class ClearFeedback(val message: String? = null) : ChannelsEvent
@@ -209,12 +254,25 @@ sealed interface ChannelsEvent {
         val channelType: String = "text",
         val topic: String = ""
     ) : ChannelsEvent
+    data class OpenChannelSettings(val channel: ServerChannelItem) : ChannelsEvent
+    data object CloseChannelSettings : ChannelsEvent
+    data class UpdateChannelSettings(
+        val serverId: String,
+        val channelId: String,
+        val name: String,
+        val topic: String,
+        val categoryName: String,
+        val minWriteRole: String
+    ) : ChannelsEvent
+    data class DeleteChannel(val serverId: String, val channelId: String) : ChannelsEvent
     data object OpenRulesSheet : ChannelsEvent
     data object CloseRulesSheet : ChannelsEvent
     data class CreateServerRule(val serverId: String, val title: String, val description: String) : ChannelsEvent
     data class DeleteServerRule(val serverId: String, val ruleId: String) : ChannelsEvent
     data object OpenServerInviteSheet : ChannelsEvent
     data object CloseServerInviteSheet : ChannelsEvent
+    data class CreateNewServerInvite(val serverId: String, val maxUses: Int = 0, val expiresInHours: Int = 168) : ChannelsEvent
+    data class RevokeServerInvite(val serverId: String, val code: String) : ChannelsEvent
     data class OpenMemberProfile(val member: ServerMemberItem) : ChannelsEvent
     data object CloseMemberProfile : ChannelsEvent
     data class SendFriendRequest(val memberId: String) : ChannelsEvent
@@ -237,18 +295,56 @@ sealed interface ChannelsEvent {
         val category: String,
         val description: String,
         val avatarResName: String,
-        val bannerResName: String? = null
+        val bannerResName: String? = null,
+        val isPublic: Boolean = true
     ) : ChannelsEvent
     data class UpdateMemberRole(
         val serverId: String,
         val memberId: String,
         val newRole: ServerRoleType
     ) : ChannelsEvent
+    data class KickMember(val serverId: String, val userId: String, val reason: String = "") : ChannelsEvent
+    data class BanMember(val serverId: String, val userId: String, val reason: String = "", val durationHours: Int? = null) : ChannelsEvent
+    data class UnbanMember(val serverId: String, val userId: String) : ChannelsEvent
+    data class LoadServerBans(val serverId: String) : ChannelsEvent
+    data class MuteMember(val serverId: String, val userId: String, val durationMinutes: Int) : ChannelsEvent
+    data class TransferOwnership(val serverId: String, val newOwnerUserId: String) : ChannelsEvent
     data class OpenServerMembersSheet(val serverId: String, val channelId: String? = null) : ChannelsEvent
     data object CloseServerMembersSheet : ChannelsEvent
+    data class SearchMembersRemote(val serverId: String, val query: String) : ChannelsEvent
+    data class LoadMoreMembers(val serverId: String) : ChannelsEvent
     data class DeleteServer(val serverId: String) : ChannelsEvent
     data class LeaveServer(val serverId: String) : ChannelsEvent
+    data class MarkAllChannelsRead(val serverId: String) : ChannelsEvent
     data class UpdateServerNotificationSetting(val serverId: String, val setting: String) : ChannelsEvent
+    data class UpdateMemberSettings(val settings: ServerMemberSettings) : ChannelsEvent
+    data class ToggleChannelMuted(val serverId: String, val channelId: String) : ChannelsEvent
+    data class ToggleServerBoost(val serverId: String) : ChannelsEvent
+    data class SubmitServerReport(val serverId: String, val reason: String, val details: String) : ChannelsEvent
+    data object OpenServerGuide : ChannelsEvent
+    data object CloseServerGuide : ChannelsEvent
+    data class ToggleGuideStep(val serverId: String, val stepId: String) : ChannelsEvent
+    data class SaveServerGuide(val serverId: String, val welcomeMessage: String, val checklistJson: String) : ChannelsEvent
+    data class OpenChannelsAndRoles(val initialTab: Int = 0) : ChannelsEvent
+    data object CloseChannelsAndRoles : ChannelsEvent
+    data class ToggleSelfRoleTag(val serverId: String, val tag: String) : ChannelsEvent
+    data class SaveServerRoleTags(val serverId: String, val roleTagsJson: String) : ChannelsEvent
+    data class SetChannelSearchActive(val active: Boolean) : ChannelsEvent
+    data class SearchChannelMessages(val channelId: String, val query: String) : ChannelsEvent
+    data class TogglePinMessage(val messageId: String) : ChannelsEvent
+    data class DeleteChannelMessage(val messageId: String) : ChannelsEvent
+    data class OpenThread(val parentMessage: ChannelMessage) : ChannelsEvent
+    data object CloseThread : ChannelsEvent
+    data class SendThreadReply(val parentId: String, val text: String) : ChannelsEvent
+    data class CreateChannelPoll(val question: String, val options: List<String>) : ChannelsEvent
+    data class VoteChannelPoll(val messageId: String, val optionIndex: Int) : ChannelsEvent
+    data class SendChannelFile(val context: android.content.Context, val uri: android.net.Uri) : ChannelsEvent
+    data class SendCapturedCameraBitmap(val context: android.content.Context, val bitmap: android.graphics.Bitmap) : ChannelsEvent
+    data class JoinVoiceChannel(val context: android.content.Context, val channel: ServerChannelItem) : ChannelsEvent
+    data object LeaveVoiceChannel : ChannelsEvent
+    data class ToggleVoiceMic(val context: android.content.Context) : ChannelsEvent
+    data object ToggleVoiceSpeaker : ChannelsEvent
+    data object CloseVoiceSheet : ChannelsEvent
 }
 
 class ChannelsViewModel(
@@ -256,7 +352,8 @@ class ChannelsViewModel(
     private val serverRepository: ServerRepository? = null,
     private val studentProfileRepository: StudentProfileRepository = StudentProfileRepository(),
     private val channelChatRepository: ServerChannelChatRepository = ServerChannelChatRepository(),
-    private val realtimeClient: SupabaseRealtimeClient = SupabaseRealtimeClient()
+    private val realtimeClient: SupabaseRealtimeClient = SupabaseRealtimeClient(),
+    private val voiceChannelManager: VoiceChannelManager = VoiceChannelManager()
 ) : ViewModel() {
 
     constructor(
@@ -306,7 +403,7 @@ class ChannelsViewModel(
     private val _isServerInviteSheetOpen = MutableStateFlow(false)
     private val _targetChannelCategory = MutableStateFlow("TEXT CHANNELS")
     private val _currentServerRules = MutableStateFlow<List<ServerRule>>(emptyList())
-    private val _currentServerInviteCode = MutableStateFlow("CODESISTENCY-2026")
+    private val _currentServerInviteCode = MutableStateFlow("")
     private val _serverMembers = MutableStateFlow<Map<String, List<ServerMemberItem>>>(emptyMap())
     private val _perServerProfiles = MutableStateFlow<Map<String, PerServerProfile>>(emptyMap())
     private val _selectedMemberForProfile = MutableStateFlow<ServerMemberItem?>(null)
@@ -314,6 +411,8 @@ class ChannelsViewModel(
     private val _isEditServerSettingsOpen = MutableStateFlow(false)
     private val _isServerMembersSheetOpen = MutableStateFlow(false)
     private val _currentMemberFilterChannelId = MutableStateFlow<String?>(null)
+    private val _extras = MutableStateFlow(ChannelsExtrasState())
+    private val cloudinaryUploader by lazy { CloudinaryUploader() }
 
     // Master Servers & Channels Catalog (Matching patriarch Layout & Campus Community)
     private val codesistencyChannels = emptyList<ServerChannelItem>()
@@ -335,6 +434,7 @@ class ChannelsViewModel(
                     if (!activeId.isNullOrBlank() && _viewMode.value == ChannelViewMode.CHANNEL_CHAT) {
                         pullChannelMessages(activeId, fullHistory = false)
                     }
+                    refreshServers()
                 }
                 wasConnected = connected
             }
@@ -342,14 +442,22 @@ class ChannelsViewModel(
         viewModelScope.launch {
             realtimeClient.changes.collect { change ->
                 val payloadJson = change.recordJson ?: change.oldRecordJson ?: return@collect
-                val obj = runCatching { org.json.JSONObject(payloadJson) }.getOrNull() ?: return@collect
+                val obj = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return@collect
                 when (change.table) {
                     "campus_server_channel_messages" -> {
                         val channelId = obj.optString("channel_id", "").trim()
+                        val msgId = obj.optString("id", "").trim()
                         if (channelId.isBlank()) return@collect
+                        if (change.eventType == RealtimeEventType.DELETE && msgId.isNotBlank()) {
+                            val current = _channelMessages.value[channelId].orEmpty()
+                            if (current.any { it.id == msgId }) {
+                                _channelMessages.value = _channelMessages.value + (channelId to current.filterNot { it.id == msgId })
+                            }
+                            return@collect
+                        }
                         val isKnownChannel = _activeChatChannel.value?.id == channelId ||
                             _serversList.value.any { srv -> srv.channels.any { it.id == channelId } }
-                        if (isKnownChannel && change.eventType != RealtimeEventType.DELETE) {
+                        if (isKnownChannel) {
                             pullChannelMessages(channelId, fullHistory = false)
                         }
                     }
@@ -362,6 +470,57 @@ class ChannelsViewModel(
                                 serverId = serverId.ifBlank { _selectedServerId.value },
                                 focusChannelId = if (_viewMode.value == ChannelViewMode.CHANNEL_CHAT) focusId else null
                             )
+                        }
+                    }
+                    "servers", "server_boosts" -> {
+                        serverRepository?.syncRemoteServers(sinceMs = 0L)
+                    }
+                    "server_channels" -> {
+                        val srvId = obj.optString("server_id", "").trim()
+                        if (srvId.isNotBlank() && (srvId == _selectedServerId.value || srvId == _previewServerId.value)) {
+                            serverRepository?.syncRemoteChannels(srvId, sinceMs = 0L)
+                        }
+                    }
+                    "server_rules" -> {
+                        val srvId = obj.optString("server_id", "").trim()
+                        if (srvId.isNotBlank() && (srvId == _selectedServerId.value || srvId == _previewServerId.value)) {
+                            serverRepository?.syncRemoteRules(srvId, sinceMs = 0L)
+                        }
+                    }
+                    "server_members" -> {
+                        val srvId = obj.optString("server_id", "").trim()
+                        val memberUserId = obj.optString("user_id", "").trim()
+                        if (change.eventType == RealtimeEventType.DELETE &&
+                            matchesCurrentUser(memberUserId) &&
+                            srvId.isNotBlank()
+                        ) {
+                            _joinedServerIds.value = _joinedServerIds.value - srvId
+                            if (_selectedServerId.value == srvId || _activeChatChannel.value?.id?.let { chId ->
+                                    _serversList.value.find { it.id == srvId }?.channels?.any { it.id == chId }
+                                } == true
+                            ) {
+                                stopChannelMessageStream()
+                                _activeChatChannel.value = null
+                                _viewMode.value = ChannelViewMode.CHANNELS_HUB
+                                _feedbackMessage.value = "You were removed from this server"
+                            }
+                            refreshServers()
+                        } else if (srvId.isNotBlank() && (srvId == _selectedServerId.value || srvId == _previewServerId.value)) {
+                            serverRepository?.syncRemoteMembers(srvId, sinceMs = 0L)
+                        }
+                    }
+                    "campus_user_presence" -> {
+                        val srvId = _previewServerId.value ?: _selectedServerId.value
+                        val uid = obj.optString("user_id", "").trim()
+                        if (srvId.isNotBlank() && uid.isNotBlank() &&
+                            _serverMembers.value[srvId].orEmpty().any { it.userId.equals(uid, ignoreCase = true) }
+                        ) {
+                            val online = obj.optBoolean("is_online", false)
+                            _serverMembers.value = _serverMembers.value.mapValues { (sId, list) ->
+                                if (sId != srvId) list else list.map { mem ->
+                                    if (mem.userId.equals(uid, ignoreCase = true)) mem.copy(isOnline = online) else mem
+                                }
+                            }
                         }
                     }
                 }
@@ -398,7 +557,18 @@ class ChannelsViewModel(
                 if (activeUserId.isNotBlank()) {
                     if (!realtimeStarted) {
                         realtimeStarted = true
-                        realtimeClient.start(listOf("campus_server_channel_messages", "campus_channel_typing"))
+                        realtimeClient.start(
+                            listOf(
+                                "campus_server_channel_messages",
+                                "campus_channel_typing",
+                                "servers",
+                                "server_channels",
+                                "server_members",
+                                "server_rules",
+                                "server_boosts",
+                                "campus_user_presence"
+                            )
+                        )
                         flushPendingChannelMessages()
                     }
                     if (serverRepository != null) {
@@ -471,18 +641,27 @@ class ChannelsViewModel(
                         ServerItem(
                             id = srv.id,
                             name = srv.name,
+                            description = srv.description,
                             memberCountText = "${srv.memberCount} ${if (srv.memberCount == 1) "Member" else "Members"}",
                             memberCount = srv.memberCount,
                             categoryText = srv.category,
                             isVerified = srv.isVerified,
                             iconResName = srv.avatarResName,
                             bannerResName = srv.bannerResName,
+                            isPublic = srv.isPublic,
+                            boostCount = srv.boostCount,
+                            boostGoalText = if (srv.boostCount > 0) "${srv.boostCount} Boosts (Level ${ServerRepository.boostLevelForCount(srv.boostCount)})" else null,
+                            hasServerGuide = true,
+                            guideWelcomeMessage = srv.guideWelcomeMessage,
+                            guideChecklistJson = srv.guideChecklistJson,
+                            roleTagsJson = srv.roleTagsJson,
+                            inviteCode = srv.inviteCode,
                             ownerId = srv.ownerId,
                             channels = existing?.channels.orEmpty().ifEmpty {
                                 listOf(
-                                    ServerChannelItem(id = "ch_${srv.id}_rules", name = "rules", channelType = "rules", categoryName = "WELCOME"),
-                                    ServerChannelItem(id = "ch_${srv.id}_announcements", name = "announcements", channelType = "announcements", categoryName = "WELCOME"),
-                                    ServerChannelItem(id = "ch_${srv.id}_general", name = "general", channelType = "text", categoryName = "TEXT CHANNELS")
+                                    ServerChannelItem(id = "ch_${srv.id}_rules", name = "rules", channelType = "rules", categoryName = "WELCOME", minWriteRole = "MODERATOR"),
+                                    ServerChannelItem(id = "ch_${srv.id}_announcements", name = "announcements", channelType = "announcements", categoryName = "WELCOME", minWriteRole = "MODERATOR"),
+                                    ServerChannelItem(id = "ch_${srv.id}_general", name = "general", channelType = "text", categoryName = "TEXT CHANNELS", minWriteRole = "MEMBER")
                                 )
                             }
                         )
@@ -517,6 +696,8 @@ class ChannelsViewModel(
                                                 else -> "text"
                                             },
                                             categoryName = ch.categoryName,
+                                            topic = ch.topic,
+                                            minWriteRole = ch.minWriteRole,
                                             isUnread = ch.unreadCount > 0,
                                             unreadBadgeCount = ch.unreadCount
                                         )
@@ -620,12 +801,15 @@ class ChannelsViewModel(
                                                     com.campus.network.core.model.ServerMemberRole.OWNER -> ServerRoleType.OWNER
                                                     com.campus.network.core.model.ServerMemberRole.ADMIN -> ServerRoleType.ADMIN
                                                     com.campus.network.core.model.ServerMemberRole.MODERATOR -> ServerRoleType.MODERATOR
+                                                    com.campus.network.core.model.ServerMemberRole.CONTRIBUTOR -> ServerRoleType.CONTRIBUTOR
                                                     else -> ServerRoleType.MEMBER
                                                 },
                                                 colorHex = mem.roleColorHex,
                                                 isOwner = mem.role == com.campus.network.core.model.ServerMemberRole.OWNER
                                             ),
                                             isOnline = mem.isOnline,
+                                            mutedUntilEpochMs = mem.mutedUntilEpochMs,
+                                            joinedAtEpochMs = mem.joinedAtEpochMs,
                                             joinedDate = "Joined " + java.text.SimpleDateFormat("MMM yyyy", java.util.Locale.getDefault()).format(java.util.Date(mem.joinedAtEpochMs)),
                                             bio = mem.customStatus ?: "Campus peer & server member.",
                                             friendStatus = resolvedFriendStatus,
@@ -637,6 +821,25 @@ class ChannelsViewModel(
                             }
                         }
                     }
+            }
+            // Persist & observe member settings per active server
+            viewModelScope.launch {
+                combine(_selectedServerId, _previewServerId, _currentProfile) { sel, prev, prof ->
+                    Triple(prev ?: sel, prof?.stableUserId().orEmpty(), sel)
+                }.collectLatest { (serverId, userId, _) ->
+                    if (serverId.isNotEmpty()) {
+                        if (userId.isNotBlank()) {
+                            runCatching { serverRepository.syncMemberSettings(serverId, userId) }
+                        }
+                        serverRepository.observeMemberSettings(serverId).collect { dbSettings ->
+                            if (dbSettings != null) {
+                                _extras.update { ex ->
+                                    ex.copy(settingsByServer = ex.settingsByServer + (serverId to dbSettings))
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -718,9 +921,10 @@ class ChannelsViewModel(
             },
             _currentServerRules,
             _currentServerInviteCode,
-            _serversList
-        ) { flags, rules, inviteCode, currentServers ->
-            Pair(
+            _serversList,
+            combine(_extras, voiceChannelManager.state) { ex, vs -> ex to vs }
+        ) { flags, rules, inviteCode, currentServers, extrasAndVoice ->
+            Triple(
                 ServerManagementSlice(
                     flags.isCreateChannelSheetOpen,
                     flags.isRulesSheetOpen,
@@ -730,12 +934,15 @@ class ChannelsViewModel(
                     rules,
                     inviteCode
                 ),
-                currentServers
+                currentServers,
+                extrasAndVoice
             )
         }
-    ) { slice1, slice2, feedback, memberSlice, mgmtAndServers ->
-        val mgmtSlice = mgmtAndServers.first
-        val currentServers = mgmtAndServers.second
+    ) { slice1, slice2, feedback, memberSlice, mgmtTriple ->
+        val mgmtSlice = mgmtTriple.first
+        val currentServers = mgmtTriple.second
+        val extras = mgmtTriple.third.first
+        val voiceState = mgmtTriple.third.second
 
         val allServers = currentServers
         val profile = slice1.studentProfile?.copy(fullName = currentSupabaseProfileName().orEmpty())
@@ -774,17 +981,42 @@ class ChannelsViewModel(
                 ?: joinedServersList.firstOrNull()
         }
 
+        val selectedId = currentServer?.id.orEmpty()
+        val selectedSettings = extras.settingsByServer[selectedId] ?: ServerMemberSettings(serverId = selectedId)
         val filteredChannels = currentServer?.channels?.filter { channel ->
-            slice1.serverSearchQuery.isBlank() ||
-                    channel.name.contains(slice1.serverSearchQuery, ignoreCase = true)
+            val matchesQuery = slice1.serverSearchQuery.isBlank() ||
+                channel.name.contains(slice1.serverSearchQuery, ignoreCase = true)
+            val isMuted = channel.id in selectedSettings.mutedChannelIds
+            matchesQuery && (!selectedSettings.hideMutedChannels || !isMuted)
         }?.map { channel ->
             channel.copy(isSelected = (channel.id == slice1.selectedChannelId))
         } ?: emptyList()
 
         val enrichedServer = currentServer?.copy(channels = filteredChannels)
 
-        // Resolve active chat channel and its messages
-        val activeChannel = slice2.activeChatChannel ?: currentServer?.channels?.find { it.id == slice1.selectedChannelId }
+        // Resolve caller role in selected server consistently (ownerId OR ServerMember row)
+        val selectedMembers = memberSlice.serverMembers[selectedId].orEmpty()
+        val selfMember = selectedMembers.firstOrNull { mem ->
+            mem.isSelf ||
+                (currentUserId.isNotBlank() && mem.userId.equals(currentUserId, ignoreCase = true)) ||
+                (currentEmail.isNotBlank() && mem.userId.equals(currentEmail, ignoreCase = true))
+        }
+        val isServerOwner = currentServer != null && (
+            (currentUserId.isNotBlank() && currentServer.ownerId.equals(currentUserId, ignoreCase = true)) ||
+                (currentEmail.isNotBlank() && currentServer.ownerId.equals(currentEmail, ignoreCase = true))
+            )
+        val currentUserRole = when {
+            isServerOwner -> ServerRoleType.OWNER
+            selfMember != null -> selfMember.role.roleType
+            else -> ServerRoleType.MEMBER
+        }
+        val nowMs = System.currentTimeMillis()
+        val isSelfMuted = selfMember?.mutedUntilEpochMs?.let { it > nowMs } == true
+
+        // Resolve active chat channel and its messages (keep current channel even if matched only in full list)
+        val activeChannel = slice2.activeChatChannel
+            ?: currentServer?.channels?.find { it.id == slice1.selectedChannelId }
+            ?: filteredChannels.firstOrNull()
         val currentMessages = activeChannel?.let { slice2.channelMessages[it.id] } ?: emptyList()
         val activeTypers = activeChannel?.id?.let { chId ->
             typingMap[chId].orEmpty().filter { !it.userId.equals(myStableId, ignoreCase = true) }
@@ -804,7 +1036,7 @@ class ChannelsViewModel(
             isJoiningServer = slice1.isJoiningServer,
             loadingPreviewServerName = slice1.loadingPreviewServerName,
             previewServer = previewServerItem,
-            selectedServerId = currentServer?.id.orEmpty(),
+            selectedServerId = selectedId,
             selectedServer = enrichedServer,
             selectedChannelId = slice1.selectedChannelId,
             isRailCollapsed = slice1.isRailCollapsed,
@@ -841,14 +1073,34 @@ class ChannelsViewModel(
             isEditServerSettingsOpen = mgmtSlice.isEditServerSettingsOpen,
             targetChannelCategory = mgmtSlice.targetChannelCategory,
             currentServerRules = mgmtSlice.currentServerRules,
-            currentServerInviteCode = mgmtSlice.currentServerInviteCode,
+            currentServerInviteCode = mgmtSlice.currentServerInviteCode.ifBlank { currentServer?.inviteCode.orEmpty() },
             serverMembers = memberSlice.serverMembers,
             perServerProfiles = memberSlice.perServerProfiles,
             selectedMemberForProfile = memberSlice.selectedMember,
             isEditServerProfileOpen = memberSlice.isEditServerProfileOpen,
             isServerMembersSheetOpen = memberSlice.isServerMembersSheetOpen,
             currentMemberFilterChannelId = memberSlice.filterChannelId,
-            feedbackMessage = feedback
+            feedbackMessage = feedback,
+            currentUserRoleInSelectedServer = currentUserRole,
+            isCurrentUserMutedInSelectedServer = isSelfMuted,
+            activeServerMemberSettings = selectedSettings,
+            activeServerInvites = extras.invitesByServer[selectedId].orEmpty(),
+            activeServerBans = extras.bansByServer[selectedId].orEmpty(),
+            channelToEdit = extras.channelToEdit,
+            isServerGuideOpen = extras.isServerGuideOpen,
+            isChannelsAndRolesOpen = extras.isChannelsAndRolesOpen,
+            channelsAndRolesInitialTab = extras.channelsAndRolesInitialTab,
+            activeThreadParent = extras.activeThreadParent,
+            isChannelSearchActive = extras.isChannelSearchActive,
+            channelSearchQuery = extras.channelSearchQuery,
+            channelSearchResults = extras.channelSearchResults,
+            isSearchingChannel = extras.isSearchingChannel,
+            hasUserBoostedActiveServer = extras.hasUserBoostedByServer[selectedId] == true,
+            memberSearchQuery = extras.memberSearchQuery,
+            memberSearchResults = extras.memberSearchResults,
+            isSearchingMembers = extras.isSearchingMembers,
+            voiceChannelState = voiceState,
+            isVoiceSheetOpen = extras.isVoiceSheetOpen
         )
     }.stateIn(
         scope = viewModelScope,
@@ -860,13 +1112,16 @@ class ChannelsViewModel(
     )
 
     fun clearSession() {
+        viewModelScope.launch { voiceChannelManager.leaveVoiceChannel() }
         _joinedServerIds.value = emptySet()
         _selectedServerId.value = ""
         _selectedChannelId.value = ""
         _previewServerId.value = null
         _serverMembers.value = emptyMap()
         _currentServerRules.value = emptyList()
+        _currentServerInviteCode.value = ""
         _activeChatChannel.value = null
+        _extras.value = ChannelsExtrasState()
         _viewMode.value = ChannelViewMode.CHANNELS_HUB
     }
 
@@ -933,11 +1188,23 @@ class ChannelsViewModel(
                     )
                 }
                 viewModelScope.launch {
-                    serverRepository?.markChannelRead(event.channel.id)
+                    serverRepository?.markChannelRead(event.channel.id, _selectedServerId.value.takeIf { it.isNotBlank() })
                     // Hydrate from Room first so history survives logout / process death
                     hydrateChannelMessagesFromLocal(event.channel.id)
                 }
-                realtimeClient.start(listOf("campus_server_channel_messages", "campus_channel_typing"))
+                _extras.update { it.copy(isChannelSearchActive = false, channelSearchQuery = "", channelSearchResults = emptyList()) }
+                realtimeClient.start(
+                    listOf(
+                        "campus_server_channel_messages",
+                        "campus_channel_typing",
+                        "servers",
+                        "server_channels",
+                        "server_members",
+                        "server_rules",
+                        "server_boosts",
+                        "campus_user_presence"
+                    )
+                )
                 startChannelMessageStream(event.channel.id)
                 startTypingPresencePoll(serverId = _selectedServerId.value, focusChannelId = event.channel.id)
                 flushPendingChannelMessages()
@@ -1074,12 +1341,47 @@ class ChannelsViewModel(
             is ChannelsEvent.ToggleReaction -> {
                 val activeChan = _activeChatChannel.value ?: return
                 val currentList = _channelMessages.value[activeChan.id] ?: emptyList()
-                val updated = currentList.map { msg ->
-                    if (msg.id == event.messageId) {
-                        msg.copy(reactionCount = if (msg.reactionCount > 0) msg.reactionCount - 1 else msg.reactionCount + 1)
-                    } else msg
+                val target = currentList.find { it.id == event.messageId } ?: return
+                val prevReactions = target.reactionsJson
+                val prevCount = target.reactionCount
+                // Optimistic toggle
+                val uidKey = _currentProfile.value?.stableUserId().orEmpty().ifBlank { "me" }
+                val optimisticObj = runCatching { JSONObject(prevReactions.ifBlank { "{}" }) }.getOrDefault(JSONObject())
+                val arr = optimisticObj.optJSONArray(event.emoji) ?: JSONArray()
+                val nextArr = JSONArray()
+                var existed = false
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i)
+                    if (v == uidKey) existed = true else nextArr.put(v)
                 }
-                _channelMessages.value = _channelMessages.value + (activeChan.id to updated)
+                if (!existed) nextArr.put(uidKey)
+                if (nextArr.length() == 0) optimisticObj.remove(event.emoji) else optimisticObj.put(event.emoji, nextArr)
+                val optimisticJson = optimisticObj.toString()
+                val optimisticCount = ServerChannelChatRepository.countReactionTotal(optimisticJson)
+                _channelMessages.value = _channelMessages.value + (
+                    activeChan.id to currentList.map { msg ->
+                        if (msg.id == event.messageId) msg.copy(reactionsJson = optimisticJson, reactionCount = optimisticCount) else msg
+                    }
+                    )
+                viewModelScope.launch {
+                    val res = channelChatRepository.toggleReaction(event.messageId, event.emoji)
+                    res.onSuccess { (serverReactionsJson, serverCount) ->
+                        val latest = _channelMessages.value[activeChan.id].orEmpty()
+                        _channelMessages.value = _channelMessages.value + (
+                            activeChan.id to latest.map { m ->
+                                if (m.id == event.messageId) m.copy(reactionsJson = serverReactionsJson, reactionCount = serverCount) else m
+                            }
+                            )
+                    }.onFailure {
+                        val latest = _channelMessages.value[activeChan.id].orEmpty()
+                        _channelMessages.value = _channelMessages.value + (
+                            activeChan.id to latest.map { m ->
+                                if (m.id == event.messageId) m.copy(reactionsJson = prevReactions, reactionCount = prevCount) else m
+                            }
+                            )
+                        _feedbackMessage.value = "Could not save reaction"
+                    }
+                }
             }
             is ChannelsEvent.ToggleRail -> {
                 _isRailCollapsed.value = !_isRailCollapsed.value
@@ -1110,9 +1412,19 @@ class ChannelsViewModel(
                 }
                 val authorAvatar = prof?.avatarUrl
                 val authorHandle = "@" + author.lowercase().replace(" ", "").filter { it.isLetterOrDigit() || it == '_' }
+                val customChannels = event.starterChannels?.mapIndexed { idx, (cName, cCat, cType) ->
+                    ServerChannelItem(
+                        id = "ch_${newId}_${cName.lowercase()}",
+                        name = cName.lowercase(),
+                        channelType = cType.lowercase(),
+                        categoryName = cCat,
+                        minWriteRole = if (cType.lowercase() in listOf("rules", "announcements")) "MODERATOR" else "MEMBER"
+                    )
+                }.orEmpty()
                 val newServer = ServerItem(
                     id = newId,
                     name = event.name,
+                    description = event.description,
                     memberCountText = "1 Member",
                     memberCount = 1,
                     ownerId = authorId,
@@ -1120,9 +1432,11 @@ class ChannelsViewModel(
                     isVerified = false,
                     iconResName = cleanAvatar,
                     bannerResName = event.bannerResName,
+                    isPublic = event.isPublic,
+                    hasServerGuide = true,
                     badgeCount = 0,
                     hasUnread = false,
-                    channels = defaultChannels
+                    channels = (defaultChannels + customChannels).distinctBy { it.name }
                 )
                 val newMember = ServerMemberItem(
                     id = "mem_${authorId}_$newId",
@@ -1154,7 +1468,9 @@ class ChannelsViewModel(
                             bannerResName = event.bannerResName,
                             customServerId = newId,
                             ownerId = authorId,
-                            ownerAvatarUrl = authorAvatar
+                            ownerAvatarUrl = authorAvatar,
+                            isPublic = event.isPublic,
+                            starterChannels = event.starterChannels
                         )
                         result.onSuccess {
                             _serversList.value = (_serversList.value + newServer).distinctBy { it.id }
@@ -1264,14 +1580,68 @@ class ChannelsViewModel(
                 }
             }
             is ChannelsEvent.OpenServerInviteSheet -> {
-                val currentServer = _serversList.value.find { it.id == _selectedServerId.value }
-                if (currentServer != null && _currentServerInviteCode.value.isEmpty()) {
-                    _currentServerInviteCode.value = "${currentServer.name.uppercase().replace(Regex("[^A-Z0-9]"), "-").take(10)}-2026"
-                }
+                val targetId = _selectedServerId.value
+                val currentServer = _serversList.value.find { it.id == targetId }
+                _currentServerInviteCode.value = currentServer?.inviteCode.orEmpty()
                 _isServerInviteSheetOpen.value = true
+                if (targetId.isNotBlank() && serverRepository != null) {
+                    viewModelScope.launch {
+                        val existing = serverRepository.fetchServerInvites(targetId).getOrNull().orEmpty()
+                            .filter { !it.isRevoked && (it.expiresAtEpochMs <= 0L || it.expiresAtEpochMs > System.currentTimeMillis()) }
+                        if (existing.isNotEmpty()) {
+                            _currentServerInviteCode.value = existing.first().code
+                            _extras.update { it.copy(invitesByServer = it.invitesByServer + (targetId to existing)) }
+                        } else {
+                            val inviterId = _currentProfile.value?.stableUserId().orEmpty()
+                            runCatching {
+                                val created = serverRepository.createInvite(serverId = targetId, inviterId = inviterId)
+                                _currentServerInviteCode.value = created.code
+                                _extras.update { it.copy(invitesByServer = it.invitesByServer + (targetId to listOf(created))) }
+                            }.onFailure { err ->
+                                if (_currentServerInviteCode.value.isBlank()) {
+                                    _feedbackMessage.value = err.message ?: "Could not load server invite"
+                                }
+                            }
+                        }
+                    }
+                }
             }
             is ChannelsEvent.CloseServerInviteSheet -> {
                 _isServerInviteSheetOpen.value = false
+            }
+            is ChannelsEvent.CreateNewServerInvite -> {
+                val repo = serverRepository ?: return
+                val inviterId = _currentProfile.value?.stableUserId().orEmpty()
+                viewModelScope.launch {
+                    runCatching {
+                        repo.createInvite(event.serverId, inviterId, event.maxUses, event.expiresInHours)
+                    }.onSuccess { created ->
+                        _currentServerInviteCode.value = created.code
+                        val existing = _extras.value.invitesByServer[event.serverId].orEmpty()
+                        _extras.update {
+                            it.copy(invitesByServer = it.invitesByServer + (event.serverId to (listOf(created) + existing).distinctBy { inv -> inv.code }))
+                        }
+                        _feedbackMessage.value = "Created new invite ${created.code}"
+                    }.onFailure { err ->
+                        _feedbackMessage.value = err.message ?: "Failed to generate invite link"
+                    }
+                }
+            }
+            is ChannelsEvent.RevokeServerInvite -> {
+                val repo = serverRepository ?: return
+                viewModelScope.launch {
+                    repo.revokeInvite(event.code).onSuccess {
+                        val remaining = _extras.value.invitesByServer[event.serverId].orEmpty()
+                            .filterNot { it.code.equals(event.code, ignoreCase = true) }
+                        _extras.update { it.copy(invitesByServer = it.invitesByServer + (event.serverId to remaining)) }
+                        if (_currentServerInviteCode.value.equals(event.code, ignoreCase = true)) {
+                            _currentServerInviteCode.value = remaining.firstOrNull()?.code.orEmpty()
+                        }
+                        _feedbackMessage.value = "Invite ${event.code} revoked"
+                    }.onFailure { err ->
+                        _feedbackMessage.value = err.message ?: "Could not revoke invite"
+                    }
+                }
             }
             is ChannelsEvent.JoinServerByInvite -> {
                 _isAddServerSelected.value = false
@@ -1310,8 +1680,7 @@ class ChannelsViewModel(
                 _isAddServerSelected.value = false
                 val existing = _serversList.value.find { it.name.equals(event.serverName, ignoreCase = true) || it.id == event.serverName }
                 if (existing != null) {
-                    val currentUserId = _currentProfile.value?.studentId?.ifBlank { _currentProfile.value?.universityEmail } ?: ""
-                    val isOwner = currentUserId.isNotBlank() && existing.ownerId == currentUserId
+                    val isOwner = matchesCurrentUser(existing.ownerId)
                     val isJoined = _joinedServerIds.value.contains(existing.id)
 
                     if (isOwner || isJoined) {
@@ -1670,16 +2039,19 @@ class ChannelsViewModel(
                         description = event.description,
                         category = event.category,
                         avatarResName = event.avatarResName,
-                        bannerResName = event.bannerResName
+                        bannerResName = event.bannerResName,
+                        isPublic = event.isPublic
                     )
                     result.onSuccess {
                         _serversList.value = _serversList.value.map { srv ->
                             if (srv.id == event.serverId) {
                                 srv.copy(
                                     name = event.name.trim().ifEmpty { srv.name },
+                                    description = event.description.trim(),
                                     categoryText = event.category.trim().ifEmpty { srv.categoryText },
                                     iconResName = event.avatarResName.ifEmpty { srv.iconResName },
-                                    bannerResName = event.bannerResName ?: srv.bannerResName
+                                    bannerResName = event.bannerResName ?: srv.bannerResName,
+                                    isPublic = event.isPublic
                                 )
                             } else srv
                         }
@@ -1694,7 +2066,7 @@ class ChannelsViewModel(
                 val (roleTitle, roleColor, domainRole) = when (event.newRole) {
                     ServerRoleType.ADMIN -> Triple("Server Admin", 0xFF5865F2, com.campus.network.core.model.ServerMemberRole.ADMIN)
                     ServerRoleType.MODERATOR -> Triple("Moderator", 0xFF23A55A, com.campus.network.core.model.ServerMemberRole.MODERATOR)
-                    ServerRoleType.CONTRIBUTOR -> Triple("Core Contributor", 0xFFF59E0B, com.campus.network.core.model.ServerMemberRole.MEMBER)
+                    ServerRoleType.CONTRIBUTOR -> Triple("Core Contributor", 0xFFF59E0B, com.campus.network.core.model.ServerMemberRole.CONTRIBUTOR)
                     ServerRoleType.MEMBER -> Triple("Member", 0xFF5C6470, com.campus.network.core.model.ServerMemberRole.MEMBER)
                     ServerRoleType.OWNER -> Triple("Server Owner", 0xFFEAB308, com.campus.network.core.model.ServerMemberRole.OWNER)
                 }
@@ -1804,9 +2176,613 @@ class ChannelsViewModel(
             }
 
             is ChannelsEvent.UpdateServerNotificationSetting -> {
-                _feedbackMessage.value = "Notifications set to ${event.setting}"
+                val repo = serverRepository ?: return
+                val userId = _currentProfile.value?.stableUserId().orEmpty()
+                val currentSettings = _extras.value.settingsByServer[event.serverId] ?: ServerMemberSettings(serverId = event.serverId, userId = userId)
+                val updated = currentSettings.copy(notificationLevel = event.setting, userId = userId)
+                _extras.update { it.copy(settingsByServer = it.settingsByServer + (event.serverId to updated)) }
+                viewModelScope.launch {
+                    repo.saveMemberSettings(updated, userId).onSuccess {
+                        _feedbackMessage.value = "Notifications set to ${event.setting}"
+                    }.onFailure { err ->
+                        _feedbackMessage.value = err.message ?: "Could not save notification preference"
+                    }
+                }
+            }
+            is ChannelsEvent.UpdateMemberSettings -> {
+                val repo = serverRepository ?: return
+                val userId = _currentProfile.value?.stableUserId().orEmpty()
+                val updated = event.settings.copy(userId = userId)
+                _extras.update { it.copy(settingsByServer = it.settingsByServer + (updated.serverId to updated)) }
+                viewModelScope.launch {
+                    repo.saveMemberSettings(updated, userId).onFailure { err ->
+                        _feedbackMessage.value = err.message ?: "Could not save server preference"
+                    }
+                }
+            }
+            is ChannelsEvent.ToggleChannelMuted -> {
+                val repo = serverRepository ?: return
+                val userId = _currentProfile.value?.stableUserId().orEmpty()
+                val cur = _extras.value.settingsByServer[event.serverId] ?: ServerMemberSettings(serverId = event.serverId, userId = userId)
+                val nextMuted = if (event.channelId in cur.mutedChannelIds) {
+                    cur.mutedChannelIds - event.channelId
+                } else {
+                    cur.mutedChannelIds + event.channelId
+                }
+                val updated = cur.copy(mutedChannelIds = nextMuted, userId = userId)
+                _extras.update { it.copy(settingsByServer = it.settingsByServer + (event.serverId to updated)) }
+                viewModelScope.launch {
+                    repo.saveMemberSettings(updated, userId).onSuccess {
+                        _feedbackMessage.value = if (event.channelId in nextMuted) "Channel muted" else "Channel notifications restored"
+                    }
+                }
+            }
+            is ChannelsEvent.MarkAllChannelsRead -> {
+                _serversList.value = _serversList.value.map { srv ->
+                    if (srv.id != event.serverId) srv else srv.copy(
+                        badgeCount = 0,
+                        hasUnread = false,
+                        channels = srv.channels.map { it.copy(isUnread = false, unreadBadgeCount = 0) }
+                    )
+                }
+                viewModelScope.launch {
+                    serverRepository?.markAllChannelsRead(event.serverId)
+                    _feedbackMessage.value = "All channels marked as read"
+                }
+            }
+            is ChannelsEvent.OpenChannelSettings -> {
+                _extras.update { it.copy(channelToEdit = event.channel) }
+            }
+            is ChannelsEvent.CloseChannelSettings -> {
+                _extras.update { it.copy(channelToEdit = null) }
+            }
+            is ChannelsEvent.UpdateChannelSettings -> {
+                _extras.update { it.copy(channelToEdit = null) }
+                val repo = serverRepository ?: return
+                viewModelScope.launch {
+                    repo.updateChannel(
+                        channelId = event.channelId,
+                        serverId = event.serverId,
+                        name = event.name,
+                        topic = event.topic,
+                        categoryName = event.categoryName,
+                        minWriteRole = event.minWriteRole
+                    ).onSuccess {
+                        _serversList.value = _serversList.value.map { srv ->
+                            if (srv.id != event.serverId) srv else srv.copy(
+                                channels = srv.channels.map { ch ->
+                                    if (ch.id == event.channelId) {
+                                        ch.copy(
+                                            name = event.name.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "-").trim('-').ifBlank { ch.name },
+                                            topic = event.topic.trim(),
+                                            categoryName = event.categoryName.trim().ifBlank { ch.categoryName },
+                                            minWriteRole = event.minWriteRole
+                                        )
+                                    } else ch
+                                }
+                            )
+                        }
+                        if (_activeChatChannel.value?.id == event.channelId) {
+                            _activeChatChannel.value = _activeChatChannel.value?.copy(
+                                name = event.name.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "-").trim('-').ifBlank { _activeChatChannel.value!!.name },
+                                topic = event.topic.trim(),
+                                categoryName = event.categoryName.trim(),
+                                minWriteRole = event.minWriteRole
+                            )
+                        }
+                        _feedbackMessage.value = "Channel updated"
+                    }.onFailure { err ->
+                        _feedbackMessage.value = err.message ?: "Could not update channel"
+                    }
+                }
+            }
+            is ChannelsEvent.DeleteChannel -> {
+                _extras.update { it.copy(channelToEdit = null) }
+                val repo = serverRepository ?: return
+                viewModelScope.launch {
+                    repo.deleteChannel(event.channelId).onSuccess {
+                        _serversList.value = _serversList.value.map { srv ->
+                            if (srv.id != event.serverId) srv else srv.copy(
+                                channels = srv.channels.filterNot { it.id == event.channelId }
+                            )
+                        }
+                        if (_activeChatChannel.value?.id == event.channelId) {
+                            stopChannelMessageStream()
+                            _activeChatChannel.value = null
+                            _viewMode.value = ChannelViewMode.CHANNELS_HUB
+                        }
+                        _feedbackMessage.value = "Channel deleted"
+                    }.onFailure { err ->
+                        _feedbackMessage.value = err.message ?: "Could not delete channel"
+                    }
+                }
+            }
+            is ChannelsEvent.KickMember -> {
+                val repo = serverRepository ?: return
+                viewModelScope.launch {
+                    repo.kickOrBanMember(event.serverId, event.userId, ban = false, reason = event.reason).onSuccess {
+                        _selectedMemberForProfile.value = null
+                        _serverMembers.value = _serverMembers.value.mapValues { (sId, list) ->
+                            if (sId == event.serverId) list.filterNot { it.userId.equals(event.userId, ignoreCase = true) } else list
+                        }
+                        _feedbackMessage.value = "Member removed from server"
+                    }.onFailure { err ->
+                        _feedbackMessage.value = err.message ?: "Could not kick member"
+                    }
+                }
+            }
+            is ChannelsEvent.BanMember -> {
+                val repo = serverRepository ?: return
+                viewModelScope.launch {
+                    repo.kickOrBanMember(event.serverId, event.userId, ban = true, reason = event.reason, durationHours = event.durationHours).onSuccess {
+                        _selectedMemberForProfile.value = null
+                        _serverMembers.value = _serverMembers.value.mapValues { (sId, list) ->
+                            if (sId == event.serverId) list.filterNot { it.userId.equals(event.userId, ignoreCase = true) } else list
+                        }
+                        repo.fetchServerBans(event.serverId).onSuccess { bans ->
+                            _extras.update { it.copy(bansByServer = it.bansByServer + (event.serverId to bans)) }
+                        }
+                        _feedbackMessage.value = "Member banned from server"
+                    }.onFailure { err ->
+                        _feedbackMessage.value = err.message ?: "Could not ban member"
+                    }
+                }
+            }
+            is ChannelsEvent.UnbanMember -> {
+                val repo = serverRepository ?: return
+                viewModelScope.launch {
+                    repo.unbanMember(event.serverId, event.userId).onSuccess {
+                        val remaining = _extras.value.bansByServer[event.serverId].orEmpty()
+                            .filterNot { it.userId.equals(event.userId, ignoreCase = true) }
+                        _extras.update { it.copy(bansByServer = it.bansByServer + (event.serverId to remaining)) }
+                        _feedbackMessage.value = "Member unbanned"
+                    }.onFailure { err ->
+                        _feedbackMessage.value = err.message ?: "Could not unban member"
+                    }
+                }
+            }
+            is ChannelsEvent.LoadServerBans -> {
+                val repo = serverRepository ?: return
+                viewModelScope.launch {
+                    repo.fetchServerBans(event.serverId).onSuccess { bans ->
+                        _extras.update { it.copy(bansByServer = it.bansByServer + (event.serverId to bans)) }
+                    }
+                }
+            }
+            is ChannelsEvent.MuteMember -> {
+                val repo = serverRepository ?: return
+                viewModelScope.launch {
+                    repo.muteMember(event.serverId, event.userId, event.durationMinutes).onSuccess {
+                        _feedbackMessage.value = if (event.durationMinutes > 0) {
+                            "Member timed out for ${event.durationMinutes} min"
+                        } else {
+                            "Member timeout cleared"
+                        }
+                    }.onFailure { err ->
+                        _feedbackMessage.value = err.message ?: "Could not update member timeout"
+                    }
+                }
+            }
+            is ChannelsEvent.TransferOwnership -> {
+                val repo = serverRepository ?: return
+                viewModelScope.launch {
+                    repo.transferOwnership(event.serverId, event.newOwnerUserId).onSuccess {
+                        _isServerProfileDrawerOpen.value = false
+                        _feedbackMessage.value = "Ownership transferred"
+                    }.onFailure { err ->
+                        _feedbackMessage.value = err.message ?: "Could not transfer ownership"
+                    }
+                }
+            }
+            is ChannelsEvent.SearchMembersRemote -> {
+                _extras.update { it.copy(memberSearchQuery = event.query, isSearchingMembers = event.query.isNotBlank()) }
+                val repo = serverRepository ?: return
+                if (event.query.isBlank()) {
+                    _extras.update { it.copy(memberSearchResults = null, isSearchingMembers = false) }
+                    return
+                }
+                viewModelScope.launch {
+                    repo.searchRemoteMembers(event.serverId, event.query, limit = 50).onSuccess { rows ->
+                        val curUser = _currentProfile.value?.stableUserId().orEmpty()
+                        val mapped = rows.map { mem ->
+                            ServerMemberItem(
+                                id = "mem_${mem.userId}_${mem.serverId}",
+                                serverId = mem.serverId,
+                                userId = mem.userId,
+                                name = mem.displayName,
+                                handle = mem.handle,
+                                avatarUrl = mem.avatarUrl,
+                                role = ServerMemberRole(
+                                    name = mem.roleTitle,
+                                    roleType = ServerRoleType.entries.find { it.name == mem.role.name } ?: ServerRoleType.MEMBER,
+                                    colorHex = mem.roleColorHex,
+                                    isOwner = mem.role.name == "OWNER"
+                                ),
+                                isOnline = mem.isOnline,
+                                mutedUntilEpochMs = mem.mutedUntilEpochMs,
+                                isSelf = mem.userId.equals(curUser, ignoreCase = true)
+                            )
+                        }
+                        _extras.update { it.copy(memberSearchResults = mapped, isSearchingMembers = false) }
+                    }.onFailure {
+                        _extras.update { it.copy(isSearchingMembers = false) }
+                    }
+                }
+            }
+            is ChannelsEvent.LoadMoreMembers -> {
+                val repo = serverRepository ?: return
+                val cursor = _serverMembers.value[event.serverId].orEmpty()
+                    .mapNotNull { it.joinedAtEpochMs.takeIf { ms -> ms > 0L } }
+                    .minOrNull()
+                viewModelScope.launch {
+                    repo.searchRemoteMembers(event.serverId, query = "", limit = 50, cursorJoinedMs = cursor)
+                }
+            }
+            is ChannelsEvent.ToggleServerBoost -> {
+                val repo = serverRepository ?: return
+                viewModelScope.launch {
+                    repo.toggleServerBoost(event.serverId).onSuccess { (boosted, count) ->
+                        _extras.update { it.copy(hasUserBoostedByServer = it.hasUserBoostedByServer + (event.serverId to boosted)) }
+                        _serversList.value = _serversList.value.map { srv ->
+                            if (srv.id == event.serverId) {
+                                srv.copy(
+                                    boostCount = count,
+                                    boostGoalText = if (count > 0) "$count Boosts (Level ${ServerRepository.boostLevelForCount(count)})" else null
+                                )
+                            } else srv
+                        }
+                        _feedbackMessage.value = if (boosted) "Boosted server!" else "Server boost removed"
+                    }.onFailure { err ->
+                        _feedbackMessage.value = err.message ?: "Could not update boost"
+                    }
+                }
+            }
+            is ChannelsEvent.SubmitServerReport -> {
+                val repo = serverRepository ?: return
+                val reporterId = _currentProfile.value?.stableUserId().orEmpty()
+                viewModelScope.launch {
+                    repo.submitServerReport(event.serverId, reporterId, event.reason, event.details).onSuccess {
+                        _feedbackMessage.value = "Report submitted to Trust & Safety"
+                    }.onFailure { err ->
+                        _feedbackMessage.value = err.message ?: "Could not submit report"
+                    }
+                }
+            }
+            is ChannelsEvent.OpenServerGuide -> {
+                _extras.update { it.copy(isServerGuideOpen = true) }
+            }
+            is ChannelsEvent.CloseServerGuide -> {
+                _extras.update { it.copy(isServerGuideOpen = false) }
+            }
+            is ChannelsEvent.ToggleGuideStep -> {
+                val repo = serverRepository ?: return
+                val userId = _currentProfile.value?.stableUserId().orEmpty()
+                val cur = _extras.value.settingsByServer[event.serverId] ?: ServerMemberSettings(serverId = event.serverId, userId = userId)
+                val next = if (event.stepId in cur.completedGuideSteps) cur.completedGuideSteps - event.stepId else cur.completedGuideSteps + event.stepId
+                val updated = cur.copy(completedGuideSteps = next, userId = userId)
+                _extras.update { it.copy(settingsByServer = it.settingsByServer + (event.serverId to updated)) }
+                viewModelScope.launch { repo.saveMemberSettings(updated, userId) }
+            }
+            is ChannelsEvent.SaveServerGuide -> {
+                val repo = serverRepository ?: return
+                viewModelScope.launch {
+                    repo.updateServerGuide(event.serverId, event.welcomeMessage, event.checklistJson).onSuccess {
+                        _serversList.value = _serversList.value.map { srv ->
+                            if (srv.id == event.serverId) srv.copy(guideWelcomeMessage = event.welcomeMessage, guideChecklistJson = event.checklistJson) else srv
+                        }
+                        _feedbackMessage.value = "Server Guide saved"
+                    }.onFailure { err ->
+                        _feedbackMessage.value = err.message ?: "Could not save Server Guide"
+                    }
+                }
+            }
+            is ChannelsEvent.OpenChannelsAndRoles -> {
+                _extras.update { it.copy(isChannelsAndRolesOpen = true, channelsAndRolesInitialTab = event.initialTab) }
+            }
+            is ChannelsEvent.CloseChannelsAndRoles -> {
+                _extras.update { it.copy(isChannelsAndRolesOpen = false) }
+            }
+            is ChannelsEvent.ToggleSelfRoleTag -> {
+                val repo = serverRepository ?: return
+                val userId = _currentProfile.value?.stableUserId().orEmpty()
+                val cur = _extras.value.settingsByServer[event.serverId] ?: ServerMemberSettings(serverId = event.serverId, userId = userId)
+                val next = if (event.tag in cur.selectedTags) cur.selectedTags - event.tag else cur.selectedTags + event.tag
+                val updated = cur.copy(selectedTags = next, userId = userId)
+                _extras.update { it.copy(settingsByServer = it.settingsByServer + (event.serverId to updated)) }
+                viewModelScope.launch { repo.saveMemberSettings(updated, userId) }
+            }
+            is ChannelsEvent.SaveServerRoleTags -> {
+                val repo = serverRepository ?: return
+                viewModelScope.launch {
+                    repo.updateServerRoleTags(event.serverId, event.roleTagsJson).onSuccess {
+                        _serversList.value = _serversList.value.map { srv ->
+                            if (srv.id == event.serverId) srv.copy(roleTagsJson = event.roleTagsJson) else srv
+                        }
+                        _feedbackMessage.value = "Server role tags updated"
+                    }.onFailure { err ->
+                        _feedbackMessage.value = err.message ?: "Could not save role tags"
+                    }
+                }
+            }
+            is ChannelsEvent.SetChannelSearchActive -> {
+                _extras.update {
+                    it.copy(
+                        isChannelSearchActive = event.active,
+                        channelSearchQuery = if (!event.active) "" else it.channelSearchQuery,
+                        channelSearchResults = if (!event.active) emptyList() else it.channelSearchResults
+                    )
+                }
+            }
+            is ChannelsEvent.SearchChannelMessages -> {
+                val clean = event.query.trim()
+                _extras.update { it.copy(channelSearchQuery = event.query, isSearchingChannel = clean.isNotBlank()) }
+                if (clean.isBlank()) {
+                    _extras.update { it.copy(channelSearchResults = emptyList(), isSearchingChannel = false) }
+                    return
+                }
+                val me = _currentProfile.value?.stableUserId().orEmpty()
+                viewModelScope.launch {
+                    channelChatRepository.searchMessages(event.channelId, clean).onSuccess { rows ->
+                        _extras.update {
+                            it.copy(
+                                channelSearchResults = rows.map { r -> mapRemoteChannelMessage(r, me) },
+                                isSearchingChannel = false
+                            )
+                        }
+                    }.onFailure {
+                        _extras.update { it.copy(isSearchingChannel = false) }
+                    }
+                }
+            }
+            is ChannelsEvent.TogglePinMessage -> {
+                val activeChan = _activeChatChannel.value ?: return
+                val currentList = _channelMessages.value[activeChan.id].orEmpty()
+                val target = currentList.find { it.id == event.messageId } ?: return
+                val nextPin = !target.isPinned
+                _channelMessages.value = _channelMessages.value + (
+                    activeChan.id to currentList.map { m -> if (m.id == event.messageId) m.copy(isPinned = nextPin) else m }
+                    )
+                viewModelScope.launch {
+                    channelChatRepository.togglePinMessage(event.messageId, nextPin).onSuccess {
+                        _feedbackMessage.value = if (nextPin) "Message pinned" else "Message unpinned"
+                    }.onFailure {
+                        _channelMessages.value = _channelMessages.value + (
+                            activeChan.id to currentList.map { m -> if (m.id == event.messageId) m.copy(isPinned = target.isPinned) else m }
+                            )
+                        _feedbackMessage.value = "Could not update pin"
+                    }
+                }
+            }
+            is ChannelsEvent.DeleteChannelMessage -> {
+                val activeChan = _activeChatChannel.value ?: return
+                val currentList = _channelMessages.value[activeChan.id].orEmpty()
+                _channelMessages.value = _channelMessages.value + (
+                    activeChan.id to currentList.filterNot { it.id == event.messageId }
+                    )
+                viewModelScope.launch {
+                    channelChatRepository.deleteMessage(event.messageId).onSuccess {
+                        _feedbackMessage.value = "Message deleted"
+                    }.onFailure { err ->
+                        _feedbackMessage.value = err.message ?: "Could not delete message"
+                        pullChannelMessages(activeChan.id, fullHistory = true)
+                    }
+                }
+            }
+            is ChannelsEvent.OpenThread -> {
+                _extras.update { it.copy(activeThreadParent = event.parentMessage) }
+            }
+            is ChannelsEvent.CloseThread -> {
+                _extras.update { it.copy(activeThreadParent = null) }
+            }
+            is ChannelsEvent.SendThreadReply -> {
+                postChannelPayload(
+                    text = event.text,
+                    threadParentId = event.parentId,
+                    messageType = "thread_reply"
+                )
+            }
+            is ChannelsEvent.CreateChannelPoll -> {
+                val cleanOpts = event.options.map { it.trim() }.filter { it.isNotBlank() }
+                if (event.question.isBlank() || cleanOpts.size < 2) {
+                    _feedbackMessage.value = "Enter a poll question and at least 2 options"
+                    return
+                }
+                val meta = JSONObject().apply {
+                    put("question", event.question.trim())
+                    put("options", JSONArray(cleanOpts))
+                    put("votes", JSONObject())
+                }.toString()
+                postChannelPayload(
+                    text = event.question.trim(),
+                    messageType = "poll",
+                    metadataJson = meta
+                )
+                _isMediaDrawerOpen.value = false
+            }
+            is ChannelsEvent.VoteChannelPoll -> {
+                val activeChan = _activeChatChannel.value ?: return
+                viewModelScope.launch {
+                    channelChatRepository.votePoll(event.messageId, event.optionIndex).onSuccess { updatedMeta ->
+                        val currentList = _channelMessages.value[activeChan.id].orEmpty()
+                        _channelMessages.value = _channelMessages.value + (
+                            activeChan.id to currentList.map { m ->
+                                if (m.id == event.messageId) m.copy(metadataJson = updatedMeta) else m
+                            }
+                            )
+                    }.onFailure { err ->
+                        _feedbackMessage.value = err.message ?: "Could not record vote"
+                    }
+                }
+            }
+            is ChannelsEvent.SendChannelFile -> {
+                viewModelScope.launch {
+                    _feedbackMessage.value = "Uploading file..."
+                    cloudinaryUploader.uploadRawFileFromUri(event.context, event.uri, category = "channel_file").onSuccess { res ->
+                        val fileName = res.publicId?.substringAfterLast('/') ?: "attachment"
+                        val meta = JSONObject().apply {
+                            put("fileUrl", res.url)
+                            put("fileName", fileName)
+                            put("sizeBytes", res.bytes)
+                        }.toString()
+                        postChannelPayload(
+                            text = fileName,
+                            messageType = "file",
+                            metadataJson = meta
+                        )
+                        _isMediaDrawerOpen.value = false
+                        _feedbackMessage.value = null
+                    }.onFailure { err ->
+                        _feedbackMessage.value = err.message ?: "File upload failed"
+                    }
+                }
+            }
+            is ChannelsEvent.SendCapturedCameraBitmap -> {
+                viewModelScope.launch {
+                    _feedbackMessage.value = "Uploading photo..."
+                    cloudinaryUploader.uploadBitmap(event.bitmap, category = "channel_camera").onSuccess { res ->
+                        postChannelPayload(
+                            text = "",
+                            imageUris = listOf(res.url)
+                        )
+                        _isMediaDrawerOpen.value = false
+                        _feedbackMessage.value = null
+                    }.onFailure { err ->
+                        _feedbackMessage.value = err.message ?: "Photo upload failed"
+                    }
+                }
+            }
+            is ChannelsEvent.JoinVoiceChannel -> {
+                val profile = _currentProfile.value ?: studentProfileRepository.studentProfile.value
+                val uid = profile?.stableUserId().orEmpty()
+                val name = currentSupabaseProfileName().orEmpty().ifBlank { "Member" }
+                val srvId = _selectedServerId.value
+                _extras.update { it.copy(isVoiceSheetOpen = true) }
+                viewModelScope.launch {
+                    voiceChannelManager.joinVoiceChannel(
+                        context = event.context,
+                        channelId = event.channel.id,
+                        serverId = srvId,
+                        channelName = event.channel.name,
+                        userId = uid,
+                        displayName = name
+                    ).onFailure { err ->
+                        _feedbackMessage.value = err.message ?: "Could not join voice room"
+                    }
+                }
+            }
+            is ChannelsEvent.LeaveVoiceChannel -> {
+                _extras.update { it.copy(isVoiceSheetOpen = false) }
+                viewModelScope.launch { voiceChannelManager.leaveVoiceChannel() }
+            }
+            is ChannelsEvent.ToggleVoiceMic -> {
+                viewModelScope.launch {
+                    voiceChannelManager.toggleMic(event.context).onFailure { err ->
+                        _feedbackMessage.value = err.message ?: "Microphone permission required"
+                    }
+                }
+            }
+            is ChannelsEvent.ToggleVoiceSpeaker -> {
+                viewModelScope.launch { voiceChannelManager.toggleSpeaker() }
+            }
+            is ChannelsEvent.CloseVoiceSheet -> {
+                _extras.update { it.copy(isVoiceSheetOpen = false) }
             }
         }
+    }
+
+    private fun postChannelPayload(
+        text: String,
+        gifUrl: String? = null,
+        imageUris: List<String> = emptyList(),
+        threadParentId: String? = null,
+        messageType: String = "text",
+        metadataJson: String = "{}"
+    ) {
+        val activeChan = _activeChatChannel.value
+            ?: _serversList.value.find { it.id == _selectedServerId.value }?.channels?.find { it.id == _selectedChannelId.value }
+            ?: return
+        val profile = _currentProfile.value
+        val authorId = profile?.stableUserId().orEmpty()
+        if (authorId.isBlank()) {
+            _feedbackMessage.value = "Sign in to post in this channel"
+            return
+        }
+        val author = currentSupabaseProfileName().orEmpty()
+        if (author.isBlank()) {
+            _feedbackMessage.value = "A Supabase profile name is required"
+            return
+        }
+        val avatar = profile?.avatarUrl
+        val now = System.currentTimeMillis()
+        val msgId = "cmsg_${java.util.UUID.randomUUID()}"
+        val newMessage = ChannelMessage(
+            id = msgId,
+            authorName = author,
+            authorId = authorId,
+            authorColorHex = 0xFF003B68,
+            authorAvatarRes = avatar,
+            timestamp = "Today at " + java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault()).format(java.util.Date(now)),
+            text = text,
+            gifUrl = gifUrl,
+            imageUris = imageUris,
+            timestampEpochMs = now,
+            isMine = true,
+            threadParentId = threadParentId,
+            messageType = messageType,
+            metadataJson = metadataJson
+        )
+        val currentList = _channelMessages.value[activeChan.id] ?: emptyList()
+        _channelMessages.value = _channelMessages.value + (activeChan.id to (currentList + newMessage))
+        seenRemoteChannelMessageIds.add(msgId)
+        channelMessageWatermarks[activeChan.id] = maxOf(channelMessageWatermarks[activeChan.id] ?: 0L, now)
+        val serverId = _selectedServerId.value
+        viewModelScope.launch {
+            channelChatRepository.upsertLocalPending(
+                serverId = serverId,
+                channelId = activeChan.id,
+                senderId = authorId,
+                senderName = author,
+                senderAvatarUrl = avatar,
+                text = text,
+                gifUrl = gifUrl,
+                imageUrls = imageUris,
+                messageId = msgId,
+                timestampEpochMs = now,
+                isMine = true,
+                threadParentId = threadParentId,
+                messageType = messageType,
+                metadataJson = metadataJson
+            )
+            val remote = channelChatRepository.sendMessage(
+                serverId = serverId,
+                channelId = activeChan.id,
+                senderId = authorId,
+                senderAvatarUrl = avatar,
+                text = text,
+                gifUrl = gifUrl,
+                imageUrls = imageUris,
+                messageId = msgId,
+                timestampEpochMs = now,
+                threadParentId = threadParentId,
+                messageType = messageType,
+                metadataJson = metadataJson
+            )
+            if (remote.isSuccess) {
+                channelChatRepository.markDelivered(msgId)
+            } else {
+                channelChatRepository.markMessageFailed(msgId)
+                _feedbackMessage.value = remote.exceptionOrNull()?.message ?: "Could not deliver message"
+            }
+        }
+    }
+
+    private fun matchesCurrentUser(candidateId: String?): Boolean {
+        val clean = candidateId?.trim()?.takeIf { it.isNotBlank() } ?: return false
+        val profile = _currentProfile.value ?: studentProfileRepository.studentProfile.value ?: return false
+        val studentId = profile.studentId.trim()
+        val email = profile.universityEmail.trim()
+        return (studentId.isNotBlank() && clean.equals(studentId, ignoreCase = true)) ||
+            (email.isNotBlank() && clean.equals(email, ignoreCase = true))
     }
 
     /** Member UI ids are `mem_{userId}_{serverId}` — peel back to the stable user id. */
@@ -1930,7 +2906,10 @@ class ChannelsViewModel(
                     gifUrl = msg.gifUrl,
                     imageUrls = msg.imageUrls,
                     messageId = msg.id,
-                    timestampEpochMs = msg.timestampEpochMs
+                    timestampEpochMs = msg.timestampEpochMs,
+                    threadParentId = msg.threadParentId,
+                    messageType = msg.messageType,
+                    metadataJson = msg.metadataJson
                 )
                 if (remote.isSuccess) {
                     channelChatRepository.markDelivered(msg.id)
@@ -1996,7 +2975,12 @@ class ChannelsViewModel(
             imageUris = msg.imageUrls,
             reactionCount = msg.reactionCount,
             timestampEpochMs = msg.timestampEpochMs,
-            isMine = isMine
+            isMine = isMine,
+            isPinned = msg.isPinned,
+            threadParentId = msg.threadParentId,
+            messageType = msg.messageType,
+            metadataJson = msg.metadataJson,
+            reactionsJson = msg.reactionsJson
         )
     }
 
@@ -2049,8 +3033,29 @@ class ChannelsViewModel(
         channelTypingPollJob?.cancel()
         typingHeartbeatJob?.cancel()
         realtimeClient.stop()
+        voiceChannelManager.release()
     }
 }
+
+private data class ChannelsExtrasState(
+    val settingsByServer: Map<String, ServerMemberSettings> = emptyMap(),
+    val invitesByServer: Map<String, List<ServerInvite>> = emptyMap(),
+    val bansByServer: Map<String, List<ServerBan>> = emptyMap(),
+    val channelToEdit: ServerChannelItem? = null,
+    val isServerGuideOpen: Boolean = false,
+    val isChannelsAndRolesOpen: Boolean = false,
+    val channelsAndRolesInitialTab: Int = 0,
+    val activeThreadParent: ChannelMessage? = null,
+    val isChannelSearchActive: Boolean = false,
+    val channelSearchQuery: String = "",
+    val channelSearchResults: List<ChannelMessage> = emptyList(),
+    val isSearchingChannel: Boolean = false,
+    val hasUserBoostedByServer: Map<String, Boolean> = emptyMap(),
+    val memberSearchQuery: String = "",
+    val memberSearchResults: List<ServerMemberItem>? = null,
+    val isSearchingMembers: Boolean = false,
+    val isVoiceSheetOpen: Boolean = false
+)
 
 private data class ServerJoinSlice(
     val studentProfile: StudentProfile?,

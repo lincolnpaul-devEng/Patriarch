@@ -36,6 +36,8 @@ data class CallSessionRow(
 data class PushTokenRow(
     val user_id: String,
     val fcm_token: String,
+    val device_id: String = "default",
+    val platform: String = "android",
     val updated_at_epoch_ms: Long
 )
 
@@ -319,22 +321,61 @@ class CallSignalingRepository(
         resolveSessionNames(scoped)
     }
 
-    suspend fun registerPushToken(userId: String, fcmToken: String): Result<Unit> =
+    suspend fun registerPushToken(
+        userId: String,
+        fcmToken: String,
+        deviceId: String = "default"
+    ): Result<Unit> =
         withContext(ioDispatcher) {
-            if (userId.isBlank() || fcmToken.isBlank()) {
+            val cleanUser = userId.trim()
+            val cleanToken = fcmToken.trim()
+            if (cleanUser.isBlank() || cleanToken.isBlank()) {
                 return@withContext Result.failure(IllegalArgumentException("userId/token required"))
             }
+            ensureAuthSessionIfDefaultClient()
             runCatching {
                 supabase.from("campus_device_push_tokens").upsert(
                     PushTokenRow(
-                        user_id = userId,
-                        fcm_token = fcmToken,
+                        user_id = cleanUser,
+                        fcm_token = cleanToken,
+                        device_id = deviceId.ifBlank { "default" },
+                        platform = "android",
                         updated_at_epoch_ms = System.currentTimeMillis()
-                    )
+                    ),
+                    onConflict = "user_id,fcm_token"
                 )
                 Unit
             }
         }
+
+    suspend fun unregisterPushToken(userId: String, fcmToken: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            val cleanUser = userId.trim()
+            val cleanToken = fcmToken.trim()
+            if (cleanUser.isBlank() || cleanToken.isBlank()) {
+                return@withContext Result.success(Unit)
+            }
+            ensureAuthSessionIfDefaultClient()
+            runCatching {
+                supabase.from("campus_device_push_tokens").delete {
+                    filter {
+                        eq("user_id", cleanUser)
+                        eq("fcm_token", cleanToken)
+                    }
+                }
+                Unit
+            }
+        }
+
+    suspend fun notifyCallPush(
+        sessionId: String,
+        event: String,
+        reason: String = ""
+    ): Result<Unit> = SupabaseSdkClientProvider.notifyCallPush(
+        sessionId = sessionId,
+        event = event,
+        reason = reason
+    )
 
     private suspend fun resolveSessionNames(sessions: List<CallSession>): List<CallSession> {
         if (sessions.isEmpty()) return emptyList()

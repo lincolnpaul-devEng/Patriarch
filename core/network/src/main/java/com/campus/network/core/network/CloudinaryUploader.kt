@@ -1,8 +1,11 @@
 package com.campus.network.core.network
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Log
+import java.io.ByteArrayOutputStream
 import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -161,6 +164,65 @@ class CloudinaryUploader {
                 category = category
             )
         }
+    }
+
+    /**
+     * Compresses an in-memory captured camera bitmap to JPEG and uploads it.
+     */
+    suspend fun uploadBitmap(
+        bitmap: Bitmap,
+        category: String = "channel_camera"
+    ): Result<CloudinaryUploadResult> = withContext(Dispatchers.IO) {
+        val stream = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 85, stream)
+        uploadDetailedBytes(
+            bytes = stream.toByteArray(),
+            fileName = "camera_${System.currentTimeMillis()}.jpg",
+            mimeType = "image/jpeg",
+            category = category
+        )
+    }
+
+    /**
+     * Uploads any document or file attachment (PDF, ZIP, DOCX, code, etc.) up to 15 MB.
+     */
+    suspend fun uploadRawFileFromUri(
+        context: Context,
+        uri: Uri,
+        category: String = "channel_file"
+    ): Result<CloudinaryUploadResult> = withContext(Dispatchers.IO) {
+        val uploadData = runCatching {
+            val contentResolver = context.contentResolver
+            val inputStream = contentResolver.openInputStream(uri)
+                ?: throw IllegalArgumentException("Could not open file from uri: $uri")
+            val bytes = inputStream.use { it.readBytes() }
+            require(bytes.size <= 15 * 1024 * 1024) { "File exceeds 15 MB limit" }
+            val mimeType = contentResolver.getType(uri) ?: "application/octet-stream"
+            var resolvedName = "attachment_${System.currentTimeMillis()}"
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        cursor.getString(idx)?.takeIf { it.isNotBlank() }?.let { resolvedName = it }
+                    }
+                }
+            }
+            Triple(bytes, mimeType, resolvedName)
+        }
+        uploadData.fold(
+            onSuccess = { (bytes, mimeType, fileName) ->
+                runCatching {
+                    performSignedUpload(
+                        resourceType = "auto",
+                        fileName = fileName,
+                        mimeType = mimeType,
+                        bytes = bytes,
+                        category = category
+                    )
+                }
+            },
+            onFailure = { Result.failure(it) }
+        )
     }
 
     private suspend fun performSignedUpload(

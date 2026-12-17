@@ -38,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -101,17 +102,39 @@ enum class ServerSheetMode {
 @Composable
 fun CreateServerModalSheet(
     mode: ServerSheetMode,
+    initialTemplateTitle: String = "My",
+    initialTemplateCategory: String = "Community",
+    availablePublicServerName: String? = null,
     onDismiss: () -> Unit,
     onNavigateToJoin: () -> Unit,
     onNavigateToCreate: () -> Unit,
     onCreateServer: (serverName: String, category: String) -> Unit,
     onJoinInvite: (inviteCode: String) -> Unit,
-    onCreateServerFull: ((serverName: String, category: String, description: String, avatarResName: String, bannerResName: String?, onResult: (Result<Unit>) -> Unit) -> Unit)? = null
+    onJoinStudentHubClick: (() -> Unit)? = null,
+    onCreateServerFull: ((serverName: String, category: String, description: String, avatarResName: String, bannerResName: String?, onResult: (Result<Unit>) -> Unit) -> Unit)? = null,
+    onCreateServerTemplate: ((serverName: String, category: String, description: String, avatarResName: String, bannerResName: String?, isPublic: Boolean, starterChannels: List<Triple<String, String, String>>?, onResult: (Result<Unit>) -> Unit) -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var currentMode by remember(mode) { mutableStateOf(mode) }
-    var selectedTemplateTitle by remember { mutableStateOf("My") }
-    var selectedCategory by remember { mutableStateOf("Community") }
+    var selectedTemplateTitle by remember(mode, initialTemplateTitle) { mutableStateOf(initialTemplateTitle) }
+    var selectedCategory by remember(mode, initialTemplateCategory) { mutableStateOf(initialTemplateCategory) }
+
+    fun starterChannelsForCategory(cat: String): List<Triple<String, String, String>> = when (cat.lowercase()) {
+        "gaming" -> listOf(
+            Triple("lobby", "GAMING", "text"),
+            Triple("squad-voice", "VOICE CHANNELS", "voice")
+        )
+        "education", "study jam" -> listOf(
+            Triple("study-notes", "ACADEMICS", "text"),
+            Triple("exam-prep", "ACADEMICS", "text"),
+            Triple("study-lounge", "VOICE CHANNELS", "voice")
+        )
+        "hangout", "social" -> listOf(
+            Triple("hangout-chat", "LOUNGE", "text"),
+            Triple("chill-voice", "VOICE CHANNELS", "voice")
+        )
+        else -> emptyList()
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -139,8 +162,13 @@ fun CreateServerModalSheet(
                     initialCategory = selectedCategory,
                     onBackClick = { currentMode = ServerSheetMode.CREATE_SERVER },
                     onDismiss = onDismiss,
-                    onCreateServer = { name, category, description, avatarResName, bannerResName, onResult ->
-                        if (onCreateServerFull != null) {
+                    onCreateServer = { name, category, description, avatarResName, bannerResName, isPublic, onResult ->
+                        if (onCreateServerTemplate != null) {
+                            onCreateServerTemplate(
+                                name, category, description, avatarResName, bannerResName, isPublic,
+                                starterChannelsForCategory(category), onResult
+                            )
+                        } else if (onCreateServerFull != null) {
                             onCreateServerFull(name, category, description, avatarResName, bannerResName, onResult)
                         } else {
                             onCreateServer(name, category)
@@ -154,8 +182,13 @@ fun CreateServerModalSheet(
                 JoinExistingServerContent(
                     onBackClick = onNavigateToCreate,
                     onJoinWithInvite = onJoinInvite,
+                    studentHubHint = availablePublicServerName,
                     onJoinStudentHub = {
-                        onJoinInvite("campus-student-hub")
+                        if (onJoinStudentHubClick != null) {
+                            onJoinStudentHubClick()
+                        } else {
+                            onDismiss()
+                        }
                     }
                 )
             }
@@ -375,15 +408,16 @@ fun CustomizeServerContent(
     initialCategory: String,
     onBackClick: () -> Unit,
     onDismiss: () -> Unit,
-    onCreateServer: (name: String, category: String, description: String, avatarResName: String, bannerResName: String?, onResult: (Result<Unit>) -> Unit) -> Unit,
+    onCreateServer: (name: String, category: String, description: String, avatarResName: String, bannerResName: String?, isPublic: Boolean, onResult: (Result<Unit>) -> Unit) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
-    var serverName by remember { mutableStateOf(initialName) }
+    var serverName by remember(initialName) { mutableStateOf(initialName) }
     var serverDescription by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf(initialCategory) }
+    var selectedCategory by remember(initialCategory) { mutableStateOf(initialCategory) }
+    var isPublic by remember { mutableStateOf(true) }
     var selectedAvatar by remember { mutableStateOf("server_gradient") }
     var selectedAvatarUri by remember { mutableStateOf<Uri?>(null) }
     var selectedBanner by remember { mutableStateOf<String?>("banner_gradient_cyber") }
@@ -959,7 +993,30 @@ fun CustomizeServerContent(
             }
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = Color(0xFFF2F3F5),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Public Server", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1E1F22))
+                    Text(
+                        text = if (isPublic) "Listed in Join Communities" else "Invite-only (private link required)",
+                        fontSize = 12.sp,
+                        color = Color(0xFF475569)
+                    )
+                }
+                Switch(checked = isPublic, onCheckedChange = { isPublic = it })
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
 
         Text(
             text = "By creating a server, you agree to Campus Network's Community Guidelines and Server Conduct Policies.",
@@ -1017,7 +1074,7 @@ fun CustomizeServerContent(
                         }
                     }
 
-                    onCreateServer(finalName, selectedCategory, serverDescription.trim(), finalAvatar, finalBanner) { result ->
+                    onCreateServer(finalName, selectedCategory, serverDescription.trim(), finalAvatar, finalBanner, isPublic) { result ->
                         isSubmitting = false
                         if (result.isSuccess) {
                             onDismiss()
@@ -1095,6 +1152,7 @@ fun resolveServerAvatarDrawable(name: String): Int {
 fun JoinExistingServerContent(
     onBackClick: () -> Unit,
     onJoinWithInvite: (inviteCode: String) -> Unit,
+    studentHubHint: String? = null,
     onJoinStudentHub: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1222,9 +1280,9 @@ fun JoinExistingServerContent(
 
         // "Join with Invite Link" Button (Solid blurple)
         Button(
+            enabled = inviteLink.isNotBlank(),
             onClick = {
-                val code = if (inviteLink.isNotBlank()) inviteLink.trim() else "campus-invite"
-                onJoinWithInvite(code)
+                onJoinWithInvite(inviteLink.trim())
             },
             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5865F2)),
             shape = RoundedCornerShape(12.dp),
@@ -1278,7 +1336,7 @@ fun JoinExistingServerContent(
                 .height(48.dp)
         ) {
             Text(
-                text = "Join a Student Hub",
+                text = if (!studentHubHint.isNullOrBlank()) "Preview $studentHubHint" else "Browse Public Communities",
                 color = Color(0xFF1E1F22),
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold

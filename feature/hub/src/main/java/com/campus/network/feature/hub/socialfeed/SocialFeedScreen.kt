@@ -82,6 +82,7 @@ import coil.compose.SubcomposeAsyncImage
 import com.campus.network.core.data.FeedMode
 import com.campus.network.core.data.FeedPost
 import com.campus.network.core.data.formatFeedRelativeTime
+import com.campus.network.core.data.isSameCampusIdentity
 import com.campus.network.core.ui.accessibility.accessibleHeading
 import com.campus.network.core.ui.accessibility.accessibleTouchTarget
 import com.campus.network.core.ui.components.CampusStudentAvatar
@@ -251,8 +252,9 @@ fun SocialFeedScreen(
                             post = post,
                             palette = palette,
                             audioPlayer = audioPlayer,
-                            isMine = uiState.currentUserId.isNotBlank() &&
-                                post.authorId.equals(uiState.currentUserId, ignoreCase = true),
+                            isMine = isSameCampusIdentity(post.authorId, uiState.currentUserIdentityIds) ||
+                                (uiState.currentUserId.isNotBlank() &&
+                                    post.authorId.equals(uiState.currentUserId, ignoreCase = true)),
                             isHighlighted = uiState.highlightedPostId == post.id,
                             forceRepostHot = false,
                             onLikeClick = { viewModel.toggleLike(post) },
@@ -487,7 +489,12 @@ fun SocialFeedScreen(
             onNavigateToProfile = onNavigateToProfile,
             onMessageCreator = { creator ->
                 viewModel.closeCreatorProfile()
-                onNavigateToDirectChat(creator.userId, creator.displayName)
+                val isSelfCreator = isSameCampusIdentity(creator.userId, uiState.currentUserIdentityIds) ||
+                    (uiState.currentUserId.isNotBlank() &&
+                        creator.userId.equals(uiState.currentUserId, ignoreCase = true))
+                if (!isSelfCreator) {
+                    onNavigateToDirectChat(creator.userId, creator.displayName)
+                }
             }
         )
 

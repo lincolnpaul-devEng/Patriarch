@@ -1,9 +1,9 @@
 {
-  "versionCode": 8,
-  "versionName": "1.0.7",
-  "minSupportedVersionCode": 8,
+  "versionCode": 10,
+  "versionName": "1.0.9",
+  "minSupportedVersionCode": 10,
   "forceUpdate": true,
   "apkUrl": "https://github.com/lincolnpaul-devEng/Patriarch/releases/download/latest-apk/campus.apk",
-  "sha256": "ec8108a95b55065fbaa3ecb113d749dd45cd0e1baac5f12783d90d32de70ad5a",
-  "sizeBytes": 102925419
+  "sha256": "7c78edbf6cae634480fae273b65ecff49534e172ecb590f2136490a853ce2cc8",
+  "sizeBytes": 103121687
 }

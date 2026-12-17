@@ -49,8 +49,11 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -65,6 +68,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -82,11 +86,13 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -100,12 +106,15 @@ import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import com.campus.network.core.data.FeedAudience
 import com.campus.network.core.data.FeedCreatorProfileSummary
+import com.campus.network.core.data.FeedCreatorViewRole
 import com.campus.network.core.data.FeedMode
 import com.campus.network.core.data.FeedPost
 import com.campus.network.core.data.FeedReply
 import com.campus.network.core.data.filterFeedPosts
 import com.campus.network.core.data.formatFeedRelativeTime
 import com.campus.network.core.data.hasFeedComposerContent
+import com.campus.network.core.data.isSameCampusIdentity
+import com.campus.network.core.data.resolveFeedCreatorViewRole
 import com.campus.network.core.ui.components.CampusStudentAvatar
 import com.campus.network.core.ui.components.EmojiDrawerTab
 import com.campus.network.core.ui.components.HomescreenBackground
@@ -261,27 +270,56 @@ internal fun SocialFeedOverlaysHost(
         val creator = uiState.activeCreatorProfile
         if (creator != null) {
             BackHandler { viewModel.closeCreatorProfile() }
-            val isSelf = uiState.currentUserId.isNotBlank() &&
-                creator.userId.equals(uiState.currentUserId, ignoreCase = true)
-            val creatorPosts = remember(uiState.allPosts, creator.userId) {
-                uiState.allPosts.filter { it.authorId.equals(creator.userId, ignoreCase = true) }
+            val viewRole = resolveFeedCreatorViewRole(
+                targetUserId = creator.userId,
+                selfIdentityIds = uiState.currentUserIdentityIds + uiState.currentUserId,
+                isFollowedByMe = creator.isFollowedByMe
+            )
+            val creatorPosts = remember(uiState.allPosts, creator.userId, viewRole, uiState.currentUserIdentityIds) {
+                if (viewRole == FeedCreatorViewRole.OWNER) {
+                    uiState.allPosts.filter {
+                        isSameCampusIdentity(it.authorId, uiState.currentUserIdentityIds) ||
+                            (uiState.currentUserId.isNotBlank() && it.authorId.equals(uiState.currentUserId, ignoreCase = true))
+                    }
+                } else {
+                    uiState.allPosts.filter { it.authorId.equals(creator.userId, ignoreCase = true) }
+                }
             }
             FeedCreatorProfileOverlay(
                 creator = creator,
                 palette = palette,
                 creatorPosts = creatorPosts,
                 isLoading = uiState.isCreatorProfileLoading,
-                isSelf = isSelf,
+                viewRole = viewRole,
                 onDismiss = { viewModel.closeCreatorProfile() },
                 onFollowToggle = {
-                    if (isSelf) {
-                        viewModel.closeCreatorProfile()
-                        onNavigateToProfile()
-                    } else {
+                    if (viewRole != FeedCreatorViewRole.OWNER) {
                         viewModel.toggleFollowCreator(creator.userId)
                     }
                 },
-                onMessageClick = { onMessageCreator(creator) },
+                onMessageClick = {
+                    if (viewRole != FeedCreatorViewRole.OWNER) {
+                        onMessageCreator(creator)
+                    }
+                },
+                onEditProfileClick = {
+                    viewModel.closeCreatorProfile()
+                    onNavigateToProfile()
+                },
+                onNewPostClick = {
+                    viewModel.closeCreatorProfile()
+                    viewModel.openNewPost()
+                },
+                onShareProfileClick = {
+                    val shareText = "Check out ${creator.displayName.ifBlank { "@${creator.handle}" }} (@${creator.handle}) on Campus Feed — https://campus.club/@${creator.handle}"
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, shareText)
+                    }
+                    context.startActivity(Intent.createChooser(shareIntent, "Share profile"))
+                },
+                onCopyProfileLinkClick = { viewModel.showToast("Profile link copied") },
+                onDeletePost = { post -> viewModel.deletePost(post) },
                 onJumpToPost = { postId -> viewModel.jumpToPost(postId) }
             )
         }
@@ -1977,13 +2015,22 @@ private fun FeedCreatorProfileOverlay(
     palette: SocialFeedPalette,
     creatorPosts: List<FeedPost>,
     isLoading: Boolean,
-    isSelf: Boolean,
+    viewRole: FeedCreatorViewRole,
     onDismiss: () -> Unit,
     onFollowToggle: () -> Unit,
     onMessageClick: () -> Unit,
+    onEditProfileClick: () -> Unit,
+    onNewPostClick: () -> Unit,
+    onShareProfileClick: () -> Unit,
+    onCopyProfileLinkClick: () -> Unit,
+    onDeletePost: (FeedPost) -> Unit,
     onJumpToPost: (String) -> Unit
 ) {
     var showPostsDrawer by remember { mutableStateOf(false) }
+    var isMoreMenuOpen by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    val isOwner = viewRole == FeedCreatorViewRole.OWNER
+    val profileUrl = "https://campus.club/@${creator.handle}"
 
     HomescreenBackground {
         Box(
@@ -1996,7 +2043,7 @@ private fun FeedCreatorProfileOverlay(
                 modifier = Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Top bar: Close circle, centered "campus.club/@handle", and "•••" circle
+                // Top bar: Close circle, centered "campus.club/@handle", and "•••" role-tailored menu
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2027,15 +2074,118 @@ private fun FeedCreatorProfileOverlay(
                         modifier = Modifier.weight(1f)
                     )
 
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(palette.canvasButtonBg)
-                            .clickable { onMessageClick() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        FeedThreeDotsIcon(color = palette.onCanvasButton, modifier = Modifier.size(17.dp))
+                    Box {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(palette.canvasButtonBg)
+                                .semantics {
+                                    role = Role.Button
+                                    contentDescription = "More profile options"
+                                }
+                                .clickable { isMoreMenuOpen = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            FeedThreeDotsIcon(color = palette.onCanvasButton, modifier = Modifier.size(17.dp))
+                        }
+
+                        DropdownMenu(
+                            expanded = isMoreMenuOpen,
+                            onDismissRequest = { isMoreMenuOpen = false },
+                            containerColor = palette.cardBg
+                        ) {
+                            when (viewRole) {
+                                FeedCreatorViewRole.OWNER -> {
+                                    DropdownMenuItem(
+                                        text = { Text("Edit profile", color = palette.cardTextPrimary) },
+                                        onClick = {
+                                            isMoreMenuOpen = false
+                                            onEditProfileClick()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Create new post", color = palette.cardTextPrimary) },
+                                        onClick = {
+                                            isMoreMenuOpen = false
+                                            onNewPostClick()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Copy profile link", color = palette.cardTextPrimary) },
+                                        onClick = {
+                                            isMoreMenuOpen = false
+                                            clipboard.setText(AnnotatedString(profileUrl))
+                                            onCopyProfileLinkClick()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Share profile", color = palette.cardTextPrimary) },
+                                        onClick = {
+                                            isMoreMenuOpen = false
+                                            onShareProfileClick()
+                                        }
+                                    )
+                                }
+
+                                FeedCreatorViewRole.FOLLOWER -> {
+                                    DropdownMenuItem(
+                                        text = { Text("Message", color = palette.cardTextPrimary) },
+                                        onClick = {
+                                            isMoreMenuOpen = false
+                                            onMessageClick()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Share profile", color = palette.cardTextPrimary) },
+                                        onClick = {
+                                            isMoreMenuOpen = false
+                                            onShareProfileClick()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Copy profile link", color = palette.cardTextPrimary) },
+                                        onClick = {
+                                            isMoreMenuOpen = false
+                                            clipboard.setText(AnnotatedString(profileUrl))
+                                            onCopyProfileLinkClick()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Unfollow @${creator.handle}", color = Color(0xFFDC2626)) },
+                                        onClick = {
+                                            isMoreMenuOpen = false
+                                            onFollowToggle()
+                                        }
+                                    )
+                                }
+
+                                FeedCreatorViewRole.NON_FOLLOWER -> {
+                                    DropdownMenuItem(
+                                        text = { Text("Message", color = palette.cardTextPrimary) },
+                                        onClick = {
+                                            isMoreMenuOpen = false
+                                            onMessageClick()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Share profile", color = palette.cardTextPrimary) },
+                                        onClick = {
+                                            isMoreMenuOpen = false
+                                            onShareProfileClick()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Copy profile link", color = palette.cardTextPrimary) },
+                                        onClick = {
+                                            isMoreMenuOpen = false
+                                            clipboard.setText(AnnotatedString(profileUrl))
+                                            onCopyProfileLinkClick()
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -2045,7 +2195,7 @@ private fun FeedCreatorProfileOverlay(
                     Spacer(modifier = Modifier.height(12.dp))
                 }
 
-                // Center 136dp Circular Avatar
+                // Center Circular Avatar
                 CampusStudentAvatar(
                     avatarUrl = creator.avatarUrl,
                     fullName = creator.displayName,
@@ -2065,6 +2215,42 @@ private fun FeedCreatorProfileOverlay(
                     letterSpacing = (-0.2).sp
                 )
 
+                when (viewRole) {
+                    FeedCreatorViewRole.OWNER -> {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = palette.canvasChipBg
+                        ) {
+                            Text(
+                                text = "Your feed profile",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.onCanvasChip,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    FeedCreatorViewRole.FOLLOWER -> {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = palette.canvasChipBg
+                        ) {
+                            Text(
+                                text = "Following",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.onCanvasChip,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    FeedCreatorViewRole.NON_FOLLOWER -> Unit
+                }
+
                 Spacer(modifier = Modifier.height(6.dp))
 
                 Row(
@@ -2073,12 +2259,12 @@ private fun FeedCreatorProfileOverlay(
                 ) {
                     Text("${creator.followersCount} followers", fontSize = 12.5.sp, color = palette.onCanvasPrimary)
                     Text("${creator.followingCount} following", fontSize = 12.5.sp, color = palette.onCanvasPrimary)
-                    Text("${creator.postsCount} posts", fontSize = 12.5.sp, color = palette.onCanvasPrimary)
+                    Text("${creatorPosts.size} posts", fontSize = 12.5.sp, color = palette.onCanvasPrimary)
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // POSTS & MESSAGE chips
+                // Role-specific action chips
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -2099,7 +2285,40 @@ private fun FeedCreatorProfileOverlay(
                             Text("POSTS (${creatorPosts.size})", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = palette.onCanvasChip)
                         }
                     }
-                    if (!isSelf) {
+                    if (isOwner) {
+                        Surface(
+                            shape = RoundedCornerShape(13.dp),
+                            color = palette.canvasChipBg,
+                            modifier = Modifier
+                                .height(26.dp)
+                                .clickable(onClick = onNewPostClick)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(Icons.Default.Add, null, tint = palette.onCanvasChip, modifier = Modifier.size(13.dp))
+                                Text("NEW POST", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = palette.onCanvasChip)
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(13.dp),
+                            color = palette.canvasChipBg,
+                            modifier = Modifier
+                                .height(26.dp)
+                                .clickable(onClick = onShareProfileClick)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(Icons.Default.Share, null, tint = palette.onCanvasChip, modifier = Modifier.size(13.dp))
+                                Text("SHARE", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = palette.onCanvasChip)
+                            }
+                        }
+                    } else {
                         Surface(
                             shape = RoundedCornerShape(13.dp),
                             color = palette.canvasChipBg,
@@ -2121,43 +2340,96 @@ private fun FeedCreatorProfileOverlay(
 
                 if (showPostsDrawer) {
                     Spacer(modifier = Modifier.height(14.dp))
-                    LazyColumn(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(creatorPosts, key = { it.id }) { p ->
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = palette.cardBg,
-                                border = BorderStroke(0.5.dp, palette.cardBorder),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onJumpToPost(p.id) }
-                            ) {
-                                Column(modifier = Modifier.padding(12.dp)) {
+                    if (creatorPosts.isEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = if (isOwner) "You haven't posted yet" else "No posts yet",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.onCanvasSecondary
+                            )
+                            if (isOwner) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = palette.accent,
+                                    modifier = Modifier.clickable(onClick = onNewPostClick)
+                                ) {
                                     Text(
-                                        text = formatFeedRelativeTime(p.createdAtEpochMs),
-                                        fontSize = 11.5.sp,
-                                        color = palette.cardTextMuted
+                                        text = "Create post",
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.onAccent,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                                     )
-                                    if (p.body.isNotBlank()) {
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(p.body, fontSize = 14.sp, color = palette.cardTextPrimary)
-                                    }
-                                    if (!p.imageUrl.isNullOrBlank()) {
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        SubcomposeAsyncImage(
-                                            model = p.imageUrl,
-                                            contentDescription = null,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(140.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                        )
+                                }
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(creatorPosts, key = { it.id }) { p ->
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = palette.cardBg,
+                                    border = BorderStroke(0.5.dp, palette.cardBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onJumpToPost(p.id) }
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = formatFeedRelativeTime(p.createdAtEpochMs),
+                                                fontSize = 11.5.sp,
+                                                color = palette.cardTextMuted
+                                            )
+                                            if (isOwner) {
+                                                IconButton(
+                                                    onClick = { onDeletePost(p) },
+                                                    modifier = Modifier.size(28.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.DeleteOutline,
+                                                        contentDescription = "Delete post",
+                                                        tint = Color(0xFFDC2626),
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (p.body.isNotBlank()) {
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(p.body, fontSize = 14.sp, color = palette.cardTextPrimary)
+                                        }
+                                        if (!p.imageUrl.isNullOrBlank()) {
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            SubcomposeAsyncImage(
+                                                model = p.imageUrl,
+                                                contentDescription = null,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(140.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -2166,68 +2438,80 @@ private fun FeedCreatorProfileOverlay(
                 } else {
                     Spacer(modifier = Modifier.height(18.dp))
 
-                    // Follower avatar stack pill ("followed by")
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = palette.cardBg,
-                        border = BorderStroke(0.5.dp, palette.cardBorder),
-                        modifier = Modifier.height(47.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                    if (creator.followersCount > 0) {
+                        // Follower avatar stack pill ("followed by")
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = palette.cardBg,
+                            border = BorderStroke(0.5.dp, palette.cardBorder),
+                            modifier = Modifier.height(47.dp)
                         ) {
-                            Box(modifier = Modifier.width(68.dp).height(37.dp)) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(37.dp)
-                                        .clip(CircleShape)
-                                        .background(palette.accent)
-                                        .border(2.dp, palette.cardBg, CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (creator.followerAvatars.firstOrNull() != null) {
-                                        CampusStudentAvatar(
-                                            avatarUrl = creator.followerAvatars.firstOrNull(),
-                                            fullName = "",
-                                            modifier = Modifier.fillMaxSize()
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(modifier = Modifier.width(68.dp).height(37.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(37.dp)
+                                            .clip(CircleShape)
+                                            .background(palette.accent)
+                                            .border(2.dp, palette.cardBg, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (creator.followerAvatars.firstOrNull() != null) {
+                                            CampusStudentAvatar(
+                                                avatarUrl = creator.followerAvatars.firstOrNull(),
+                                                fullName = "",
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .offset(x = 24.dp)
+                                            .size(37.dp)
+                                            .clip(CircleShape)
+                                            .background(palette.pillBg)
+                                            .border(2.dp, palette.cardBg, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        val badge = if (creator.followersCount > 99) "+99" else creator.followersCount.toString()
+                                        Text(
+                                            text = badge,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = palette.cardTextPrimary
                                         )
                                     }
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .offset(x = 24.dp)
-                                        .size(37.dp)
-                                        .clip(CircleShape)
-                                        .background(palette.pillBg)
-                                        .border(2.dp, palette.cardBg, CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    val badge = if (creator.followersCount > 99) "+99" else creator.followersCount.toString()
-                                    Text(
-                                        text = badge,
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = palette.cardTextPrimary
-                                    )
-                                }
                             }
                         }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Text(
+                            text = if (isLoading) "Loading profile…" else "followed by",
+                            fontSize = 13.sp,
+                            color = palette.onCanvasPrimary
+                        )
+                    } else {
+                        Text(
+                            text = when {
+                                isLoading -> "Loading profile…"
+                                isOwner -> "Share your profile to grow your audience"
+                                else -> "Be the first to follow"
+                            },
+                            fontSize = 13.sp,
+                            color = palette.onCanvasSecondary
+                        )
                     }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Text(
-                        text = if (isLoading) "Loading profile…" else "followed by",
-                        fontSize = 13.sp,
-                        color = palette.onCanvasPrimary
-                    )
 
                     Spacer(modifier = Modifier.height(22.dp))
                 }
 
-                // Full-width Follow / Following / Open my profile CTA
-                val isFollowingState = creator.isFollowedByMe && !isSelf
+                // Full-width role-specific CTA: Edit Profile (OWNER) vs Following (FOLLOWER) vs Follow (NON_FOLLOWER)
+                val isFollowingState = viewRole == FeedCreatorViewRole.FOLLOWER
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = if (isFollowingState) palette.cardBg else palette.accent,
@@ -2236,38 +2520,48 @@ private fun FeedCreatorProfileOverlay(
                         .fillMaxWidth()
                         .padding(horizontal = 15.5.dp)
                         .height(44.dp)
-                        .clickable(onClick = onFollowToggle)
+                        .clickable {
+                            if (isOwner) onEditProfileClick() else onFollowToggle()
+                        }
                 ) {
                     Row(
                         modifier = Modifier.fillMaxSize(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
                     ) {
-                        if (isSelf) {
-                            Text(
-                                text = "Open my profile",
-                                fontSize = 16.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = palette.onAccent
-                            )
-                        } else if (creator.isFollowedByMe) {
-                            Icon(Icons.Default.Check, null, tint = palette.cardTextPrimary, modifier = Modifier.size(19.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Following",
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = palette.cardTextPrimary
-                            )
-                        } else {
-                            Icon(Icons.Default.PersonAdd, null, tint = palette.onAccent, modifier = Modifier.size(19.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Follow",
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = palette.onAccent
-                            )
+                        when (viewRole) {
+                            FeedCreatorViewRole.OWNER -> {
+                                Icon(Icons.Default.Edit, null, tint = palette.onAccent, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Edit Profile",
+                                    fontSize = 16.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.onAccent
+                                )
+                            }
+
+                            FeedCreatorViewRole.FOLLOWER -> {
+                                Icon(Icons.Default.Check, null, tint = palette.cardTextPrimary, modifier = Modifier.size(19.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Following",
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.cardTextPrimary
+                                )
+                            }
+
+                            FeedCreatorViewRole.NON_FOLLOWER -> {
+                                Icon(Icons.Default.PersonAdd, null, tint = palette.onAccent, modifier = Modifier.size(19.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Follow",
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.onAccent
+                                )
+                            }
                         }
                     }
                 }

@@ -1,11 +1,16 @@
 package com.campus.network.notifications
 
 import android.util.Log
+import com.campus.network.call.IncomingCallCoordinator
+import com.campus.network.call.IncomingCallService
+import com.campus.network.core.data.CallSignalingRepository
 import com.campus.network.core.data.ResolvedCampusProfile
 import com.campus.network.core.data.SupabaseProfileNameResolver
+import com.campus.network.core.model.isRealProfileDisplayName
+import com.campus.network.core.network.SupabaseSdkClientProvider
+import com.campus.network.core.network.SupabaseSessionStore
 import com.campus.network.core.ui.notifications.CampusPushType
 import com.campus.network.core.ui.notifications.CampusSystemNotificationCenter
-import com.campus.network.core.network.SupabaseSdkClientProvider
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.CoroutineScope
@@ -13,6 +18,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Firebase Cloud Messaging (FCM) Service for Patriarch (`com.campus.network`).
@@ -24,7 +31,20 @@ class CampusFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        CampusSystemNotificationCenter.saveFcmToken(applicationContext, token)
+        val appContext = applicationContext
+        CampusSystemNotificationCenter.saveFcmToken(appContext, token)
+        notificationScope.launch {
+            runCatching { SupabaseSessionStore.initialize(appContext) }
+            val activeUserId = CampusSystemNotificationCenter.getActiveUserId(appContext)
+                ?: SupabaseSessionStore.currentAuthUserId()
+                ?: return@launch
+            runCatching {
+                SupabaseSdkClientProvider.ensureSessionLoaded()
+                CallSignalingRepository().registerPushToken(activeUserId, token)
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to sync rotated FCM token: ${err.message}")
+            }
+        }
     }
 
     override fun onMessageReceived(remoteMessage: RemoteMessage) {
@@ -57,21 +77,107 @@ class CampusFirebaseMessagingService : FirebaseMessagingService() {
             }
 
             CampusPushType.INCOMING_CALL -> {
-                val peerId = data["peerId"] ?: data["callerId"] ?: return
-                val callerRole = data["callerRole"] ?: "Verified Student"
+                val peerId = (data["peerId"] ?: data["callerId"]).orEmpty().trim()
+                if (peerId.isBlank()) return
+                val sessionId = (data["callSessionId"] ?: data["sessionId"])
+                    ?.trim().orEmpty()
+                    .ifBlank { "fcm_${peerId}_${System.currentTimeMillis()}" }
+                val calleeId = (data["calleeId"] ?: data["recipientUserId"])?.trim()
                 val isVideo = data["isVideo"]?.toBooleanStrictOrNull() ?: true
-                val callSessionId = data["callSessionId"] ?: data["sessionId"]
+                val createdAtMs = (data["createdAtEpochMs"]?.toLongOrNull() ?: remoteMessage.sentTime)
+                    .takeIf { it > 0L } ?: System.currentTimeMillis()
+                val payloadName = data["callerName"]?.trim().orEmpty()
+                val payloadAvatar = data["callerAvatarUrl"]?.trim()?.takeIf { it.isNotBlank() }
 
-                notificationScope.launch {
-                    val callerProfile = resolveProfile(peerId) ?: return@launch
-                    CampusSystemNotificationCenter.showIncomingCallNotification(
+                runCatching { SupabaseSessionStore.initialize(applicationContext) }
+                if (!calleeId.isNullOrBlank()) {
+                    val activeUser = CampusSystemNotificationCenter.getActiveUserId(applicationContext)
+                    val activeEmail = CampusNotificationPollManager.getSavedRecipientEmail(applicationContext)
+                    val authUserId = SupabaseSessionStore.currentAuthUserId()
+                    if (!IncomingCallCoordinator.isPushIntendedForActiveUser(calleeId, activeUser, activeEmail, authUserId)) {
+                        Log.i(TAG, "Ignoring incoming call push meant for another account")
+                        return
+                    }
+                }
+
+                // Resolve verified profile synchronously within a short bound only if payload lacks a real name
+                var callerName = payloadName.takeIf { it.isRealProfileDisplayName() }.orEmpty()
+                var callerAvatarUrl = payloadAvatar
+                if (callerName.isBlank()) {
+                    val resolved = runCatching {
+                        runBlocking(Dispatchers.IO) {
+                            withTimeoutOrNull(2_500L) {
+                                SupabaseSdkClientProvider.ensureSessionLoaded()
+                                resolveProfile(peerId)
+                            }
+                        }
+                    }.getOrNull()
+                    if (resolved != null && resolved.name.isRealProfileDisplayName()) {
+                        callerName = resolved.name
+                        if (callerAvatarUrl.isNullOrBlank()) {
+                            callerAvatarUrl = resolved.avatarUrl
+                        }
+                    }
+                }
+                if (!callerName.isRealProfileDisplayName()) {
+                    callerName = "Campus Call"
+                }
+
+                if (!IncomingCallCoordinator.isIncomingPushFresh(createdAtMs)) {
+                    CampusSystemNotificationCenter.showMissedCallNotification(
                         context = applicationContext,
                         peerId = peerId,
-                        callerName = callerProfile.name,
-                        callerRoleOrHandle = callerRole,
+                        callerName = callerName,
                         isVideoCall = isVideo,
-                        callSessionId = callSessionId,
-                        callerAvatarUrl = callerProfile.avatarUrl
+                        callerAvatarUrl = callerAvatarUrl
+                    )
+                    return
+                }
+
+                // If UI is already resumed in foreground, Realtime / ViewModel presents the in-app call screen
+                if (CampusSystemNotificationCenter.isAppInForeground) {
+                    return
+                }
+
+                IncomingCallService.startRingingSafely(
+                    context = applicationContext,
+                    sessionId = sessionId,
+                    peerId = peerId,
+                    callerName = callerName,
+                    callerAvatarUrl = callerAvatarUrl,
+                    isVideo = isVideo
+                )
+            }
+
+            CampusPushType.CALL_CANCELLED -> {
+                val peerId = (data["peerId"] ?: data["callerId"]).orEmpty().trim()
+                val sessionId = (data["callSessionId"] ?: data["sessionId"])?.trim()?.takeIf { it.isNotBlank() }
+                val calleeId = (data["calleeId"] ?: data["recipientUserId"])?.trim()
+                runCatching { SupabaseSessionStore.initialize(applicationContext) }
+                if (!calleeId.isNullOrBlank()) {
+                    val activeUser = CampusSystemNotificationCenter.getActiveUserId(applicationContext)
+                    val activeEmail = CampusNotificationPollManager.getSavedRecipientEmail(applicationContext)
+                    val authUserId = SupabaseSessionStore.currentAuthUserId()
+                    if (!IncomingCallCoordinator.isPushIntendedForActiveUser(calleeId, activeUser, activeEmail, authUserId)) {
+                        return
+                    }
+                }
+
+                IncomingCallCoordinator.markTerminated(sessionId)
+                IncomingCallService.stopRinging(applicationContext, sessionId)
+                CampusSystemNotificationCenter.cancelIncomingCallNotification(applicationContext, peerId, sessionId)
+
+                val reason = data["reason"]?.trim()?.uppercase().orEmpty()
+                val callerName = data["callerName"]?.trim().orEmpty()
+                val callerAvatar = data["callerAvatarUrl"]?.trim()?.takeIf { it.isNotBlank() }
+                val isVideo = data["isVideo"]?.toBooleanStrictOrNull() ?: true
+                if (reason !in setOf("DECLINED", "ACCEPTED") && callerName.isRealProfileDisplayName()) {
+                    CampusSystemNotificationCenter.showMissedCallNotification(
+                        context = applicationContext,
+                        peerId = peerId,
+                        callerName = callerName,
+                        isVideoCall = isVideo,
+                        callerAvatarUrl = callerAvatar
                     )
                 }
             }

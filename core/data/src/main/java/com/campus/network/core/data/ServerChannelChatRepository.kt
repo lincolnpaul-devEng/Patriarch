@@ -7,13 +7,21 @@ import com.campus.network.core.model.isRealProfileDisplayName
 import com.campus.network.core.network.SupabaseSdkClientProvider
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
 import io.github.jan.supabase.postgrest.query.Order
+import io.github.jan.supabase.postgrest.rpc
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.json.JSONArray
+import org.json.JSONObject
 
 @Serializable
 data class ServerChannelMessageRow(
@@ -27,7 +35,31 @@ data class ServerChannelMessageRow(
     val gif_url: String? = null,
     val image_urls: String? = null,
     val reaction_count: Int = 0,
-    val timestamp_epoch_ms: Long = 0L
+    val timestamp_epoch_ms: Long = 0L,
+    val is_pinned: Boolean = false,
+    val thread_parent_id: String? = null,
+    val message_type: String = "text",
+    val metadata_json: JsonElement? = null,
+    val reactions_json: JsonElement? = null
+)
+
+@Serializable
+internal data class ToggleReactionRpcParams(val p_message_id: String, val p_emoji: String)
+
+@Serializable
+internal data class VotePollRpcParams(val p_message_id: String, val p_option_index: Int)
+
+@Serializable
+internal data class PinMessageUpdateRow(
+    val is_pinned: Boolean,
+    val pinned_at_epoch_ms: Long?
+)
+
+@Serializable
+internal data class SearchChannelMessagesRpcParams(
+    val p_channel_id: String,
+    val p_query: String,
+    val p_limit: Int = 40
 )
 
 @Serializable
@@ -52,7 +84,12 @@ data class RemoteChannelChatMessage(
     val imageUrls: List<String>,
     val reactionCount: Int,
     val timestampEpochMs: Long,
-    val isPending: Boolean
+    val isPending: Boolean,
+    val isPinned: Boolean = false,
+    val threadParentId: String? = null,
+    val messageType: String = "text",
+    val metadataJson: String = "{}",
+    val reactionsJson: String = "{}"
 )
 
 data class RemoteChannelTypingUser(
@@ -85,7 +122,10 @@ class ServerChannelChatRepository(
         imageUrls: List<String> = emptyList(),
         messageId: String,
         timestampEpochMs: Long,
-        isMine: Boolean
+        isMine: Boolean,
+        threadParentId: String? = null,
+        messageType: String = "text",
+        metadataJson: String = "{}"
     ) = withContext(ioDispatcher) {
         val dao = messageDao ?: return@withContext
         dao.insertMessage(
@@ -105,7 +145,10 @@ class ServerChannelChatRepository(
                 isDelivered = false,
                 isMine = isMine,
                 syncStatus = SyncStatus.PENDING.name,
-                syncId = java.util.UUID.randomUUID().toString()
+                syncId = java.util.UUID.randomUUID().toString(),
+                threadParentId = threadParentId,
+                messageType = messageType,
+                metadataJson = metadataJson.ifBlank { "{}" }
             )
         )
     }
@@ -143,7 +186,12 @@ class ServerChannelChatRepository(
                 timestampEpochMs = message.timestampEpochMs,
                 isOptimistic = false,
                 isDelivered = true,
-                isMine = isMine
+                isMine = isMine,
+                isPinned = message.isPinned,
+                threadParentId = message.threadParentId,
+                messageType = message.messageType,
+                metadataJson = message.metadataJson.ifBlank { "{}" },
+                reactionsJson = message.reactionsJson.ifBlank { "{}" }
             )
         }
         dao.insertMessages(entities)
@@ -173,7 +221,10 @@ class ServerChannelChatRepository(
         gifUrl: String? = null,
         imageUrls: List<String> = emptyList(),
         messageId: String = "cmsg_${java.util.UUID.randomUUID()}",
-        timestampEpochMs: Long = System.currentTimeMillis()
+        timestampEpochMs: Long = System.currentTimeMillis(),
+        threadParentId: String? = null,
+        messageType: String = "text",
+        metadataJson: String = "{}"
     ): Result<RemoteChannelChatMessage> = dispatchMessage(
         serverId = serverId,
         channelId = channelId,
@@ -183,7 +234,10 @@ class ServerChannelChatRepository(
         gifUrl = gifUrl,
         imageUrls = imageUrls,
         messageId = messageId,
-        timestampEpochMs = timestampEpochMs
+        timestampEpochMs = timestampEpochMs,
+        threadParentId = threadParentId,
+        messageType = messageType,
+        metadataJson = metadataJson
     )
 
     suspend fun dispatchMessage(
@@ -195,7 +249,10 @@ class ServerChannelChatRepository(
         gifUrl: String?,
         imageUrls: List<String>,
         messageId: String,
-        timestampEpochMs: Long
+        timestampEpochMs: Long,
+        threadParentId: String? = null,
+        messageType: String = "text",
+        metadataJson: String = "{}"
     ): Result<RemoteChannelChatMessage> = withContext(ioDispatcher) {
         val resolvedSenderName = try {
             profileNameResolver.resolve(listOf(senderId))[senderId.trim().lowercase()]
@@ -206,6 +263,7 @@ class ServerChannelChatRepository(
         )
 
         runCatching {
+            val parsedMeta = Json.parseToJsonElement(metadataJson.ifBlank { "{}" })
             supabase.from("campus_server_channel_messages").upsert(
                 ServerChannelMessageRow(
                     id = messageId,
@@ -218,7 +276,11 @@ class ServerChannelChatRepository(
                     gif_url = gifUrl,
                     image_urls = JSONArray(imageUrls).toString(),
                     reaction_count = 0,
-                    timestamp_epoch_ms = timestampEpochMs
+                    timestamp_epoch_ms = timestampEpochMs,
+                    is_pinned = false,
+                    thread_parent_id = threadParentId,
+                    message_type = messageType,
+                    metadata_json = parsedMeta
                 )
             )
             RemoteChannelChatMessage(
@@ -233,7 +295,12 @@ class ServerChannelChatRepository(
                 imageUrls = imageUrls,
                 reactionCount = 0,
                 timestampEpochMs = timestampEpochMs,
-                isPending = false
+                isPending = false,
+                isPinned = false,
+                threadParentId = threadParentId,
+                messageType = messageType,
+                metadataJson = metadataJson.ifBlank { "{}" },
+                reactionsJson = "{}"
             )
         }
     }
@@ -289,9 +356,123 @@ class ServerChannelChatRepository(
                     imageUrls = images,
                     reactionCount = row.reaction_count,
                     timestampEpochMs = row.timestamp_epoch_ms,
-                    isPending = false
+                    isPending = false,
+                    isPinned = row.is_pinned,
+                    threadParentId = row.thread_parent_id,
+                    messageType = row.message_type.ifBlank { "text" },
+                    metadataJson = row.metadata_json?.toString() ?: "{}",
+                    reactionsJson = row.reactions_json?.toString() ?: "{}"
                 )
             }
+        }
+    }
+
+    suspend fun toggleReaction(
+        messageId: String,
+        emoji: String
+    ): Result<Pair<String, Int>> = withContext(ioDispatcher) {
+        runCatching {
+            val response = supabase.postgrest.rpc(
+                "toggle_channel_message_reaction",
+                ToggleReactionRpcParams(p_message_id = messageId, p_emoji = emoji)
+            )
+            val obj = Json.parseToJsonElement(response.data).jsonObject
+            val reactionsJson = obj["reactions_json"]?.toString() ?: "{}"
+            val reactionCount = obj["reaction_count"]?.jsonPrimitive?.intOrNull ?: 0
+            messageDao?.updateReactions(messageId, reactionsJson, reactionCount)
+            reactionsJson to reactionCount
+        }
+    }
+
+    suspend fun votePoll(
+        messageId: String,
+        optionIndex: Int
+    ): Result<String> = withContext(ioDispatcher) {
+        runCatching {
+            val response = supabase.postgrest.rpc(
+                "vote_channel_poll",
+                VotePollRpcParams(p_message_id = messageId, p_option_index = optionIndex)
+            )
+            val metaJson = response.data.ifBlank { "{}" }
+            messageDao?.updateMetadata(messageId, metaJson)
+            metaJson
+        }
+    }
+
+    suspend fun togglePinMessage(messageId: String, isPinned: Boolean): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            supabase.from("campus_server_channel_messages").update(
+                PinMessageUpdateRow(
+                    is_pinned = isPinned,
+                    pinned_at_epoch_ms = if (isPinned) System.currentTimeMillis() else null
+                )
+            ) {
+                filter { eq("id", messageId) }
+            }
+            messageDao?.updatePin(messageId, isPinned)
+            Unit
+        }
+    }
+
+    suspend fun deleteMessage(messageId: String): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            supabase.from("campus_server_channel_messages").delete {
+                filter { eq("id", messageId) }
+            }
+            messageDao?.deleteMessage(messageId)
+            Unit
+        }
+    }
+
+    suspend fun searchMessages(
+        channelId: String,
+        query: String,
+        limit: Int = 40
+    ): Result<List<RemoteChannelChatMessage>> = withContext(ioDispatcher) {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isBlank()) return@withContext Result.success(emptyList())
+        val remoteAttempt = runCatching {
+            val rows = supabase.postgrest.rpc(
+                "search_channel_messages",
+                SearchChannelMessagesRpcParams(p_channel_id = channelId, p_query = cleanQuery, p_limit = limit)
+            ).decodeList<ServerChannelMessageRow>()
+            val names = profileNameResolver.resolve(rows.map { it.sender_id })
+            rows.map { row ->
+                val images = mutableListOf<String>()
+                if (!row.image_urls.isNullOrBlank()) {
+                    runCatching {
+                        val arr = JSONArray(row.image_urls)
+                        for (i in 0 until arr.length()) {
+                            arr.optString(i).takeIf { it.isNotBlank() }?.let { images.add(it) }
+                        }
+                    }
+                }
+                RemoteChannelChatMessage(
+                    id = row.id,
+                    serverId = row.server_id,
+                    channelId = row.channel_id,
+                    senderId = row.sender_id,
+                    senderName = names[row.sender_id.lowercase()].orEmpty(),
+                    senderAvatarUrl = row.sender_avatar_url,
+                    text = row.text,
+                    gifUrl = row.gif_url,
+                    imageUrls = images,
+                    reactionCount = row.reaction_count,
+                    timestampEpochMs = row.timestamp_epoch_ms,
+                    isPending = false,
+                    isPinned = row.is_pinned,
+                    threadParentId = row.thread_parent_id,
+                    messageType = row.message_type.ifBlank { "text" },
+                    metadataJson = row.metadata_json?.toString() ?: "{}",
+                    reactionsJson = row.reactions_json?.toString() ?: "{}"
+                )
+            }
+        }
+        if (remoteAttempt.isSuccess) return@withContext remoteAttempt
+        runCatching {
+            val localRows = messageDao?.searchMessages(channelId, cleanQuery, limit).orEmpty().map { it.toRemote() }
+            val names = profileNameResolver.resolve(localRows.map { it.senderId })
+            localRows.map { it.copy(senderName = names[it.senderId.lowercase()].orEmpty()) }
         }
     }
 
@@ -414,7 +595,37 @@ class ServerChannelChatRepository(
             imageUrls = images,
             reactionCount = reactionCount,
             timestampEpochMs = timestampEpochMs,
-            isPending = isOptimistic || !isDelivered
+            isPending = isOptimistic || !isDelivered,
+            isPinned = isPinned,
+            threadParentId = threadParentId,
+            messageType = messageType.ifBlank { "text" },
+            metadataJson = metadataJson.ifBlank { "{}" },
+            reactionsJson = reactionsJson.ifBlank { "{}" }
         )
+    }
+
+    companion object {
+        fun parsePollMetadata(metadataJson: String): Pair<String, List<String>>? = runCatching {
+            val obj = JSONObject(metadataJson.ifBlank { "{}" })
+            val q = obj.optString("question", "").trim()
+            val optsArr = obj.optJSONArray("options") ?: return@runCatching null
+            val opts = buildList {
+                for (i in 0 until optsArr.length()) {
+                    optsArr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+            if (q.isBlank() || opts.size < 2) null else (q to opts)
+        }.getOrNull()
+
+        fun countReactionTotal(reactionsJson: String): Int = runCatching {
+            val obj = JSONObject(reactionsJson.ifBlank { "{}" })
+            var total = 0
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val arr = obj.optJSONArray(keys.next())
+                if (arr != null) total += arr.length()
+            }
+            total
+        }.getOrDefault(0)
     }
 }

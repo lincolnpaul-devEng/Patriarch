@@ -121,9 +121,12 @@ fun DiscoverServersPanel(
     onJoinInviteSubmit: (inviteCode: String) -> Unit,
     onPreviewCommunitySubmit: (serverName: String) -> Unit,
     onCreateServerFullSubmit: ((name: String, category: String, description: String, avatarResName: String, bannerResName: String?, onResult: (Result<Unit>) -> Unit) -> Unit)? = null,
+    onCreateServerTemplateSubmit: ((name: String, category: String, description: String, avatarResName: String, bannerResName: String?, isPublic: Boolean, starterChannels: List<Triple<String, String, String>>?, onResult: (Result<Unit>) -> Unit) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var activeSheetMode by remember { mutableStateOf<ServerSheetMode?>(null) }
+    var templateTitleDraft by remember { mutableStateOf("My") }
+    var templateCategoryDraft by remember { mutableStateOf("Community") }
 
     val templates = remember {
         listOf(
@@ -216,7 +219,9 @@ fun DiscoverServersPanel(
                 TemplateCard(
                     template = template,
                     onClick = {
-                        activeSheetMode = ServerSheetMode.CREATE_SERVER
+                        templateTitleDraft = template.title
+                        templateCategoryDraft = template.templateCategory
+                        activeSheetMode = ServerSheetMode.CUSTOMIZE_SERVER
                     }
                 )
             }
@@ -227,6 +232,8 @@ fun DiscoverServersPanel(
         // "Create a server" Button (Solid blurple)
         Button(
             onClick = {
+                templateTitleDraft = "My"
+                templateCategoryDraft = "Community"
                 activeSheetMode = ServerSheetMode.CREATE_SERVER
             },
             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
@@ -345,10 +352,15 @@ fun DiscoverServersPanel(
         Spacer(modifier = Modifier.height(84.dp))
     }
 
+    val publicHub = discoverableServers.firstOrNull { !joinedServerIds.contains(it.id) } ?: discoverableServers.firstOrNull()
+
     // Modal Bottom Sheet: Create Server / Join Server
     activeSheetMode?.let { mode ->
         CreateServerModalSheet(
             mode = mode,
+            initialTemplateTitle = templateTitleDraft,
+            initialTemplateCategory = templateCategoryDraft,
+            availablePublicServerName = publicHub?.name,
             onDismiss = { activeSheetMode = null },
             onNavigateToJoin = { activeSheetMode = ServerSheetMode.JOIN_SERVER },
             onNavigateToCreate = { activeSheetMode = ServerSheetMode.CREATE_SERVER },
@@ -360,8 +372,35 @@ fun DiscoverServersPanel(
                 activeSheetMode = null
                 onJoinInviteSubmit(inviteCode)
             },
+            onJoinStudentHubClick = {
+                activeSheetMode = null
+                if (publicHub != null) {
+                    onPreviewCommunitySubmit(publicHub.name)
+                }
+            },
             onCreateServerFull = { name, category, desc, avatar, banner, onResult ->
                 if (onCreateServerFullSubmit != null) {
+                    onCreateServerFullSubmit(name, category, desc, avatar, banner) { result ->
+                        if (result.isSuccess) {
+                            activeSheetMode = null
+                        }
+                        onResult(result)
+                    }
+                } else {
+                    activeSheetMode = null
+                    onCreateServerSubmit(name, category)
+                    onResult(Result.success(Unit))
+                }
+            },
+            onCreateServerTemplate = { name, category, desc, avatar, banner, isPublic, starterChannels, onResult ->
+                if (onCreateServerTemplateSubmit != null) {
+                    onCreateServerTemplateSubmit(name, category, desc, avatar, banner, isPublic, starterChannels) { result ->
+                        if (result.isSuccess) {
+                            activeSheetMode = null
+                        }
+                        onResult(result)
+                    }
+                } else if (onCreateServerFullSubmit != null) {
                     onCreateServerFullSubmit(name, category, desc, avatar, banner) { result ->
                         if (result.isSuccess) {
                             activeSheetMode = null

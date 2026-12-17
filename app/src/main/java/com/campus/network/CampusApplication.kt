@@ -149,6 +149,10 @@ class CampusApplication : Application(), ImageLoaderFactory {
         SyncRetryWorker.schedule(this)
 
         // 4. Start Hybrid Polling + FCM System Notification Engine
+        com.campus.network.core.ui.notifications.CampusSystemNotificationCenter.activeIncomingCallStopHandler =
+            { ctx, sessionId ->
+                com.campus.network.call.IncomingCallService.stopRinging(ctx, sessionId)
+            }
         CampusNotificationPollManager.start(this)
 
         // 5. Register connectivity observer: trigger immediate delta sync when back online

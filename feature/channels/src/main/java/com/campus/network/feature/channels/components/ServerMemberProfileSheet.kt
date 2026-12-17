@@ -25,16 +25,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Eco
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.MilitaryTech
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -43,10 +47,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -83,7 +93,11 @@ import com.campus.network.feature.channels.model.ServerRoleType
 fun ServerMemberProfileSheet(
     member: ServerMemberItem?,
     isOwner: Boolean = false,
+    callerRole: ServerRoleType = if (isOwner) ServerRoleType.OWNER else ServerRoleType.MEMBER,
     onUpdateMemberRole: (memberId: String, newRole: ServerRoleType) -> Unit = { _, _ -> },
+    onMuteMember: (userId: String, durationMinutes: Int) -> Unit = { _, _ -> },
+    onKickMember: (userId: String, reason: String) -> Unit = { _, _ -> },
+    onBanMember: (userId: String, reason: String) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
     onSendFriendRequest: (memberId: String) -> Unit,
     onCancelFriendRequest: (memberId: String) -> Unit,
@@ -95,6 +109,21 @@ fun ServerMemberProfileSheet(
     if (member == null) return
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showKickBanDialog by remember { mutableStateOf<Boolean?>(null) }
+    var moderationReason by remember { mutableStateOf("") }
+
+    fun roleRank(r: ServerRoleType): Int = when (r) {
+        ServerRoleType.OWNER -> 4
+        ServerRoleType.ADMIN -> 3
+        ServerRoleType.MODERATOR -> 2
+        ServerRoleType.CONTRIBUTOR -> 1
+        ServerRoleType.MEMBER -> 0
+    }
+    val callerRank = roleRank(callerRole)
+    val targetRank = roleRank(member.role.roleType)
+    val canManageRoles = !member.isSelf && callerRank >= 3 && callerRank > targetRank
+    val canModerateTarget = !member.isSelf && callerRank >= 2 && callerRank > targetRank
+    val isCurrentlyMuted = member.mutedUntilEpochMs?.let { it > System.currentTimeMillis() } == true
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -274,8 +303,8 @@ fun ServerMemberProfileSheet(
                     }
                 }
 
-                // OWNER ROLE MANAGEMENT CONTROLS (Discord RBAC Role Assignment)
-                if (isOwner && !member.isSelf && member.role.roleType != ServerRoleType.OWNER) {
+                // OWNER / ADMIN ROLE MANAGEMENT CONTROLS (Hierarchical RBAC)
+                if (canManageRoles) {
                     Spacer(modifier = Modifier.height(14.dp))
                     Text(
                         text = "MANAGE ROLE",
@@ -295,6 +324,8 @@ fun ServerMemberProfileSheet(
                             Triple("Contributor", ServerRoleType.CONTRIBUTOR, 0xFF92400E),
                             Triple("Member", ServerRoleType.MEMBER, 0xFF334155)
                         ).forEach { (title, rType, colorHex) ->
+                            val rRank = roleRank(rType)
+                            val allowedToAssign = callerRank > rRank
                             val isSelected = member.role.roleType == rType
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
@@ -305,8 +336,9 @@ fun ServerMemberProfileSheet(
                                     .accessibleTouchTarget(minHeight = 48.dp)
                                     .selectable(
                                         selected = isSelected,
+                                        enabled = allowedToAssign,
                                         role = Role.RadioButton,
-                                        onClick = { onUpdateMemberRole(member.id, rType) }
+                                        onClick = { onUpdateMemberRole(member.userId.ifBlank { member.id }, rType) }
                                     )
                             ) {
                                 Row(
@@ -536,6 +568,65 @@ fun ServerMemberProfileSheet(
                     }
 
                     Spacer(modifier = Modifier.height(18.dp))
+
+                    if (canModerateTarget) {
+                        HorizontalDivider(thickness = 0.8.dp, color = Color(0xFFE3E5E8))
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "MODERATION ACTIONS",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF475569),
+                            letterSpacing = 0.5.sp
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        val targetUid = member.userId.ifBlank { member.id }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isCurrentlyMuted) {
+                                OutlinedButton(
+                                    onClick = { onMuteMember(targetUid, 0) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Unmute", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF047857))
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { onMuteMember(targetUid, 60) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.VolumeOff, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color(0xFFB45309))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Mute 1h", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFFB45309))
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { showKickBanDialog = false },
+                                shape = RoundedCornerShape(10.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFEA580C)),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.Gavel, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color(0xFFEA580C))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Kick", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFFEA580C))
+                            }
+                            Button(
+                                onClick = { showKickBanDialog = true },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color.White)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Ban", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
+                    }
                 }
 
                 HorizontalDivider(thickness = 0.8.dp, color = Color(0xFFE3E5E8))
@@ -582,6 +673,53 @@ fun ServerMemberProfileSheet(
                 Spacer(modifier = Modifier.height(24.dp))
             }
         }
+    }
+
+    showKickBanDialog?.let { isBan ->
+        AlertDialog(
+            onDismissRequest = { showKickBanDialog = null },
+            title = {
+                Text(
+                    text = if (isBan) "Ban ${member.name}?" else "Kick ${member.name}?",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (isBan) {
+                            "${member.name} will be removed and prevented from rejoining."
+                        } else {
+                            "${member.name} will be removed from this server."
+                        },
+                        fontSize = 13.5.sp
+                    )
+                    OutlinedTextField(
+                        value = moderationReason,
+                        onValueChange = { moderationReason = it },
+                        label = { Text("Reason (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val targetUid = member.userId.ifBlank { member.id }
+                        if (isBan) onBanMember(targetUid, moderationReason) else onKickMember(targetUid, moderationReason)
+                        moderationReason = ""
+                        showKickBanDialog = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
+                ) {
+                    Text(if (isBan) "Confirm Ban" else "Confirm Kick", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showKickBanDialog = null }) { Text("Cancel") }
+            }
+        )
     }
 }
 

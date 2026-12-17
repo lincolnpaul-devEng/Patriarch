@@ -32,12 +32,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Diamond
 import androidx.compose.material.icons.filled.Eco
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material3.OutlinedTextField
+import com.campus.network.core.model.ServerBan
+import com.campus.network.core.model.ServerMemberSettings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -81,7 +86,7 @@ import com.campus.network.feature.channels.ServerItem
  * Features:
  * - Server avatar squircle, home icon, server name, category pill
  * - Online / member count indicators
- * - Quick Action Buttons: 6 Boosts, Invite, Notifications
+ * - Quick Action Buttons: Boosts, Invite, Notifications
  * - Grouped Card 1: Mark As Read, Browse Channels
  * - Grouped Card 2: Edit Per-server Profile, Server Tag, Show All Channels switch,
  *   Hide Muted Channels switch, Allow Direct Messages switch, Allow Message Requests switch,
@@ -97,6 +102,10 @@ fun ServerProfileDrawer(
     userProfile: com.campus.network.feature.channels.model.PerServerProfile? = null,
     members: List<ServerMemberItem> = emptyList(),
     isOwner: Boolean = false,
+    canModerate: Boolean = false,
+    memberSettings: ServerMemberSettings = ServerMemberSettings(serverId = server.id),
+    hasUserBoosted: Boolean = false,
+    serverBans: List<ServerBan> = emptyList(),
     onDismiss: () -> Unit,
     onInviteClick: () -> Unit,
     onMarkAsReadClick: () -> Unit,
@@ -109,31 +118,37 @@ fun ServerProfileDrawer(
     onRulesClick: () -> Unit = {},
     onEditServerSettingsClick: () -> Unit = {},
     onNotificationSettingChange: (String) -> Unit = {},
+    onMemberSettingsChange: (ServerMemberSettings) -> Unit = {},
+    onToggleBoost: () -> Unit = {},
+    onSubmitReport: (reason: String, details: String) -> Unit = { _, _ -> },
+    onLoadBans: () -> Unit = {},
+    onUnbanMember: (userId: String) -> Unit = {},
+    onTransferOwnership: (newOwnerUserId: String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (!isOpen) return
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var showAllChannels by remember { mutableStateOf(true) }
-    var hideMutedChannels by remember { mutableStateOf(false) }
-    var allowDirectMessages by remember { mutableStateOf(true) }
-    var allowMessageRequests by remember { mutableStateOf(true) }
+    val showAllChannels = memberSettings.showAllChannels
+    val hideMutedChannels = memberSettings.hideMutedChannels
+    val allowDirectMessages = memberSettings.allowDirectMessages
+    val allowMessageRequests = memberSettings.allowMessageRequests
 
     var showBoostsDialog by remember { mutableStateOf(false) }
     var showNotificationsDialog by remember { mutableStateOf(false) }
-    var selectedNotificationSetting by remember { mutableStateOf("All Messages") }
+    var selectedNotificationSetting by remember(server.id, memberSettings.notificationLevel) {
+        mutableStateOf(memberSettings.notificationLevel)
+    }
     var showReportDialog by remember { mutableStateOf(false) }
     var selectedReportReason by remember { mutableStateOf("Spam or Advertising") }
-    var showReportConfirmation by remember { mutableStateOf(false) }
+    var reportDetails by remember { mutableStateOf("") }
+    var showBansDialog by remember { mutableStateOf(false) }
+    var showTransferOwnershipDialog by remember { mutableStateOf(false) }
     var showDeleteConfirmation by remember { mutableStateOf(false) }
     var showLeaveConfirmation by remember { mutableStateOf(false) }
 
-    val onlineCount = if (members.isNotEmpty()) {
-        members.count { it.isOnline }.coerceAtLeast(1)
-    } else {
-        1
-    }
+    val onlineCount = members.count { it.isOnline }
     val totalCount = if (members.isNotEmpty()) {
         members.size
     } else {
@@ -296,7 +311,7 @@ fun ServerProfileDrawer(
 
                 Spacer(modifier = Modifier.height(20.dp))
 
-                // 3 Top Quick Action Squircle Buttons (6 Boosts, Invite, Notifications)
+                // 3 Top Quick Action Squircle Buttons (Boosts, Invite, Notifications)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -327,7 +342,7 @@ fun ServerProfileDrawer(
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "6 Boosts",
+                            text = "${server.boostCount} ${if (server.boostCount == 1) "Boost" else "Boosts"}",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color(0xFF1E1F22)
@@ -619,7 +634,9 @@ fun ServerProfileDrawer(
                                 .toggleable(
                                     value = showAllChannels,
                                     role = Role.Switch,
-                                    onValueChange = { showAllChannels = it }
+                                    onValueChange = { next ->
+                                        onMemberSettingsChange(memberSettings.copy(showAllChannels = next))
+                                    }
                                 )
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -651,7 +668,9 @@ fun ServerProfileDrawer(
                                 .toggleable(
                                     value = hideMutedChannels,
                                     role = Role.Switch,
-                                    onValueChange = { hideMutedChannels = it }
+                                    onValueChange = { next ->
+                                        onMemberSettingsChange(memberSettings.copy(hideMutedChannels = next))
+                                    }
                                 )
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -683,7 +702,9 @@ fun ServerProfileDrawer(
                                 .toggleable(
                                     value = allowDirectMessages,
                                     role = Role.Switch,
-                                    onValueChange = { allowDirectMessages = it }
+                                    onValueChange = { next ->
+                                        onMemberSettingsChange(memberSettings.copy(allowDirectMessages = next))
+                                    }
                                 )
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -721,7 +742,9 @@ fun ServerProfileDrawer(
                                 .toggleable(
                                     value = allowMessageRequests,
                                     role = Role.Switch,
-                                    onValueChange = { allowMessageRequests = it }
+                                    onValueChange = { next ->
+                                        onMemberSettingsChange(memberSettings.copy(allowMessageRequests = next))
+                                    }
                                 )
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -741,12 +764,35 @@ fun ServerProfileDrawer(
                             }
                             Switch(
                                 checked = allowMessageRequests,
-                                onCheckedChange = { allowMessageRequests = it },
+                                onCheckedChange = null,
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = Color.White,
-                                    checkedTrackColor = Color(0xFF5865F2)
+                                    checkedTrackColor = Color(0xFF4F46E5)
                                 )
                             )
+                        }
+
+                        if (canModerate || isOwner) {
+                            HorizontalDivider(thickness = 0.8.dp, color = Color(0xFFE3E5E8))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onLoadBans()
+                                        showBansDialog = true
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Block, contentDescription = null, tint = Color(0xFF334155), modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = "Banned Members",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF1E1F22)
+                                )
+                            }
                         }
 
                         if (!isOwner) {
@@ -788,6 +834,26 @@ fun ServerProfileDrawer(
                         } else {
                             HorizontalDivider(thickness = 0.8.dp, color = Color(0xFFE3E5E8))
 
+                            // Transfer Ownership
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showTransferOwnershipDialog = true }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = Color(0xFFD97706), modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = "Transfer Ownership",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFFD97706)
+                                )
+                            }
+
+                            HorizontalDivider(thickness = 0.8.dp, color = Color(0xFFE3E5E8))
+
                             // Delete Server
                             Row(
                                 modifier = Modifier
@@ -812,38 +878,32 @@ fun ServerProfileDrawer(
         }
 
     if (showBoostsDialog) {
-        AlertDialog(
-            onDismissRequest = { showBoostsDialog = false },
-            title = {
-                Text(
-                    text = "Server Boosts",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp,
-                    color = Color(0xFF1E1F22)
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Level 1 Boost Active (6 Boosts)",
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
-                        color = Color(0xFFEC4899)
-                    )
-                    Text(
-                        text = "Unlocked Perks:\n• 50 Custom Server Icons & Stickers\n• 720p 60fps HD Screen Streaming\n• 128Kbps High-Fidelity Audio\n• Custom Server Invite Link Background",
-                        fontSize = 13.sp,
-                        color = Color(0xFF5C6470)
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showBoostsDialog = false }) {
-                    Text("Got It", color = Color(0xFF5865F2), fontWeight = FontWeight.Bold)
-                }
-            },
-            containerColor = HomescreenOrange,
-            shape = RoundedCornerShape(16.dp)
+        ServerBoostDialog(
+            serverName = server.name,
+            boostCount = server.boostCount,
+            hasUserBoosted = hasUserBoosted,
+            onDismiss = { showBoostsDialog = false },
+            onToggleBoost = onToggleBoost
+        )
+    }
+
+    if (showBansDialog) {
+        BannedMembersDialog(
+            bans = serverBans,
+            onDismiss = { showBansDialog = false },
+            onUnban = onUnbanMember
+        )
+    }
+
+    if (showTransferOwnershipDialog) {
+        TransferOwnershipDialog(
+            serverName = server.name,
+            eligibleMembers = members.filterNot { it.isSelf || it.role.isOwner },
+            onDismiss = { showTransferOwnershipDialog = false },
+            onConfirmTransfer = { newOwnerUserId ->
+                showTransferOwnershipDialog = false
+                onTransferOwnership(newOwnerUserId)
+            }
         )
     }
 
@@ -953,13 +1013,22 @@ fun ServerProfileDrawer(
                             )
                         }
                     }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = reportDetails,
+                        onValueChange = { reportDetails = it },
+                        label = { Text("Details (optional)") },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
                         showReportDialog = false
-                        showReportConfirmation = true
+                        onSubmitReport(selectedReportReason, reportDetails)
+                        reportDetails = ""
                     }
                 ) {
                     Text("Submit Report", color = Color(0xFFDA373C), fontWeight = FontWeight.Bold)
@@ -968,25 +1037,6 @@ fun ServerProfileDrawer(
             dismissButton = {
                 TextButton(onClick = { showReportDialog = false }) {
                     Text("Cancel", color = Color(0xFF5C6470))
-                }
-            },
-            containerColor = HomescreenOrange,
-            shape = RoundedCornerShape(16.dp)
-        )
-    }
-
-    if (showReportConfirmation) {
-        AlertDialog(
-            onDismissRequest = { showReportConfirmation = false },
-            title = {
-                Text("Report Received", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Color(0xFF1E1F22))
-            },
-            text = {
-                Text("Thank you for helping keep the campus community safe. Our moderation team has received your report.", fontSize = 13.5.sp, color = Color(0xFF5C6470))
-            },
-            confirmButton = {
-                TextButton(onClick = { showReportConfirmation = false }) {
-                    Text("OK", color = Color(0xFF5865F2), fontWeight = FontWeight.Bold)
                 }
             },
             containerColor = HomescreenOrange,

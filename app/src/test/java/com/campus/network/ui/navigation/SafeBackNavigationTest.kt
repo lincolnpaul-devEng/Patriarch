@@ -64,7 +64,9 @@ class SafeBackNavigationTest {
                     peerId = "peer_2",
                     peerName = "Faith Wangari",
                     isVideo = true,
-                    callSessionId = "call_99"
+                    callSessionId = "call_99",
+                    peerAvatarUrl = "https://cdn.example.com/faith.jpg",
+                    autoAccept = true
                 )
             )
         )
@@ -84,6 +86,12 @@ class SafeBackNavigationTest {
             Screen.Channels.route,
             resolveNotificationDeepLinkRoute(
                 CampusNotificationDeepLink.OpenGuildChannels("chan_1")
+            )
+        )
+        assertEquals(
+            Screen.Channels.route,
+            resolveNotificationDeepLinkRoute(
+                CampusNotificationDeepLink.OpenServerInvite("CAMPUS-77")
             )
         )
         assertEquals(

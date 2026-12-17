@@ -21,6 +21,7 @@ import com.campus.network.core.database.dao.ServerChannelDao
 import com.campus.network.core.database.dao.ServerChannelMessageDao
 import com.campus.network.core.database.dao.ServerRuleDao
 import com.campus.network.core.database.dao.ServerMemberDao
+import com.campus.network.core.database.dao.ServerMemberSettingsDao
 import com.campus.network.core.database.dao.FriendDao
 import com.campus.network.core.database.dao.ServerInviteDao
 import com.campus.network.core.database.entity.AcademicChannelEntity
@@ -40,6 +41,7 @@ import com.campus.network.core.database.entity.ServerChannelEntity
 import com.campus.network.core.database.entity.ServerChannelMessageEntity
 import com.campus.network.core.database.entity.ServerRuleEntity
 import com.campus.network.core.database.entity.ServerMemberEntity
+import com.campus.network.core.database.entity.ServerMemberSettingsEntity
 import com.campus.network.core.database.entity.FriendEntity
 import com.campus.network.core.database.entity.ServerInviteEntity
 
@@ -58,13 +60,14 @@ import com.campus.network.core.database.entity.ServerInviteEntity
         ServerChannelMessageEntity::class,
         ServerRuleEntity::class,
         ServerMemberEntity::class,
+        ServerMemberSettingsEntity::class,
         FriendEntity::class,
         ServerInviteEntity::class,
         StudentProfileEntity::class,
         CampusPlaceEntity::class,
         CampusEventEntity::class
     ],
-    version = 19,
+    version = 20,
     exportSchema = true
 )
 abstract class CampusDatabase : RoomDatabase() {
@@ -83,6 +86,7 @@ abstract class CampusDatabase : RoomDatabase() {
     abstract fun serverChannelMessageDao(): ServerChannelMessageDao
     abstract fun serverRuleDao(): ServerRuleDao
     abstract fun serverMemberDao(): ServerMemberDao
+    abstract fun serverMemberSettingsDao(): ServerMemberSettingsDao
     abstract fun friendDao(): FriendDao
     abstract fun serverInviteDao(): ServerInviteDao
     abstract fun studentProfileDao(): StudentProfileDao
@@ -168,6 +172,38 @@ abstract class CampusDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_19_20 = object : Migration(19, 20) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `servers` ADD COLUMN `isPublic` INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE `servers` ADD COLUMN `boostCount` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `servers` ADD COLUMN `guideWelcomeMessage` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `servers` ADD COLUMN `guideChecklistJson` TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL("ALTER TABLE `servers` ADD COLUMN `roleTagsJson` TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL("ALTER TABLE `server_channels` ADD COLUMN `minWriteRole` TEXT NOT NULL DEFAULT 'MEMBER'")
+                db.execSQL("ALTER TABLE `server_members` ADD COLUMN `mutedUntilEpochMs` INTEGER")
+                db.execSQL("ALTER TABLE `server_channel_messages` ADD COLUMN `isPinned` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `server_channel_messages` ADD COLUMN `threadParentId` TEXT")
+                db.execSQL("ALTER TABLE `server_channel_messages` ADD COLUMN `messageType` TEXT NOT NULL DEFAULT 'text'")
+                db.execSQL("ALTER TABLE `server_channel_messages` ADD COLUMN `metadataJson` TEXT NOT NULL DEFAULT '{}'")
+                db.execSQL("ALTER TABLE `server_channel_messages` ADD COLUMN `reactionsJson` TEXT NOT NULL DEFAULT '{}'")
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS `server_member_settings` (
+                        `serverId` TEXT NOT NULL,
+                        `userId` TEXT NOT NULL,
+                        `notificationLevel` TEXT NOT NULL,
+                        `showAllChannels` INTEGER NOT NULL,
+                        `hideMutedChannels` INTEGER NOT NULL,
+                        `mutedChannelIdsJson` TEXT NOT NULL,
+                        `allowDirectMessages` INTEGER NOT NULL,
+                        `allowMessageRequests` INTEGER NOT NULL,
+                        `completedGuideStepsJson` TEXT NOT NULL,
+                        `selectedTagsJson` TEXT NOT NULL,
+                        `updatedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`serverId`))"""
+                )
+            }
+        }
+
         private fun repairOfflineSyncColumns(db: SupportSQLiteDatabase, tableName: String) {
             val columns = mutableListOf<Pair<String, String?>>()
             db.query("PRAGMA table_info(`$tableName`)").use { cursor ->
@@ -244,7 +280,7 @@ abstract class CampusDatabase : RoomDatabase() {
                     CampusDatabase::class.java,
                     "campus_network.db"
                 )
-                    .addMigrations(MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19)
+                    .addMigrations(MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20)
                     .build()
                     .also { INSTANCE = it }
             }

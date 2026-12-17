@@ -25,6 +25,12 @@ enum class FeedMode(val label: String) {
     FOLLOWING("Following")
 }
 
+enum class FeedCreatorViewRole {
+    OWNER,
+    FOLLOWER,
+    NON_FOLLOWER
+}
+
 data class FeedPost(
     val id: String,
     val authorId: String,
@@ -199,6 +205,31 @@ fun sanitizeFeedHandle(rawName: String, fallbackId: String = ""): String {
         .replace(Regex("[^a-z0-9_.]"), "")
         .take(24)
     return slug.ifBlank { "student" }
+}
+
+/**
+ * Returns true if [targetId] matches any normalized alias in [selfIdentityIds].
+ */
+fun isSameCampusIdentity(targetId: String?, selfIdentityIds: Set<String>): Boolean {
+    val cleanTarget = targetId?.trim()?.lowercase().orEmpty()
+    if (cleanTarget.isBlank() || selfIdentityIds.isEmpty()) return false
+    return selfIdentityIds.any { it.trim().equals(cleanTarget, ignoreCase = true) }
+}
+
+/**
+ * Resolves the UI mode for a Social Feed creator profile:
+ * OWNER always wins over any stale follow state.
+ */
+fun resolveFeedCreatorViewRole(
+    targetUserId: String,
+    selfIdentityIds: Set<String>,
+    isFollowedByMe: Boolean
+): FeedCreatorViewRole {
+    return when {
+        isSameCampusIdentity(targetUserId, selfIdentityIds) -> FeedCreatorViewRole.OWNER
+        isFollowedByMe -> FeedCreatorViewRole.FOLLOWER
+        else -> FeedCreatorViewRole.NON_FOLLOWER
+    }
 }
 
 /**
@@ -568,19 +599,24 @@ class SocialFeedRepository(
     suspend fun fetchCreatorProfile(
         targetUserId: String,
         currentUserId: String,
-        knownPosts: List<FeedPost> = emptyList()
+        knownPosts: List<FeedPost> = emptyList(),
+        selfIdentityIds: Set<String> = emptySet()
     ): Result<FeedCreatorProfileSummary> = withContext(ioDispatcher) {
         ensureAuthSessionIfDefaultClient()
         runCatching {
             val cleanTarget = targetUserId.trim()
             val targetLower = cleanTarget.lowercase()
-            val cleanMe = currentUserId.trim().lowercase()
+            val effectiveSelfIds = (selfIdentityIds + currentUserId)
+                .map { it.trim().lowercase() }
+                .filter { it.isNotBlank() }
+                .toSet()
+            val isSelf = isSameCampusIdentity(cleanTarget, effectiveSelfIds)
 
             val exact = runCatching {
                 profileNameResolver.resolveByExactUserIds(listOf(cleanTarget))[targetLower]
             }.getOrNull()
 
-            val followerRows = runCatching {
+            val rawFollowerRows = runCatching {
                 supabase.from("campus_user_follows")
                     .select(columns = Columns.list("follower_id", "following_id")) {
                         filter { eq("following_id", targetLower) }
@@ -588,6 +624,9 @@ class SocialFeedRepository(
                     }
                     .decodeList<CampusUserFollowRow>()
             }.getOrDefault(emptyList())
+            val followerRows = rawFollowerRows.filterNot {
+                it.follower_id.trim().equals(cleanTarget, ignoreCase = true)
+            }
 
             val followingRows = runCatching {
                 supabase.from("campus_user_follows")
@@ -616,9 +655,13 @@ class SocialFeedRepository(
             val handle = postFromFeed?.authorHandle?.takeIf { it.isNotBlank() }
                 ?: sanitizeFeedHandle(displayName, cleanTarget)
             val avatarUrl = exact?.avatarUrl ?: postFromFeed?.authorAvatarUrl
-            val postsCount = knownPosts.count { it.authorId.equals(cleanTarget, ignoreCase = true) }
-            val isFollowed = cleanMe.isNotBlank() && followerRows.any {
-                it.follower_id.trim().equals(cleanMe, ignoreCase = true)
+            val postsCount = if (isSelf) {
+                knownPosts.count { isSameCampusIdentity(it.authorId, effectiveSelfIds) }
+            } else {
+                knownPosts.count { it.authorId.equals(cleanTarget, ignoreCase = true) }
+            }
+            val isFollowed = !isSelf && effectiveSelfIds.any { selfId ->
+                followerRows.any { it.follower_id.trim().equals(selfId, ignoreCase = true) }
             }
 
             FeedCreatorProfileSummary(
@@ -635,15 +678,27 @@ class SocialFeedRepository(
         }
     }
 
-    suspend fun toggleFollow(followerId: String, followingId: String): Result<Pair<Boolean, Int>> =
+    suspend fun toggleFollow(
+        followerId: String,
+        followingId: String,
+        selfIdentityIds: Set<String> = emptySet()
+    ): Result<Pair<Boolean, Int>> =
         withContext(ioDispatcher) {
+            val cleanFollower = followerId.trim().lowercase()
+            val cleanFollowing = followingId.trim().lowercase()
+            if (cleanFollower.isBlank() || cleanFollowing.isBlank() ||
+                cleanFollower == cleanFollowing ||
+                isSameCampusIdentity(cleanFollowing, selfIdentityIds)
+            ) {
+                return@withContext Result.failure(IllegalArgumentException("Cannot follow yourself"))
+            }
             ensureAuthSessionIfDefaultClient()
             runCatching {
                 val res = supabase.postgrest.rpc(
                     "toggle_campus_follow",
                     ToggleCampusFollowParams(
-                        p_follower_id = followerId.trim().lowercase(),
-                        p_following_id = followingId.trim().lowercase()
+                        p_follower_id = cleanFollower,
+                        p_following_id = cleanFollowing
                     )
                 ).decodeList<ToggleCampusFollowResult>().firstOrNull()
                     ?: ToggleCampusFollowResult(is_following = false, follower_count = 0)

@@ -41,6 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -90,7 +91,7 @@ fun EditServerSettingsSheet(
     isOpen: Boolean,
     server: ServerItem,
     onDismiss: () -> Unit,
-    onSaveSettings: (name: String, description: String, category: String, avatarResName: String, bannerResName: String?) -> Unit,
+    onSaveSettings: (name: String, description: String, category: String, avatarResName: String, bannerResName: String?, isPublic: Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     if (!isOpen) return
@@ -99,10 +100,11 @@ fun EditServerSettingsSheet(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
-    var serverName by remember(server.name) { mutableStateOf(server.name) }
-    var serverDescription by remember { mutableStateOf("") }
-    var selectedCategory by remember(server.categoryText) { mutableStateOf(server.categoryText.ifBlank { "Community" }) }
-    var selectedAvatar by remember(server.iconResName) { mutableStateOf(server.iconResName.ifBlank { "server_codesistency" }) }
+    var serverName by remember(server.id, server.name) { mutableStateOf(server.name) }
+    var serverDescription by remember(server.id, server.description) { mutableStateOf(server.description) }
+    var isPublic by remember(server.id, server.isPublic) { mutableStateOf(server.isPublic) }
+    var selectedCategory by remember(server.id, server.categoryText) { mutableStateOf(server.categoryText.ifBlank { "Community" }) }
+    var selectedAvatar by remember(server.id, server.iconResName) { mutableStateOf(server.iconResName.ifBlank { "server_codesistency" }) }
     var isUploadingAvatar by remember { mutableStateOf(false) }
     var avatarUploadError by remember { mutableStateOf<String?>(null) }
 
@@ -223,7 +225,7 @@ fun EditServerSettingsSheet(
 
                 Button(
                     onClick = {
-                        onSaveSettings(serverName, serverDescription, selectedCategory, selectedAvatar, selectedBanner)
+                        onSaveSettings(serverName, serverDescription, selectedCategory, selectedAvatar, selectedBanner, isPublic)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5865F2)),
                     shape = RoundedCornerShape(8.dp),
@@ -528,6 +530,29 @@ fun EditServerSettingsSheet(
                     fontSize = 12.sp,
                     color = Color(0xFFDC2626)
                 )
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFFF2F3F5),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Public Community Discovery", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF1E1F22))
+                        Text(
+                            text = if (isPublic) "Visible in Join Communities; anyone can join." else "Invite-only: hidden from public discovery.",
+                            fontSize = 12.sp,
+                            color = Color(0xFF5C6470)
+                        )
+                    }
+                    Switch(checked = isPublic, onCheckedChange = { isPublic = it })
+                }
             }
 
             Spacer(modifier = Modifier.height(30.dp))

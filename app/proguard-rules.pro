@@ -25,6 +25,9 @@
 # ---- Required keeps (reflection / serialization) ----
 -keep class com.campus.network.CampusApplication { *; }
 -keep class com.campus.network.MainActivity { *; }
+-keep class com.campus.network.call.IncomingCallActivity { *; }
+-keep class com.campus.network.call.IncomingCallService { *; }
+-keep class com.campus.network.notifications.CampusNotificationActionReceiver { *; }
 -keep class * extends android.content.BroadcastReceiver
 -keep class * extends com.google.firebase.messaging.FirebaseMessagingService
 

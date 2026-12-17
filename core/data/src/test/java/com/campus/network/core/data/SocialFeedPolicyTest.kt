@@ -80,4 +80,46 @@ class SocialFeedPolicyTest {
         assertTrue(hasFeedComposerContent("", gifUrl = "https://media.giphy.com/media/abc/giphy.gif"))
         assertTrue(hasFeedComposerContent("", hasAudio = true))
     }
+
+    @Test
+    fun `isSameCampusIdentity matches any student alias case-insensitively`() {
+        val selfAliases = setOf("stu-1024", "lincoln@campus.edu", "7c9e6679-7425-40de-944b-e07fc1f90ae7")
+        assertTrue(isSameCampusIdentity("STU-1024", selfAliases))
+        assertTrue(isSameCampusIdentity("  Lincoln@Campus.Edu ", selfAliases))
+        assertTrue(isSameCampusIdentity("7C9E6679-7425-40DE-944B-E07FC1F90AE7", selfAliases))
+        assertFalse(isSameCampusIdentity("stu-9999", selfAliases))
+        assertFalse(isSameCampusIdentity("", selfAliases))
+        assertFalse(isSameCampusIdentity("stu-1024", emptySet()))
+    }
+
+    @Test
+    fun `resolveFeedCreatorViewRole separates OWNER, FOLLOWER, and NON_FOLLOWER`() {
+        val selfAliases = setOf("stu-1024", "lincoln@campus.edu", "auth-uuid-1")
+
+        // OWNER always wins even if stale isFollowedByMe = true
+        assertEquals(
+            FeedCreatorViewRole.OWNER,
+            resolveFeedCreatorViewRole(
+                targetUserId = "LINCOLN@CAMPUS.EDU",
+                selfIdentityIds = selfAliases,
+                isFollowedByMe = true
+            )
+        )
+        assertEquals(
+            FeedCreatorViewRole.FOLLOWER,
+            resolveFeedCreatorViewRole(
+                targetUserId = "stu-2048",
+                selfIdentityIds = selfAliases,
+                isFollowedByMe = true
+            )
+        )
+        assertEquals(
+            FeedCreatorViewRole.NON_FOLLOWER,
+            resolveFeedCreatorViewRole(
+                targetUserId = "stu-2048",
+                selfIdentityIds = selfAliases,
+                isFollowedByMe = false
+            )
+        )
+    }
 }

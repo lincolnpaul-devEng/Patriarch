@@ -239,6 +239,36 @@ class SupabaseSdkClientProvider(
         return JSONObject(responseText)
     }
 
+    /**
+     * Dispatches a high-priority data-only FCM call wakeup/cancellation via the `notify-call` Edge Function.
+     */
+    suspend fun notifyCallPush(
+        sessionId: String,
+        event: String,
+        reason: String = ""
+    ): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            val jwt = SupabaseSessionStore.validAccessToken(supabaseUrl = supabaseUrl, anonKey = supabaseKey)
+            if (jwt.isBlank()) throw SecurityException("Sign in required for call push")
+            val payload = JSONObject().apply {
+                put("sessionId", sessionId)
+                put("event", event)
+                if (reason.isNotBlank()) put("reason", reason)
+            }
+            val response = edgeFunctionHttpClient.post("${supabaseUrl.trimEnd('/')}/functions/v1/notify-call") {
+                header("apikey", supabaseKey)
+                header("Authorization", "Bearer $jwt")
+                contentType(ContentType.Application.Json)
+                setBody(payload.toString())
+            }
+            if (!response.status.isSuccess()) {
+                val body = response.bodyAsText()
+                throw IllegalStateException("notify-call failed (${response.status.value}): $body")
+            }
+            Unit
+        }
+    }
+
     companion object {
         private val instance by lazy { SupabaseSdkClientProvider() }
 
@@ -273,5 +303,12 @@ class SupabaseSdkClientProvider(
             callId: String,
             callType: String = "default"
         ): Result<Boolean> = instance.prepareStreamCall(userId, callId, callType)
+
+        /** Shared helper to send a high-priority data-only call push via `notify-call`. */
+        suspend fun notifyCallPush(
+            sessionId: String,
+            event: String,
+            reason: String = ""
+        ): Result<Unit> = instance.notifyCallPush(sessionId, event, reason)
     }
 }

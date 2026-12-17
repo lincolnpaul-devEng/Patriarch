@@ -1,6 +1,7 @@
 package com.campus.network.core.ui.notifications
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -16,8 +17,12 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
 import android.os.Looper
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.campus.network.core.model.isRealProfileDisplayName
@@ -44,6 +49,7 @@ import java.util.concurrent.atomic.AtomicLong
 enum class CampusPushType {
     DIRECT_MESSAGE,
     INCOMING_CALL,
+    CALL_CANCELLED,
     FLASH_MEET,
     SAFEPAY_ORDER,
     LIVE_STREAM,
@@ -69,13 +75,16 @@ sealed interface CampusNotificationDeepLink {
         val peerId: String,
         val peerName: String,
         val isVideo: Boolean,
-        val callSessionId: String? = null
+        val callSessionId: String? = null,
+        val peerAvatarUrl: String? = null,
+        val autoAccept: Boolean = false
     ) : CampusNotificationDeepLink
     data class OpenFlashMeetOnMap(val latitude: Double, val longitude: Double, val title: String) : CampusNotificationDeepLink
     data class OpenSharedLocation(val token: String) : CampusNotificationDeepLink
     data class OpenSafePayMarketplace(val itemId: String?, val orderRef: String?) : CampusNotificationDeepLink
     data class OpenLiveStream(val streamId: String?) : CampusNotificationDeepLink
     data class OpenGuildChannels(val channelId: String?) : CampusNotificationDeepLink
+    data class OpenServerInvite(val code: String) : CampusNotificationDeepLink
     data class OpenFriendRequest(
         val peerId: String,
         val peerName: String,
@@ -103,7 +112,9 @@ data class QueuedNotificationBubble(
 object CampusSystemNotificationCenter {
 
     const val CHANNEL_DIRECT_MESSAGES = "campus_channel_messages"
-    const val CHANNEL_INCOMING_CALLS = "campus_channel_calls"
+    const val CHANNEL_INCOMING_CALLS = "campus_channel_calls_v2"
+    const val CHANNEL_INCOMING_CALLS_FALLBACK = "campus_channel_calls_fallback_v2"
+    private const val LEGACY_CHANNEL_INCOMING_CALLS = "campus_channel_calls"
     const val CHANNEL_FLASH_MEETS = "campus_channel_flash_meets"
     const val CHANNEL_SAFEPAY_MARKET = "campus_channel_safepay"
     const val CHANNEL_LIVE_STREAMS = "campus_channel_live_streams"
@@ -123,6 +134,8 @@ object CampusSystemNotificationCenter {
     const val EXTRA_PEER_HANDLE = "extra_peer_handle"
     const val EXTRA_IS_VIDEO_CALL = "extra_is_video_call"
     const val EXTRA_CALL_SESSION_ID = "extra_call_session_id"
+    const val EXTRA_AUTO_ACCEPT_CALL = "extra_auto_accept_call"
+    const val EXTRA_PEER_AVATAR_URL = "extra_peer_avatar_url"
     const val EXTRA_LATITUDE = "extra_latitude"
     const val EXTRA_LONGITUDE = "extra_longitude"
     const val EXTRA_MEET_TITLE = "extra_meet_title"
@@ -161,6 +174,20 @@ object CampusSystemNotificationCenter {
      */
     @Volatile
     var activeVisibleStreamId: String? = null
+
+    /**
+     * Tracks whether the UI is currently resumed/started in the foreground.
+     * Incoming calls when false trigger the foreground service + lock-screen/FSI flow.
+     */
+    @Volatile
+    var isAppInForeground: Boolean = false
+
+    /**
+     * Hook registered by [com.campus.network.CampusApplication] so core/feature modules can stop
+     * `IncomingCallService` when a call is answered/declined from inside the app.
+     */
+    @Volatile
+    var activeIncomingCallStopHandler: ((Context, String?) -> Unit)? = null
 
     private val threadHistories = ConcurrentHashMap<String, MutableList<QueuedNotificationBubble>>()
     private val threadSenderNames = ConcurrentHashMap<String, String>()
@@ -214,6 +241,13 @@ object CampusSystemNotificationCenter {
     fun ensureChannelsCreated(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_INCOMING_CALLS) }
+
+        val ringtoneUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+        val ringtoneAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
 
         val channels = listOf(
             NotificationChannel(
@@ -230,9 +264,24 @@ object CampusSystemNotificationCenter {
                 "Incoming Audio & Video Calls",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Full-screen and heads-up alerts for incoming peer calls"
+                description = "Full-screen alerts while IncomingCallService plays your ringtone"
+                // IncomingCallService plays the live looping ringtone directly so channel sound is null.
+                setSound(null, null)
+                enableVibration(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                setBypassDnd(true)
+            },
+            NotificationChannel(
+                CHANNEL_INCOMING_CALLS_FALLBACK,
+                "Incoming Calls (Fallback Ring)",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Heads-up incoming call ringtone when background service launch is restricted"
+                setSound(ringtoneUri, ringtoneAttrs)
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0, 500, 300, 500, 300, 500)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                setBypassDnd(true)
             },
             NotificationChannel(
                 CHANNEL_FLASH_MEETS,
@@ -327,12 +376,43 @@ object CampusSystemNotificationCenter {
         }
     }
 
-    fun cancelIncomingCallNotification(context: Context, peerId: String) {
+    fun canUseFullScreenIntent(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return true
+        return runCatching { manager.canUseFullScreenIntent() }.getOrDefault(false)
+    }
+
+    fun createManageFullScreenIntentSettingsIntent(context: Context): Intent {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                data = Uri.parse("package:${context.packageName}")
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+        } else {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+        }
+    }
+
+    fun incomingCallNotificationId(peerId: String, callSessionId: String? = null): Int {
+        val key = callSessionId?.trim()?.takeIf { it.isNotBlank() } ?: peerId.trim()
+        return 2001 + ((key.hashCode() and 0x7FFFFFFF) % 900)
+    }
+
+    fun cancelIncomingCallNotification(context: Context, peerId: String, callSessionId: String? = null) {
         val cleanPeer = peerId.trim()
-        if (cleanPeer.isBlank()) return
-        val notificationId = 2001 + (cleanPeer.hashCode().let { if (it < 0) -it else it } % 900)
+        val cleanSession = callSessionId?.trim()?.takeIf { it.isNotBlank() }
+        val mgr = NotificationManagerCompat.from(context)
         runCatching {
-            NotificationManagerCompat.from(context).cancel(notificationId)
+            if (cleanSession != null) {
+                mgr.cancel(incomingCallNotificationId(cleanPeer, cleanSession))
+            }
+            if (cleanPeer.isNotBlank()) {
+                mgr.cancel(incomingCallNotificationId(cleanPeer, null))
+            }
+            activeIncomingCallStopHandler?.invoke(context.applicationContext, cleanSession)
         }
     }
 
@@ -702,6 +782,138 @@ object CampusSystemNotificationCenter {
     /**
      * 2. INCOMING AUDIO & VIDEO CALL NOTIFICATION (`CallStyle.forIncomingCall`)
      */
+    fun buildIncomingCallNotification(
+        context: Context,
+        notificationId: Int,
+        peerId: String,
+        callerName: String,
+        callerRoleOrHandle: String,
+        isVideoCall: Boolean,
+        callSessionId: String? = null,
+        callerAvatarUrl: String? = null,
+        callerAvatarBitmap: Bitmap? = null,
+        useFallbackChannel: Boolean = false,
+        isSilentRePost: Boolean = false
+    ): Notification {
+        ensureChannelsCreated(context)
+        val safeCallerName = callerName.trim().ifBlank { "Campus Call" }
+        val cleanCallerId = peerId.trim()
+        val cleanAvatarUrl = sanitizeHttpAvatarUrl(callerAvatarUrl)
+        val avatar = callerAvatarBitmap ?: createCircularAvatarBitmap(safeCallerName, 0xFF059669.toInt())
+
+        val callerPerson = Person.Builder()
+            .setName(safeCallerName)
+            .setKey(cleanCallerId.ifBlank { safeCallerName })
+            .setIcon(IconCompat.createWithBitmap(avatar))
+            .setImportant(true)
+            .build()
+
+        // Body tap & Full-Screen Intent -> lightweight lock-screen IncomingCallActivity
+        val fullScreenIntent = Intent().apply {
+            setClassName(context.packageName, "com.campus.network.call.IncomingCallActivity")
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_NO_USER_ACTION
+            putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+            putExtra(EXTRA_THREAD_ID, peerId)
+            putExtra(EXTRA_PEER_NAME, safeCallerName)
+            if (cleanAvatarUrl != null) putExtra(EXTRA_PEER_AVATAR_URL, cleanAvatarUrl)
+            putExtra(EXTRA_IS_VIDEO_CALL, isVideoCall)
+            if (!callSessionId.isNullOrBlank()) putExtra(EXTRA_CALL_SESSION_ID, callSessionId)
+        }
+        val fullScreenPendingIntent = PendingIntent.getActivity(
+            context,
+            notificationId + 3,
+            fullScreenIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        // Answer button -> Opens MainActivity with autoAccept = true
+        val answerIntent = createMainActivityIntent(context).apply {
+            putExtra(EXTRA_PUSH_TYPE, CampusPushType.INCOMING_CALL.name)
+            putExtra(EXTRA_AUTO_ACCEPT_CALL, true)
+            putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+            putExtra(EXTRA_THREAD_ID, peerId)
+            putExtra(EXTRA_PEER_NAME, safeCallerName)
+            if (cleanAvatarUrl != null) putExtra(EXTRA_PEER_AVATAR_URL, cleanAvatarUrl)
+            putExtra(EXTRA_IS_VIDEO_CALL, isVideoCall)
+            if (!callSessionId.isNullOrBlank()) putExtra(EXTRA_CALL_SESSION_ID, callSessionId)
+        }
+        val answerPendingIntent = PendingIntent.getActivity(
+            context,
+            notificationId + 1,
+            answerIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        // Decline button -> Updates remote call session to DECLINED & stops ringtone/FGS
+        val declineIntent = Intent().apply {
+            setClassName(context.packageName, "com.campus.network.notifications.CampusNotificationActionReceiver")
+            action = ACTION_DECLINE_CALL
+            putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+            putExtra(EXTRA_THREAD_ID, peerId)
+            if (!callSessionId.isNullOrBlank()) putExtra(EXTRA_CALL_SESSION_ID, callSessionId)
+        }
+        val declinePendingIntent = PendingIntent.getBroadcast(
+            context,
+            notificationId + 2,
+            declineIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val callTypeLabel = if (isVideoCall) "Incoming Campus Video Call" else "Incoming Campus Audio Call"
+        val channelId = if (useFallbackChannel) CHANNEL_INCOMING_CALLS_FALLBACK else CHANNEL_INCOMING_CALLS
+
+        val builder = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(android.R.drawable.stat_sys_phone_call)
+            .setLargeIcon(avatar)
+            .setContentTitle(safeCallerName)
+            .setContentText(if (callerRoleOrHandle.isBlank()) callTypeLabel else "$callTypeLabel • $callerRoleOrHandle")
+            .setColor(0xFF059669.toInt())
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setTimeoutAfter(45_000L)
+            .setOnlyAlertOnce(isSilentRePost)
+            .setContentIntent(fullScreenPendingIntent)
+
+        if (canUseFullScreenIntent(context)) {
+            builder.setFullScreenIntent(fullScreenPendingIntent, true)
+        }
+
+        val styled = runCatching {
+            builder.setStyle(
+                NotificationCompat.CallStyle.forIncomingCall(
+                    callerPerson,
+                    declinePendingIntent,
+                    answerPendingIntent
+                ).setIsVideo(isVideoCall)
+            )
+            true
+        }.getOrDefault(false)
+
+        if (!styled) {
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Decline", declinePendingIntent)
+            builder.addAction(android.R.drawable.sym_action_call, "Answer", answerPendingIntent)
+        }
+
+        return builder.build()
+    }
+
+    fun loadCallerAvatarBitmapBlocking(
+        callerId: String,
+        callerAvatarUrl: String?
+    ): Bitmap? {
+        val cleanCallerId = callerId.trim()
+        val cleanAvatarUrl = sanitizeHttpAvatarUrl(callerAvatarUrl)
+        if (!needsBackgroundAvatarFetch(cleanCallerId, cleanAvatarUrl)) {
+            return getCachedPhotoBitmap(cleanCallerId, cleanAvatarUrl)
+        }
+        return loadCircularPhotoBitmapBlocking(cleanCallerId, cleanAvatarUrl, sessionGeneration.get())
+    }
+
     fun showIncomingCallNotification(
         context: Context,
         peerId: String,
@@ -711,75 +923,30 @@ object CampusSystemNotificationCenter {
         callSessionId: String? = null,
         callerAvatarUrl: String? = null
     ) {
-        if (!canPostNotifications(context) || !callerName.isRealProfileDisplayName()) return
+        if (!callerName.isRealProfileDisplayName()) return
         ensureChannelsCreated(context)
+        if (!canPostNotifications(context)) return
 
-        val notificationId = 2001 + (peerId.hashCode().let { if (it < 0) -it else it } % 900)
+        val notificationId = incomingCallNotificationId(peerId, callSessionId)
         val cleanCallerId = peerId.trim()
         val cleanAvatarUrl = sanitizeHttpAvatarUrl(callerAvatarUrl)
         val gen = sessionGeneration.get()
 
-        fun buildAndNotifyIncomingCall(callerAvatar: Bitmap, isSilentRePost: Boolean) {
-            val callerPerson = Person.Builder()
-                .setName(callerName)
-                .setKey(cleanCallerId.ifBlank { callerName })
-                .setIcon(IconCompat.createWithBitmap(callerAvatar))
-                .setImportant(true)
-                .build()
-
-            // Answer Intent -> Opens MainActivity in Incoming Call Mode (Accept/Decline — not outgoing dial)
-            val answerIntent = createMainActivityIntent(context).apply {
-                putExtra(EXTRA_PUSH_TYPE, CampusPushType.INCOMING_CALL.name)
-                putExtra(EXTRA_THREAD_ID, peerId)
-                putExtra(EXTRA_PEER_NAME, callerName)
-                putExtra(EXTRA_IS_VIDEO_CALL, isVideoCall)
-                if (!callSessionId.isNullOrBlank()) putExtra(EXTRA_CALL_SESSION_ID, callSessionId)
-            }
-            val answerPendingIntent = PendingIntent.getActivity(
-                context,
-                notificationId + 1,
-                answerIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        fun post(callerAvatar: Bitmap, isSilentRePost: Boolean) {
+            val notification = buildIncomingCallNotification(
+                context = context,
+                notificationId = notificationId,
+                peerId = peerId,
+                callerName = callerName,
+                callerRoleOrHandle = callerRoleOrHandle,
+                isVideoCall = isVideoCall,
+                callSessionId = callSessionId,
+                callerAvatarUrl = callerAvatarUrl,
+                callerAvatarBitmap = callerAvatar,
+                useFallbackChannel = true,
+                isSilentRePost = isSilentRePost
             )
-
-            // Decline Intent -> Cancels Call Notification via BroadcastReceiver
-            val declineIntent = Intent().apply {
-                setClassName(context.packageName, "com.campus.network.notifications.CampusNotificationActionReceiver")
-                action = ACTION_DECLINE_CALL
-                putExtra(EXTRA_NOTIFICATION_ID, notificationId)
-                putExtra(EXTRA_THREAD_ID, peerId)
-            }
-            val declinePendingIntent = PendingIntent.getBroadcast(
-                context,
-                notificationId + 2,
-                declineIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-
-            val callTypeLabel = if (isVideoCall) "Incoming Campus Video Call" else "Incoming Campus Audio Call"
-
-            val builder = NotificationCompat.Builder(context, CHANNEL_INCOMING_CALLS)
-                .setSmallIcon(android.R.drawable.stat_sys_phone_call)
-                .setLargeIcon(callerAvatar)
-                .setContentTitle(callerName)
-                .setContentText("$callTypeLabel • $callerRoleOrHandle")
-                .setColor(0xFF059669.toInt())
-                .setCategory(NotificationCompat.CATEGORY_CALL)
-                .setPriority(NotificationCompat.PRIORITY_MAX)
-                .setOngoing(true)
-                .setAutoCancel(true)
-                .setOnlyAlertOnce(isSilentRePost)
-                .setContentIntent(answerPendingIntent)
-                .setFullScreenIntent(answerPendingIntent, true)
-                .setStyle(
-                    NotificationCompat.CallStyle.forIncomingCall(
-                        callerPerson,
-                        declinePendingIntent,
-                        answerPendingIntent
-                    ).setIsVideo(isVideoCall)
-                )
-
-            notifySafely(context, notificationId, builder.build())
+            notifySafely(context, notificationId, notification)
         }
 
         if (Looper.myLooper() != Looper.getMainLooper() || !needsBackgroundAvatarFetch(cleanCallerId, cleanAvatarUrl)) {
@@ -790,17 +957,68 @@ object CampusSystemNotificationCenter {
                 bgColorArgb = 0xFF059669.toInt(),
                 expectedGeneration = gen
             )
-            buildAndNotifyIncomingCall(callerAvatar, isSilentRePost = false)
+            post(callerAvatar, isSilentRePost = false)
         } else {
             val fallbackAvatar = createCircularAvatarBitmap(callerName, 0xFF059669.toInt())
-            buildAndNotifyIncomingCall(fallbackAvatar, isSilentRePost = false)
+            post(fallbackAvatar, isSilentRePost = false)
             notificationIoScope.launch {
                 if (sessionGeneration.get() != gen) return@launch
                 val photo = loadCircularPhotoBitmapBlocking(cleanCallerId, cleanAvatarUrl, gen) ?: return@launch
                 if (sessionGeneration.get() == gen) {
-                    buildAndNotifyIncomingCall(photo, isSilentRePost = true)
+                    post(photo, isSilentRePost = true)
                 }
             }
+        }
+    }
+
+    fun showMissedCallNotification(
+        context: Context,
+        peerId: String,
+        callerName: String,
+        isVideoCall: Boolean,
+        callerAvatarUrl: String? = null
+    ) {
+        if (!canPostNotifications(context) || !callerName.isRealProfileDisplayName()) return
+        ensureChannelsCreated(context)
+
+        val cleanCallerId = peerId.trim()
+        val cleanAvatarUrl = sanitizeHttpAvatarUrl(callerAvatarUrl)
+        val notificationId = 2900 + ((cleanCallerId.hashCode() and 0x7FFFFFFF) % 99)
+        val gen = sessionGeneration.get()
+
+        notificationIoScope.launch {
+            val avatar = resolveAvatarBitmapBlocking(
+                userId = cleanCallerId,
+                avatarUrl = cleanAvatarUrl,
+                fallbackName = callerName,
+                bgColorArgb = 0xFFDC2626.toInt(),
+                expectedGeneration = gen
+            )
+            val openChatIntent = createMainActivityIntent(context).apply {
+                putExtra(EXTRA_PUSH_TYPE, CampusPushType.DIRECT_MESSAGE.name)
+                putExtra(EXTRA_THREAD_ID, cleanCallerId)
+                putExtra(EXTRA_PEER_NAME, callerName)
+                putExtra(EXTRA_PEER_USER_ID, cleanCallerId)
+            }
+            val contentPendingIntent = PendingIntent.getActivity(
+                context,
+                notificationId,
+                openChatIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val label = if (isVideoCall) "Missed video call" else "Missed audio call"
+            val notification = NotificationCompat.Builder(context, CHANNEL_DIRECT_MESSAGES)
+                .setSmallIcon(android.R.drawable.sym_call_missed)
+                .setLargeIcon(avatar)
+                .setColor(0xFFDC2626.toInt())
+                .setContentTitle(label)
+                .setContentText(callerName)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(contentPendingIntent)
+                .setAutoCancel(true)
+                .build()
+            notifySafely(context, notificationId, notification)
         }
     }
 
@@ -1264,15 +1482,30 @@ object CampusSystemNotificationCenter {
 
     fun emitDeepLinkFromIntent(intent: Intent?) {
         val dataUri = intent?.data
-        if (dataUri != null &&
-            dataUri.scheme.equals("patriarch", ignoreCase = true) &&
-            dataUri.host.equals("map", ignoreCase = true) &&
-            dataUri.path?.startsWith("/share") == true
-        ) {
-            val token = dataUri.getQueryParameter("tok")?.trim().orEmpty()
-            if (token.isNotBlank()) {
-                _deepLinkFlow.tryEmit(CampusNotificationDeepLink.OpenSharedLocation(token))
-                return
+        if (dataUri != null) {
+            if (dataUri.scheme.equals("patriarch", ignoreCase = true) &&
+                dataUri.host.equals("map", ignoreCase = true) &&
+                dataUri.path?.startsWith("/share") == true
+            ) {
+                val token = dataUri.getQueryParameter("tok")?.trim().orEmpty()
+                if (token.isNotBlank()) {
+                    _deepLinkFlow.tryEmit(CampusNotificationDeepLink.OpenSharedLocation(token))
+                    return
+                }
+            }
+            val isInviteUri =
+                (dataUri.scheme.equals("patriarch", ignoreCase = true) &&
+                    dataUri.host.equals("invite", ignoreCase = true)) ||
+                (dataUri.scheme.equals("https", ignoreCase = true) &&
+                    (dataUri.host.equals("campus.app", ignoreCase = true) ||
+                        dataUri.host.equals("modified-silo-476908-b3.web.app", ignoreCase = true)) &&
+                    dataUri.path?.startsWith("/invite") == true)
+            if (isInviteUri) {
+                val code = dataUri.lastPathSegment?.trim()?.uppercase().orEmpty()
+                if (code.isNotBlank() && code != "INVITE") {
+                    _deepLinkFlow.tryEmit(CampusNotificationDeepLink.OpenServerInvite(code))
+                    return
+                }
             }
         }
         val typeStr = intent?.getStringExtra(EXTRA_PUSH_TYPE) ?: return
@@ -1289,13 +1522,18 @@ object CampusSystemNotificationCenter {
                 val peerName = intent.getStringExtra(EXTRA_PEER_NAME).orEmpty()
                 val isVideo = intent.getBooleanExtra(EXTRA_IS_VIDEO_CALL, true)
                 val sessionId = intent.getStringExtra(EXTRA_CALL_SESSION_ID)
+                val peerAvatarUrl = intent.getStringExtra(EXTRA_PEER_AVATAR_URL)
+                val autoAccept = intent.getBooleanExtra(EXTRA_AUTO_ACCEPT_CALL, false)
                 CampusNotificationDeepLink.OpenIncomingCall(
                     peerId = peerId,
                     peerName = peerName,
                     isVideo = isVideo,
-                    callSessionId = sessionId
+                    callSessionId = sessionId,
+                    peerAvatarUrl = peerAvatarUrl,
+                    autoAccept = autoAccept
                 )
             }
+            CampusPushType.CALL_CANCELLED -> return
             CampusPushType.FLASH_MEET -> {
                 if (!intent.hasExtra(EXTRA_LATITUDE) || !intent.hasExtra(EXTRA_LONGITUDE)) return
                 val lat = intent.getDoubleExtra(EXTRA_LATITUDE, 0.0)

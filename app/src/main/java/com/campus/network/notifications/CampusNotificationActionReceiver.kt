@@ -6,6 +6,12 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
+import com.campus.network.call.IncomingCallCoordinator
+import com.campus.network.call.IncomingCallService
+import com.campus.network.core.data.CallSignalingRepository
+import com.campus.network.core.model.CallSessionStatus
+import com.campus.network.core.network.SupabaseSdkClientProvider
+import com.campus.network.core.network.SupabaseSessionStore
 import com.campus.network.core.ui.notifications.CampusSystemNotificationCenter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -71,8 +77,22 @@ class CampusNotificationActionReceiver : BroadcastReceiver() {
                     }
 
                     CampusSystemNotificationCenter.ACTION_DECLINE_CALL -> {
+                        val peerId = intent.getStringExtra(CampusSystemNotificationCenter.EXTRA_THREAD_ID).orEmpty()
+                        val sessionId = intent.getStringExtra(CampusSystemNotificationCenter.EXTRA_CALL_SESSION_ID)
+                        IncomingCallCoordinator.markTerminated(sessionId)
+                        IncomingCallService.stopRinging(appContext, sessionId)
+                        CampusSystemNotificationCenter.cancelIncomingCallNotification(appContext, peerId, sessionId)
                         if (notificationId != 0) {
                             NotificationManagerCompat.from(appContext).cancel(notificationId)
+                        }
+                        if (!sessionId.isNullOrBlank()) {
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    SupabaseSessionStore.initialize(appContext)
+                                    SupabaseSdkClientProvider.ensureSessionLoaded()
+                                    CallSignalingRepository().updateStatus(sessionId, CallSessionStatus.DECLINED)
+                                }
+                            }
                         }
                     }
 

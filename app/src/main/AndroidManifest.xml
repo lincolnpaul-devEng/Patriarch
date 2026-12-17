@@ -35,6 +35,8 @@
     <!-- Background Reliability & Active Call Continuity -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- Hardware Feature Declarations -->
@@ -108,6 +110,28 @@
                     android:host="map"
                     android:pathPrefix="/share" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="patriarch"
+                    android:host="invite"
+                    android:pathPrefix="/" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="campus.app"
+                    android:pathPrefix="/invite" />
+                <data
+                    android:scheme="https"
+                    android:host="modified-silo-476908-b3.web.app"
+                    android:pathPrefix="/invite" />
+            </intent-filter>
             <!-- Stream Video CallService notification actions (signaling still owned by Campus) -->
             <intent-filter android:priority="1">
                 <action android:name="io.getstream.video.android.action.INCOMING_CALL" />
@@ -129,6 +153,23 @@
                 <action android:name="com.campus.network.action.CHECK_IN_MEET" />
             </intent-filter>
         </receiver>
+
+        <!-- Lightweight Lock-Screen Incoming Call Activity (WhatsApp-style FSI target) -->
+        <activity
+            android:name=".call.IncomingCallActivity"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <!-- Foreground Service for background/locked incoming VoIP ringtone & CallStyle notification -->
+        <service
+            android:name=".call.IncomingCallService"
+            android:exported="false"
+            android:foregroundServiceType="phoneCall" />
 
         <!-- Firebase Cloud Messaging Service -->
         <service

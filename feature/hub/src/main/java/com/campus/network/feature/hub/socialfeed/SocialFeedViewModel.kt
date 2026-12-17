@@ -14,6 +14,7 @@ import com.campus.network.core.data.SocialFeedRepository
 import com.campus.network.core.data.StudentProfileRepository
 import com.campus.network.core.data.filterFeedPosts
 import com.campus.network.core.data.hasFeedComposerContent
+import com.campus.network.core.data.isSameCampusIdentity
 import com.campus.network.core.data.sanitizeFeedHandle
 import com.campus.network.core.model.StudentProfile
 import com.campus.network.core.model.isRealProfileDisplayName
@@ -21,6 +22,7 @@ import com.campus.network.core.model.sanitizeUserFacingName
 import com.campus.network.core.model.stableUserId
 import com.campus.network.core.network.CloudinaryUploader
 import com.campus.network.core.network.SupabaseRealtimeClient
+import com.campus.network.core.network.SupabaseSessionStore
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,6 +54,7 @@ data class SocialFeedUiState(
     val isSubmitting: Boolean = false,
     val errorMessage: String? = null,
     val currentUserId: String = "",
+    val currentUserIdentityIds: Set<String> = emptySet(),
     val currentUserName: String = "",
     val currentUserHandle: String = "",
     val currentUserAvatarUrl: String? = null,
@@ -104,10 +107,20 @@ class SocialFeedViewModel(
                     .orEmpty()
                 val handle = sanitizeFeedHandle(realName, userId)
                 val avatarUrl = profile.avatarUrl?.trim()?.takeIf { it.isNotBlank() }
+                val identityIds = listOfNotNull(
+                    userId,
+                    profile.studentId,
+                    profile.universityEmail,
+                    runCatching { SupabaseSessionStore.currentAuthUserId() }.getOrNull()
+                )
+                    .map { it.trim().lowercase() }
+                    .filter { it.isNotBlank() }
+                    .toSet()
 
                 _uiState.update { state ->
                     state.copy(
                         currentUserId = userId,
+                        currentUserIdentityIds = identityIds,
                         currentUserName = realName,
                         currentUserHandle = handle,
                         currentUserAvatarUrl = avatarUrl
@@ -178,8 +191,13 @@ class SocialFeedViewModel(
                         currentUserId = cleanUserId
                     )
                     val refreshedCreator = state.activeCreatorProfile?.let { creator ->
-                        val isFollowed = creator.userId.trim().lowercase() in following
-                        val count = posts.count { it.authorId.equals(creator.userId, ignoreCase = true) }
+                        val isSelfCreator = isSameCampusIdentity(creator.userId, state.currentUserIdentityIds)
+                        val isFollowed = !isSelfCreator && (creator.userId.trim().lowercase() in following)
+                        val count = if (isSelfCreator) {
+                            posts.count { isSameCampusIdentity(it.authorId, state.currentUserIdentityIds) }
+                        } else {
+                            posts.count { it.authorId.equals(creator.userId, ignoreCase = true) }
+                        }
                         creator.copy(isFollowedByMe = isFollowed, postsCount = count)
                     }
                     state.copy(
@@ -564,7 +582,9 @@ class SocialFeedViewModel(
 
     fun deletePost(post: FeedPost) {
         val state = _uiState.value
-        if (!post.authorId.equals(state.currentUserId, ignoreCase = true)) return
+        if (!isSameCampusIdentity(post.authorId, state.currentUserIdentityIds) &&
+            !post.authorId.equals(state.currentUserId, ignoreCase = true)
+        ) return
         val previousAll = state.allPosts
         val nextAll = previousAll.filterNot { it.id == post.id }
         _uiState.update { s ->
@@ -642,17 +662,27 @@ class SocialFeedViewModel(
         val cleanTarget = targetUserId.trim()
         if (cleanTarget.isBlank()) return
         val state = _uiState.value
+        val isSelf = isSameCampusIdentity(cleanTarget, state.currentUserIdentityIds) ||
+            (state.currentUserId.isNotBlank() && cleanTarget.equals(state.currentUserId, ignoreCase = true))
+        val seededDisplayName = seedPost?.authorName?.takeIf { it.isNotBlank() }
+            ?: if (isSelf && state.currentUserName.isNotBlank()) state.currentUserName else sanitizeFeedHandle("", cleanTarget)
+        val seededHandle = seedPost?.authorHandle?.takeIf { it.isNotBlank() }
+            ?: if (isSelf && state.currentUserHandle.isNotBlank()) state.currentUserHandle else sanitizeFeedHandle("", cleanTarget)
+        val seededAvatar = seedPost?.authorAvatarUrl
+            ?: if (isSelf) state.currentUserAvatarUrl else null
         val placeholder = FeedCreatorProfileSummary(
             userId = cleanTarget,
-            displayName = seedPost?.authorName?.takeIf { it.isNotBlank() }
-                ?: sanitizeFeedHandle("", cleanTarget),
-            handle = seedPost?.authorHandle?.takeIf { it.isNotBlank() }
-                ?: sanitizeFeedHandle("", cleanTarget),
-            avatarUrl = seedPost?.authorAvatarUrl,
+            displayName = seededDisplayName,
+            handle = seededHandle,
+            avatarUrl = seededAvatar,
             followersCount = 0,
             followingCount = 0,
-            postsCount = state.allPosts.count { it.authorId.equals(cleanTarget, ignoreCase = true) },
-            isFollowedByMe = cleanTarget.lowercase() in state.followingIds
+            postsCount = if (isSelf) {
+                state.allPosts.count { isSameCampusIdentity(it.authorId, state.currentUserIdentityIds) }
+            } else {
+                state.allPosts.count { it.authorId.equals(cleanTarget, ignoreCase = true) }
+            },
+            isFollowedByMe = !isSelf && (cleanTarget.lowercase() in state.followingIds)
         )
         _uiState.update {
             it.copy(
@@ -669,7 +699,8 @@ class SocialFeedViewModel(
             feedRepository.fetchCreatorProfile(
                 targetUserId = cleanTarget,
                 currentUserId = state.currentUserId,
-                knownPosts = _uiState.value.allPosts
+                knownPosts = _uiState.value.allPosts,
+                selfIdentityIds = state.currentUserIdentityIds
             ).onSuccess { summary ->
                 if (sessionGeneration.get() == expectedGen &&
                     _uiState.value.activeCreatorProfile?.userId.equals(cleanTarget, ignoreCase = true)
@@ -697,7 +728,11 @@ class SocialFeedViewModel(
         val state = _uiState.value
         val followerId = state.currentUserId.trim()
         val cleanTarget = targetUserId.trim()
-        if (followerId.isBlank() || cleanTarget.isBlank() || followerId.equals(cleanTarget, ignoreCase = true)) {
+        if (followerId.isBlank() ||
+            cleanTarget.isBlank() ||
+            followerId.equals(cleanTarget, ignoreCase = true) ||
+            isSameCampusIdentity(cleanTarget, state.currentUserIdentityIds)
+        ) {
             return
         }
         val currentSummary = state.activeCreatorProfile
@@ -727,7 +762,7 @@ class SocialFeedViewModel(
 
         val expectedGen = sessionGeneration.get()
         viewModelScope.launch {
-            feedRepository.toggleFollow(followerId, cleanTarget)
+            feedRepository.toggleFollow(followerId, cleanTarget, state.currentUserIdentityIds)
                 .onSuccess { (serverFollowing, serverFollowers) ->
                     if (sessionGeneration.get() != expectedGen) return@onSuccess
                     _uiState.update { s ->

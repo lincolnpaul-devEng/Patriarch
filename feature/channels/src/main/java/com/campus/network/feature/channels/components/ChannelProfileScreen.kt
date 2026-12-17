@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.NotificationsNone
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
@@ -45,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,7 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -64,12 +66,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.campus.network.core.ui.accessibility.accessibleTouchTarget
+import com.campus.network.feature.channels.ChannelMessage
 import com.campus.network.feature.channels.ChannelsEvent
 import com.campus.network.feature.channels.ChannelsUiState
 import com.campus.network.feature.channels.ChannelsViewModel
 import com.campus.network.feature.channels.model.ServerMemberItem
 import com.campus.network.feature.channels.model.ServerRoleType
+import org.json.JSONObject
 
 /**
  * Pixel-Perfect Channel Profile / Details Screen matching uploaded_media_1792143197305.png
@@ -91,21 +96,21 @@ fun ChannelProfileScreen(
     modifier: Modifier = Modifier
 ) {
     val activeChannel = uiState.activeChatChannel
-    val channelName = activeChannel?.name ?: "game-music"
+    val channelName = activeChannel?.name ?: "channel"
+    val channelId = activeChannel?.id.orEmpty()
+    val serverId = uiState.activeChatServer?.id ?: uiState.selectedServerId
+    val isChannelMuted = channelId.isNotBlank() && channelId in uiState.activeServerMemberSettings.mutedChannelIds
+    val canModerate = uiState.currentUserRoleInSelectedServer in setOf(
+        ServerRoleType.OWNER, ServerRoleType.ADMIN, ServerRoleType.MODERATOR
+    )
     var selectedTab by remember { mutableStateOf(uiState.activeChannelProfileTab) }
 
     BackHandler(enabled = isActivePage) {
         onBackClick()
     }
 
-    val channelDescription = when (channelName) {
-        "game-music" -> "A place where people who want to make music for the game are free to post their work!"
-        "role-subscriptions" -> "Assign and manage server roles, notifications, and contributor access."
-        "poll-chat" -> "Community polls, soundtrack voting, and release discussions."
-        "redis-chat-app" -> "Redis real-time pub/sub streams, socket performance benchmarks, and cluster tuning."
-        "mern-github-app" -> "Full-stack GraphQL APIs, React state management, and pull request reviews."
-        else -> "A dedicated campus channel for collaboration, discussion, and project sharing."
-    }
+    val channelDescription = activeChannel?.topic?.takeIf { it.isNotBlank() }
+        ?: "Channel in ${uiState.activeChatServer?.name.orEmpty().ifBlank { "this server" }} for topic discussions and shared updates."
 
     Column(
         modifier = modifier
@@ -137,31 +142,42 @@ fun ChannelProfileScreen(
             Spacer(modifier = Modifier.weight(1f))
 
             IconButton(
-                onClick = { /* Search */ },
+                onClick = {
+                    viewModel.onEvent(ChannelsEvent.SetChannelSearchActive(true))
+                    onBackClick()
+                },
                 modifier = Modifier.accessibleTouchTarget()
             ) {
                 Icon(
                     imageVector = Icons.Default.Search,
-                    contentDescription = "Search",
+                    contentDescription = "Search in channel",
                     tint = Color(0xFF1E1F22),
                     modifier = Modifier.size(24.dp)
                 )
             }
 
             IconButton(
-                onClick = { /* Notifications */ },
+                onClick = {
+                    if (serverId.isNotBlank() && channelId.isNotBlank()) {
+                        viewModel.onEvent(ChannelsEvent.ToggleChannelMuted(serverId, channelId))
+                    }
+                },
                 modifier = Modifier.accessibleTouchTarget()
             ) {
                 Icon(
-                    imageVector = Icons.Default.NotificationsNone,
-                    contentDescription = "Notifications",
-                    tint = Color(0xFF1E1F22),
+                    imageVector = if (isChannelMuted) Icons.Default.NotificationsOff else Icons.Default.NotificationsNone,
+                    contentDescription = if (isChannelMuted) "Unmute channel" else "Mute channel",
+                    tint = if (isChannelMuted) Color(0xFFDC2626) else Color(0xFF1E1F22),
                     modifier = Modifier.size(24.dp)
                 )
             }
 
             IconButton(
-                onClick = { /* Settings */ },
+                onClick = {
+                    activeChannel?.let { ch ->
+                        viewModel.onEvent(ChannelsEvent.OpenChannelSettings(ch))
+                    }
+                },
                 modifier = Modifier.accessibleTouchTarget()
             ) {
                 Icon(
@@ -293,19 +309,28 @@ fun ChannelProfileScreen(
                 )
             }
             "Media" -> {
-                MediaTabContent()
+                MediaTabContent(messages = uiState.chatMessages)
             }
             "Pins" -> {
-                PinsTabContent()
+                PinsTabContent(
+                    messages = uiState.chatMessages,
+                    canUnpin = canModerate,
+                    onUnpin = { msgId -> viewModel.onEvent(ChannelsEvent.TogglePinMessage(msgId)) }
+                )
             }
             "Threads" -> {
-                ThreadsTabContent(channelName = channelName)
+                ThreadsTabContent(
+                    messages = uiState.chatMessages,
+                    onOpenThread = { parent ->
+                        viewModel.onEvent(ChannelsEvent.OpenThread(parent))
+                    }
+                )
             }
             "Links" -> {
-                LinksTabContent()
+                LinksTabContent(messages = uiState.chatMessages)
             }
             "Files" -> {
-                FilesTabContent()
+                FilesTabContent(messages = uiState.chatMessages)
             }
             else -> {
                 val currentServerId = uiState.activeChatServer?.id ?: uiState.selectedServerId
@@ -481,259 +506,381 @@ private fun MembersTabContent(
 }
 
 @Composable
-private fun MediaTabContent() {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text(
-            text = "Shared Media (14)",
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color(0xFF1E1F22)
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Image(
-                painter = painterResource(com.campus.network.core.ui.R.drawable.place_photo_1),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(100.dp)
-                    .clip(RoundedCornerShape(8.dp))
-            )
-            Image(
-                painter = painterResource(com.campus.network.core.ui.R.drawable.place_photo_2),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(100.dp)
-                    .clip(RoundedCornerShape(8.dp))
-            )
-            Image(
-                painter = painterResource(com.campus.network.core.ui.R.drawable.cat_tech_gear),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(100.dp)
-                    .clip(RoundedCornerShape(8.dp))
-            )
-        }
+private fun MediaTabContent(messages: List<ChannelMessage>) {
+    val mediaUrls = remember(messages) {
+        messages.flatMap { msg ->
+            buildList {
+                msg.gifUrl?.takeIf { it.isNotBlank() }?.let(::add)
+                addAll(msg.imageUris.filter { it.isNotBlank() })
+            }
+        }.distinct()
     }
-}
-
-@Composable
-private fun PinsTabContent() {
-    Column(
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.PushPin,
-                contentDescription = null,
-                tint = Color(0xFF5865F2),
-                modifier = Modifier.size(20.dp)
-            )
+        item {
             Text(
-                text = "Pinned Messages",
-                fontSize = 15.sp,
+                text = "Shared Media (${mediaUrls.size})",
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color(0xFF1E1F22)
             )
         }
-
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
-            color = Color(0xFFF8F9FA),
-            border = BorderStroke(1.dp, Color(0xFFE3E5E8))
-        ) {
-            Column(modifier = Modifier.padding(12.dp)) {
+        if (mediaUrls.isEmpty()) {
+            item {
                 Text(
-                    text = "RobLoach · 03/11/2026",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF23A55A)
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Official Civ VII Soundtrack & Unciv Sound Engine mod instructions are pinned here.",
+                    text = "No photos or GIFs have been shared in this channel yet.",
                     fontSize = 13.5.sp,
-                    color = Color(0xFF313338)
+                    color = Color(0xFF5C6470)
                 )
+            }
+        } else {
+            items(mediaUrls.chunked(3)) { rowUrls ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    rowUrls.forEach { url ->
+                        AsyncImage(
+                            model = url,
+                            contentDescription = "Channel media",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(104.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFFE2E8F0))
+                        )
+                    }
+                    repeat(3 - rowUrls.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ThreadsTabContent(channelName: String) {
-    Column(
+private fun PinsTabContent(
+    messages: List<ChannelMessage>,
+    canUnpin: Boolean,
+    onUnpin: (String) -> Unit
+) {
+    val pinned = remember(messages) { messages.filter { it.isPinned } }
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.Forum,
-                contentDescription = null,
-                tint = Color(0xFF5865F2),
-                modifier = Modifier.size(20.dp)
-            )
-            Text(
-                text = "Active Threads",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFF1E1F22)
-            )
-        }
-
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
-            color = Color(0xFFF8F9FA),
-            border = BorderStroke(1.dp, Color(0xFFE3E5E8))
-        ) {
-            Column(modifier = Modifier.padding(12.dp)) {
+        item {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PushPin,
+                    contentDescription = null,
+                    tint = Color(0xFF5865F2),
+                    modifier = Modifier.size(20.dp)
+                )
                 Text(
-                    text = "Tame Impala vs Hans Zimmer Civ Themes",
-                    fontSize = 14.sp,
+                    text = "Pinned Messages (${pinned.size})",
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFF1E1F22)
                 )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Started by Ath · 18 messages · Active 2h ago",
-                    fontSize = 12.sp,
-                    color = Color(0xFF5C6470)
-                )
             }
         }
-    }
-}
-
-@Composable
-private fun LinksTabContent() {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.Link,
-                contentDescription = null,
-                tint = Color(0xFF5865F2),
-                modifier = Modifier.size(20.dp)
-            )
-            Text(
-                text = "Shared Links",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFF1E1F22)
-            )
-        }
-
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
-            color = Color(0xFFF8F9FA),
-            border = BorderStroke(1.dp, Color(0xFFE3E5E8))
-        ) {
-            Column(modifier = Modifier.padding(12.dp)) {
+        if (pinned.isEmpty()) {
+            item {
                 Text(
-                    text = "https://github.com/Kurwizimi/Civ-VII-Music-Pack",
+                    text = "No pinned messages yet. Long-press any message in chat to pin it.",
                     fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF0066CC)
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "GitHub repository for Civ VII sound pack integration into UnCiv.",
-                    fontSize = 12.sp,
                     color = Color(0xFF5C6470)
                 )
+            }
+        } else {
+            items(pinned, key = { "pin_${it.id}" }) { msg ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFFF8F9FA),
+                    border = BorderStroke(1.dp, Color(0xFFE3E5E8))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "${msg.authorName.ifBlank { "Member" }} · ${msg.timestamp}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF23A55A),
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (canUnpin) {
+                                TextButton(onClick = { onUnpin(msg.id) }) {
+                                    Text("Unpin", fontSize = 12.sp, color = Color(0xFFDC2626))
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = msg.text.ifBlank { "Shared media attachment" },
+                            fontSize = 13.5.sp,
+                            color = Color(0xFF313338)
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun FilesTabContent() {
-    Column(
+private fun ThreadsTabContent(
+    messages: List<ChannelMessage>,
+    onOpenThread: (ChannelMessage) -> Unit
+) {
+    val threads = remember(messages) {
+        val replyCounts = messages.mapNotNull { it.threadParentId }.groupingBy { it }.eachCount()
+        messages.filter { msg ->
+            (replyCounts[msg.id] ?: 0) > 0 || msg.messageType == "thread_starter"
+        }.map { it to (replyCounts[it.id] ?: 0) }
+    }
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.Description,
-                contentDescription = null,
-                tint = Color(0xFF5865F2),
-                modifier = Modifier.size(20.dp)
-            )
-            Text(
-                text = "Shared Files",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFF1E1F22)
-            )
-        }
-
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
-            color = Color(0xFFF8F9FA),
-            border = BorderStroke(1.dp, Color(0xFFE3E5E8))
-        ) {
+        item {
             Row(
-                modifier = Modifier.padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Forum,
+                    contentDescription = null,
+                    tint = Color(0xFF5865F2),
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = "Active Threads (${threads.size})",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF1E1F22)
+                )
+            }
+        }
+        if (threads.isEmpty()) {
+            item {
+                Text(
+                    text = "No active threads in this channel yet. Start one from '+' -> Thread or long-press any message.",
+                    fontSize = 13.5.sp,
+                    color = Color(0xFF5C6470)
+                )
+            }
+        } else {
+            items(threads, key = { "thr_${it.first.id}" }) { (parent, count) ->
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenThread(parent) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFFF8F9FA),
+                    border = BorderStroke(1.dp, Color(0xFFE3E5E8))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = parent.text.ifBlank { "Discussion thread" },
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF1E1F22),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Started by ${parent.authorName.ifBlank { "Member" }} · $count ${if (count == 1) "reply" else "replies"}",
+                            fontSize = 12.sp,
+                            color = Color(0xFF5C6470)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LinksTabContent(messages: List<ChannelMessage>) {
+    val uriHandler = LocalUriHandler.current
+    val linkItems = remember(messages) {
+        val urlRegex = Regex("""https?://[^\s<>"]+""", RegexOption.IGNORE_CASE)
+        buildList {
+            messages.forEach { msg ->
+                msg.linkUrl?.takeIf { it.isNotBlank() }?.let { add(it to msg.authorName) }
+                urlRegex.findAll(msg.text).forEach { m -> add(m.value to msg.authorName) }
+            }
+        }.distinctBy { it.first }
+    }
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Link,
+                    contentDescription = null,
+                    tint = Color(0xFF5865F2),
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = "Shared Links (${linkItems.size})",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF1E1F22)
+                )
+            }
+        }
+        if (linkItems.isEmpty()) {
+            item {
+                Text(
+                    text = "No web links have been shared in this channel yet.",
+                    fontSize = 13.5.sp,
+                    color = Color(0xFF5C6470)
+                )
+            }
+        } else {
+            items(linkItems, key = { "lnk_${it.first}" }) { (url, senderName) ->
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { runCatching { uriHandler.openUri(url) } },
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFFF8F9FA),
+                    border = BorderStroke(1.dp, Color(0xFFE3E5E8))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = url,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF0066CC),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Shared by ${senderName.ifBlank { "Member" }}",
+                            fontSize = 12.sp,
+                            color = Color(0xFF5C6470)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilesTabContent(messages: List<ChannelMessage>) {
+    val uriHandler = LocalUriHandler.current
+    val fileMessages = remember(messages) {
+        messages.filter { it.messageType == "file" }.mapNotNull { msg ->
+            runCatching {
+                val obj = JSONObject(msg.metadataJson.ifBlank { "{}" })
+                val url = obj.optString("fileUrl")
+                val name = obj.optString("fileName").ifBlank { msg.text.ifBlank { "Attachment" } }
+                val bytes = obj.optLong("sizeBytes", 0L)
+                if (url.isBlank()) null else Triple(name, url, bytes to msg.authorName)
+            }.getOrNull()
+        }
+    }
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.Description,
                     contentDescription = null,
-                    tint = Color(0xFF5C6470),
-                    modifier = Modifier.size(24.dp)
+                    tint = Color(0xFF5865F2),
+                    modifier = Modifier.size(20.dp)
                 )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Civ-VII-Music-Pack-v2.1.zip",
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF1E1F22)
-                    )
-                    Text(
-                        text = "42.5 MB · Uploaded by RobLoach",
-                        fontSize = 12.sp,
-                        color = Color(0xFF80848E)
-                    )
+                Text(
+                    text = "Shared Files (${fileMessages.size})",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF1E1F22)
+                )
+            }
+        }
+        if (fileMessages.isEmpty()) {
+            item {
+                Text(
+                    text = "No files have been uploaded in this channel yet.",
+                    fontSize = 13.5.sp,
+                    color = Color(0xFF5C6470)
+                )
+            }
+        } else {
+            items(fileMessages, key = { "file_${it.second}" }) { (name, url, info) ->
+                val (sizeBytes, uploader) = info
+                val sizeText = if (sizeBytes > 1024 * 1024) {
+                    String.format(java.util.Locale.getDefault(), "%.1f MB", sizeBytes / (1024.0 * 1024.0))
+                } else {
+                    "${(sizeBytes / 1024L).coerceAtLeast(1L)} KB"
+                }
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { runCatching { uriHandler.openUri(url) } },
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFFF8F9FA),
+                    border = BorderStroke(1.dp, Color(0xFFE3E5E8))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Description,
+                            contentDescription = null,
+                            tint = Color(0xFF5C6470),
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = name,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF1E1F22)
+                            )
+                            Text(
+                                text = "$sizeText · Uploaded by ${uploader.ifBlank { "Member" }}",
+                                fontSize = 12.sp,
+                                color = Color(0xFF80848E)
+                            )
+                        }
+                    }
                 }
             }
         }

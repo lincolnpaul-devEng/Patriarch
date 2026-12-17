@@ -86,7 +86,12 @@ fun ServerMembersSheet(
     isOpen: Boolean,
     serverName: String,
     channelName: String? = null,
+    channelId: String? = null,
     members: List<ServerMemberItem>,
+    remoteSearchResults: List<ServerMemberItem>? = null,
+    isSearchingRemote: Boolean = false,
+    onSearchQueryChange: (String) -> Unit = {},
+    onLoadMore: () -> Unit = {},
     onDismiss: () -> Unit,
     onMemberClick: (member: ServerMemberItem) -> Unit,
     modifier: Modifier = Modifier
@@ -96,14 +101,23 @@ fun ServerMembersSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var searchQuery by remember { mutableStateOf("") }
 
-    val filteredMembers = members.filter { member ->
+    val baseList = if (searchQuery.isNotBlank() && remoteSearchResults != null) {
+        remoteSearchResults
+    } else {
+        members
+    }
+
+    val filteredMembers = baseList.filter { member ->
         val matchesQuery = searchQuery.isBlank() ||
                 member.name.contains(searchQuery, ignoreCase = true) ||
                 (member.serverNickname?.contains(searchQuery, ignoreCase = true) == true) ||
                 member.handle.contains(searchQuery, ignoreCase = true) ||
                 (member.serverTag?.contains(searchQuery, ignoreCase = true) == true)
 
-        val matchesChannel = channelName == null || member.channels.isEmpty() || member.channels.contains(channelName)
+        val matchesChannel = (channelName == null && channelId == null) ||
+            member.channels.isEmpty() ||
+            (channelId != null && member.channels.contains(channelId)) ||
+            (channelName != null && member.channels.contains(channelName))
         matchesQuery && matchesChannel
     }
 
@@ -188,7 +202,10 @@ fun ServerMembersSheet(
                     Spacer(modifier = Modifier.width(8.dp))
                     BasicTextField(
                         value = searchQuery,
-                        onValueChange = { searchQuery = it },
+                        onValueChange = { next ->
+                            searchQuery = next
+                            onSearchQueryChange(next)
+                        },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         textStyle = TextStyle(
@@ -202,7 +219,10 @@ fun ServerMembersSheet(
                     )
                     if (searchQuery.isNotEmpty()) {
                         IconButton(
-                            onClick = { searchQuery = "" },
+                            onClick = {
+                                searchQuery = ""
+                                onSearchQueryChange("")
+                            },
                             modifier = Modifier.accessibleTouchTarget()
                         ) {
                             Icon(
@@ -265,6 +285,16 @@ fun ServerMembersSheet(
                     }
                     items(offlineMembers, key = { "offline_${it.id}" }) { member ->
                         ServerMemberRow(member = member, onClick = { onMemberClick(member) })
+                    }
+                }
+                if (members.size >= 50 && searchQuery.isBlank()) {
+                    item {
+                        androidx.compose.material3.TextButton(
+                            onClick = onLoadMore,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Load more members", fontWeight = FontWeight.SemiBold, color = Color(0xFF4F46E5))
+                        }
                     }
                 }
             }

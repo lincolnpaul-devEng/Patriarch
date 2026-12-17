@@ -25,11 +25,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.TextButton
+import coil.compose.AsyncImage
+import com.campus.network.core.model.ServerInvite
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -75,14 +80,24 @@ fun ServerInviteSheet(
     inviteCode: String,
     memberCountText: String,
     avatarResId: Int,
+    avatarUrl: String? = null,
+    invites: List<ServerInvite> = emptyList(),
     onDismiss: () -> Unit,
-    onCopiedFeedback: () -> Unit = {}
+    onCopiedFeedback: () -> Unit = {},
+    onGenerateNewInvite: () -> Unit = {},
+    onRevokeInvite: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var isCopied by remember { mutableStateOf(false) }
 
-    val fullInviteUrl = if (inviteCode.startsWith("http")) inviteCode else "https://campus.app/invite/$inviteCode"
+    val activeInvite = invites.firstOrNull { !it.isRevoked }
+    val resolvedCode = inviteCode.ifBlank { activeInvite?.code.orEmpty() }
+    val fullInviteUrl = when {
+        resolvedCode.startsWith("http", ignoreCase = true) || resolvedCode.startsWith("patriarch://") -> resolvedCode
+        resolvedCode.isNotBlank() -> "https://campus.app/invite/$resolvedCode"
+        else -> "Generating invite link..."
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -146,12 +161,21 @@ fun ServerInviteSheet(
                             .size(46.dp)
                             .clip(RoundedCornerShape(14.dp))
                     ) {
-                        Image(
-                            painter = painterResource(avatarResId),
-                            contentDescription = serverName,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                        if (!avatarUrl.isNullOrBlank() && avatarUrl.startsWith("http", ignoreCase = true)) {
+                            AsyncImage(
+                                model = avatarUrl,
+                                contentDescription = serverName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Image(
+                                painter = painterResource(avatarResId),
+                                contentDescription = serverName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
 
                     Column(modifier = Modifier.weight(1f)) {
@@ -217,6 +241,7 @@ fun ServerInviteSheet(
                     )
 
                     Button(
+                        enabled = resolvedCode.isNotBlank(),
                         onClick = {
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                             val clip = ClipData.newPlainText("Campus Server Invite", fullInviteUrl)
@@ -259,20 +284,56 @@ fun ServerInviteSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
 
+            val inviteMetaText = if (activeInvite != null) {
+                val maxLabel = if (activeInvite.maxUses > 0) "${activeInvite.usesCount}/${activeInvite.maxUses} uses" else "${activeInvite.usesCount} uses"
+                val expLabel = if (activeInvite.expiresAtEpochMs in 1 until Long.MAX_VALUE) "Expires in 7 days" else "No expiry"
+                "$expLabel • $maxLabel • Deep link: patriarch://invite/$resolvedCode"
+            } else {
+                "Valid invite codes can be pasted in 'I have an invite link' on any device."
+            }
             Text(
-                text = "Your invite link is permanent and will never expire.",
+                text = inviteMetaText,
                 fontSize = 12.5.sp,
-                color = Color(0xFF5C6470)
+                color = Color(0xFF475569)
             )
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onGenerateNewInvite,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFF1E1F22))
+                    Spacer(Modifier.width(6.dp))
+                    Text("New Link", color = Color(0xFF1E1F22), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                if (resolvedCode.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = { onRevokeInvite(resolvedCode) },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFFDA373C))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Revoke", color = Color(0xFFDA373C), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
 
             // Share via Android System Sheet
             OutlinedButton(
+                enabled = resolvedCode.isNotBlank(),
                 onClick = {
                     val sendIntent = Intent().apply {
                         action = Intent.ACTION_SEND
-                        putExtra(Intent.EXTRA_TEXT, "Join my campus community $serverName on Campus Network: $fullInviteUrl")
+                        putExtra(Intent.EXTRA_TEXT, "Join my campus community $serverName on Patriarch: $fullInviteUrl (or code: $resolvedCode)")
                         type = "text/plain"
                     }
                     val shareIntent = Intent.createChooser(sendIntent, "Share Server Invite")

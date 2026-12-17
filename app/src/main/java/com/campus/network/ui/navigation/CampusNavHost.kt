@@ -204,6 +204,11 @@ fun CampusNavHost(
         val setupRoutes = setOf("splash", "onboarding", "onboarding_transition", "auth", "verify")
         val isProfileLoaded = currentProfile != null &&
             (currentProfile?.universityEmail?.isNotBlank() == true || currentProfile?.studentId?.isNotBlank() == true)
+        if (currentProfile == null &&
+            runCatching { com.campus.network.core.network.SupabaseSessionStore.accessToken() != null }.getOrDefault(false)
+        ) {
+            return@LaunchedEffect
+        }
         val surveyComplete = currentProfile?.onboardingPreferences?.hasCompletedSurvey == true
         val tier = com.campus.network.core.security.CampusSecurityGuard.evaluateSessionAccessTier(
             profile = currentProfile,
